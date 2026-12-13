@@ -1,0 +1,19 @@
+{
+  "name": "ornel",
+  "version": "1.0.1",
+  "description": "Create, validate, run, and recover reusable Windows automations through Ornel.",
+  "author": {
+    "name": "Ornel"
+  },
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Ornel",
+    "shortDescription": "Build and replay local Windows automations.",
+    "longDescription": "Connect Codex to the installed Ornel desktop app. Codex can record user-approved actions, capture visual trigger assets, author fingerprint-safe workflows, run deterministic replays, and intervene only at explicit AI checkpoints or recoverable failures.",
+    "developerName": "Ornel",
+    "category": "Productivity",
+    "capabilities": ["Windows automation", "MCP workflow authoring", "Token-aware replay"],
+    "defaultPrompt": "Use Ornel to automate this Windows task. Reuse an existing workflow first; create or patch one only when needed, and keep AI screen checks limited to explicit checkpoints."
+  },
+  "mcpServers": "./.mcp.json"
+}

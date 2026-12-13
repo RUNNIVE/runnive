@@ -1,0 +1,24 @@
+{
+  "name": "로그인 → 목록 → 검색",
+  "note": "로그인 한 덩어리, 주문 목록 열고 검색 한 덩어리. 로그인 뒤 AI가 화면을 두 번 본다(확인 + 살펴보기).",
+  "steps": [
+    {"turn": "쇼핑몰 관리자에 로그인해서 주문 A-100을 찾아 줘"},
+    {"shot": 1},
+    {"open": "Chrome"},
+    {"shot": 2},
+    {"click": [600, 300], "desc": "Click the username field"},
+    {"type": "admin", "desc": "Type the username"},
+    {"click": [600, 360], "desc": "Click the password field"},
+    {"type": "Pw!9xKq2Lm", "desc": "Type the password"},
+    {"key": "Return", "desc": "Press Enter to log in"},
+    {"shot": 3},
+    {"shot": 3},
+    {"cut": true},
+    {"click": [100, 200], "desc": "Open the Orders page"},
+    {"shot": 4},
+    {"click": [700, 100], "desc": "Click the order search box"},
+    {"type": "A-100", "desc": "Type the order number"},
+    {"key": "Return", "desc": "Search"},
+    {"shot": 5}
+  ]
+}

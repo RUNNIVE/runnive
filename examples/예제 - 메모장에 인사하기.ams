@@ -1,0 +1,23 @@
+version 2
+
+# RUNNIVE 첫 예제: 메모장을 열고 인사말을 대신 입력합니다.
+# - 두 번째 사이클은 메모장 창에 묶여 있어서, 메모장 창을 못 찾으면 그 자리에서 멈춥니다(다른 창에 입력하지 않음).
+#   창 제목 '메모장|Notepad'는 한국어·영어 Windows 어느 쪽이든 맞습니다. 창이 늦게 뜨면 10초까지 기다립니다.
+# - 새 탭(Ctrl+N)에 씁니다. Windows 11 메모장이 예전 탭을 다시 열어도 그 메모에 끼어들지 않습니다.
+# - 붙여넣기는 클립보드를 거칩니다. 클립보드에 있던 내용은 이 인사말로 바뀝니다.
+# - 저장하지 않으므로 다 보고 나면 메모장을 그냥 닫으면 됩니다(저장할지 물으면 '저장 안 함').
+
+cycle "1. 메모장 열기":
+    launch "메모장 열기" "notepad.exe"
+    wait 2s
+
+cycle "2. 인사 쓰기" window="메모장|Notepad" process="notepad.exe":
+    window "메모장 앞으로" op=focus target=bound
+    wait 500ms
+    key "새 탭 열기" ctrl+n
+    wait 700ms
+    paste "인사 쓰기" text "안녕하세요! RUNNIVE가 대신 입력했습니다. 이제 이 메모장은 닫아도 됩니다."
+
+sequence repeat 1:
+    run cycle "1. 메모장 열기"
+    run cycle "2. 인사 쓰기"

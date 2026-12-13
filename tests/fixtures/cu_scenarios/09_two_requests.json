@@ -1,0 +1,21 @@
+{
+  "name": "두 요청",
+  "note": "요청이 둘이면 작업도 둘 이상. 요청 경계는 반드시 자른다.",
+  "steps": [
+    {"turn": "메모장에 오늘 날짜를 적어 줘"},
+    {"open": "Notepad"},
+    {"shot": 1},
+    {"click": [300, 300], "desc": "Click the text area"},
+    {"type": "2026-10-09", "desc": "Type today's date"},
+    {"shot": 2},
+    {"pause": 900},
+    {"turn": "이번엔 그림판에서 버튼 두 개 눌러 줘"},
+    {"cut": true},
+    {"open": "Paint"},
+    {"shot": 3},
+    {"click": [50, 50], "desc": "Choose the pencil"},
+    {"shot": 4},
+    {"click": [400, 300], "desc": "Click the canvas"},
+    {"shot": 5}
+  ]
+}

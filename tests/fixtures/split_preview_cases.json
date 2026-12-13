@@ -1,0 +1,9 @@
+[
+  {"sample": "A-1042,3", "separator": ",", "index": "0", "picked": "A-1042"},
+  {"sample": "A-1042,3", "separator": ",", "index": "1", "picked": "3"},
+  {"sample": "A-1042,3", "separator": ",", "index": "2", "picked": null},
+  {"sample": "A-1042,3", "separator": ",", "index": "-1", "picked": "3"},
+  {"sample": "가 나  다", "separator": "", "index": "2", "picked": "다"},
+  {"sample": "a,,b", "separator": ",", "index": "1", "picked": ""},
+  {"sample": "x|y|z", "separator": "|", "index": "abc", "picked": "x"}
+]

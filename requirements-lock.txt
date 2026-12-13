@@ -1,0 +1,73 @@
+# RUNNIVE 배포본을 만들 때 쓰는 부품의 정확한 버전.
+#
+# 새 가상 환경에서 설치한다(개발용 파이썬으로 빌드하면 pytest·cryptography처럼 앱이 안 쓰는 부품까지 딸려 들어간다):
+#     python -m venv .venv
+#     .venv\Scripts\python -m pip install --no-deps -r requirements-lock.txt
+#     .venv\Scripts\python -m PyInstaller --noconfirm Ornel.spec
+#
+# --no-deps를 꼭 붙인다: PyAutoGUI가 요구하는 MouseInfo·PyMsgBox를 일부러 뺐다(까닭은 Ornel.spec의 excludes 주석).
+# 버전을 바꾸면 python tools/licenses/collect.py 로 THIRD_PARTY_NOTICES.md와 THIRD_PARTY_LICENSES.txt도 다시 만든다.
+# 파이썬 3.14.4에서 확인했다.
+
+# --- 앱에 들어가는 부품 ---
+annotated-doc==0.0.4
+annotated-types==0.7.0
+anyio==4.13.0
+bottle==0.13.4
+certifi==2026.4.22
+cffi==2.0.0
+charset-normalizer==3.4.7
+click==8.4.1
+clr_loader==0.3.1
+colorama==0.4.6
+fastapi==0.136.3
+greenlet==3.5.6
+h11==0.16.0
+idna==3.13
+keyboard==0.13.5
+mouse==0.7.1
+numpy==2.4.4
+opencv-python==4.13.0.92
+pillow==12.2.0
+playwright==1.63.0
+proxy_tools==0.1.0
+PyAutoGUI==0.9.54
+pycparser==3.0
+pydantic==2.13.4
+pydantic_core==2.46.4
+pyee==13.0.1
+PyGetWindow==0.0.9
+PyRect==0.2.0
+PyScreeze==1.0.1
+pythonnet==3.1.0
+pytweening==1.2.0
+pywebview==6.2.1
+requests==2.33.1
+starlette==1.2.0
+typing-inspection==0.4.2
+typing_extensions==4.15.0
+urllib3==2.6.3
+uvicorn==0.48.0
+websockets==16.0
+winrt-runtime==3.2.1
+winrt-Windows.ApplicationModel.Activation==3.2.1
+winrt-Windows.ApplicationModel==3.2.1
+# 아래 Foundation·Foundation.Collections·Globalization·Storage는 다른 winrt 부품이 실행 중에 부르는데 설치 정보에는 적혀
+# 있지 않다(빠지면 글자 읽기가 배포본에서만 죽는다).
+winrt-Windows.Foundation==3.2.1
+winrt-Windows.Foundation.Collections==3.2.1
+winrt-Windows.Globalization==3.2.1
+winrt-Windows.Graphics.Imaging==3.2.1
+winrt-Windows.Media.Ocr==3.2.1
+winrt-Windows.Services.Store==3.2.1
+winrt-Windows.Storage==3.2.1
+winrt-Windows.Storage.Streams==3.2.1
+
+# --- 빌드 도구(PyInstaller의 시작 코드만 앱에 들어간다) ---
+altgraph==0.17.5
+packaging==26.2
+pefile==2024.8.26
+pyinstaller-hooks-contrib==2026.6
+pyinstaller==6.21.0
+pywin32-ctypes==0.2.3
+setuptools==83.0.0

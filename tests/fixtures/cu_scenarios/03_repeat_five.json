@@ -1,0 +1,16 @@
+{
+  "name": "반복 5건",
+  "note": "같은 단계 묶음(주문 열기 → 메모 입력 → 저장)을 5번. 반복 작업 하나(×5), 메모 값은 매번 다르다.",
+  "steps": [
+    {"turn": "주문 5건에 확인 메모를 남겨 줘"},
+    {"shot": 1},
+    {"loop": 5, "body": [
+      {"click": [200, 150], "desc": "Open the next order"},
+      {"shot": "10+{i}"},
+      {"click": [800, 500], "desc": "Click the memo field"},
+      {"type": "확인 메모 {i}", "desc": "Write the memo"},
+      {"click": [900, 700], "desc": "Click Save memo"},
+      {"shot": "20+{i}"}
+    ]}
+  ]
+}

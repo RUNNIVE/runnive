@@ -1,0 +1,23 @@
+version 2
+
+# RUNNIVE's first example: opens Notepad and types a greeting for you.
+# - The second cycle is tied to the Notepad window, so if that window can't be found it stops right there (it never types into another window).
+#   The window title 'Notepad|메모장' matches Windows in either English or Korean. If the window is slow to open, it waits up to 10 seconds.
+# - It writes in a new tab (Ctrl+N), so it won't type into an old note that Windows 11 Notepad reopens.
+# - Pasting goes through the clipboard. Whatever was on your clipboard is replaced by this greeting.
+# - Nothing is saved, so just close Notepad when you're done (choose "Don't save" if asked).
+
+cycle "1. Open Notepad":
+    launch "Open Notepad" "notepad.exe"
+    wait 2s
+
+cycle "2. Write a greeting" window="Notepad|메모장" process="notepad.exe":
+    window "Bring Notepad to front" op=focus target=bound
+    wait 500ms
+    key "Open a new tab" ctrl+n
+    wait 700ms
+    paste "Write a greeting" text "Hello! RUNNIVE typed this for you. You can close this Notepad window now."
+
+sequence repeat 1:
+    run cycle "1. Open Notepad"
+    run cycle "2. Write a greeting"

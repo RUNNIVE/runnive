@@ -1,0 +1,11 @@
+{
+  "name": "짧은 2동작",
+  "note": "작은 일은 작업 하나.",
+  "steps": [
+    {"turn": "계산기 열어서 7 눌러 줘"},
+    {"open": "Calculator"},
+    {"shot": 1},
+    {"click": [100, 100], "desc": "Press 7"},
+    {"shot": 2}
+  ]
+}

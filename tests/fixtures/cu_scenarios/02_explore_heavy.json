@@ -1,0 +1,18 @@
+{
+  "name": "탐색 많은 경우",
+  "note": "AI가 여러 번 둘러본 뒤 설정 하나를 켠다. 작업은 하나, 관찰은 접힌다.",
+  "steps": [
+    {"turn": "설정에서 다크 모드를 켜 줘"},
+    {"shot": 1},
+    {"shot": 1},
+    {"shot": 1},
+    {"click": [50, 700], "desc": "Open Settings"},
+    {"shot": 4},
+    {"scroll": "down"},
+    {"scroll": "down"},
+    {"shot": 5},
+    {"shot": 5},
+    {"click": [900, 400], "desc": "Turn on the Dark mode toggle"},
+    {"shot": 7}
+  ]
+}

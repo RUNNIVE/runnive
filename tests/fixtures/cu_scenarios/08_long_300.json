@@ -1,0 +1,27 @@
+{
+  "name": "긴 300동작",
+  "note": "엑셀에 행 40개, 메모장에 줄 35개. 앱 열기 · 반복 작업 · 앱 열기 · 반복 작업.",
+  "steps": [
+    {"turn": "엑셀 표를 채우고 메모장에 요약을 적어 줘"},
+    {"open": "Excel"},
+    {"shot": 1},
+    {"cut": true},
+    {"loop": 40, "body": [
+      {"click": [120, 60], "desc": "Click Add row"},
+      {"click": [300, 400], "desc": "Click the new cell"},
+      {"type": "값 {i}", "desc": "Type the value"},
+      {"key": "Return"},
+      {"shot": "100+{i}"}
+    ]},
+    {"cut": true},
+    {"open": "Notepad"},
+    {"shot": 2},
+    {"cut": true},
+    {"loop": 35, "body": [
+      {"click": [500, 500], "desc": "Click the end of the text"},
+      {"type": "요약 줄 {i}", "desc": "Type a summary line"},
+      {"key": "ctrl+End", "desc": "Go to the end"},
+      {"shot": "300+{i}"}
+    ]}
+  ]
+}

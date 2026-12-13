@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "ornel": {
+      "title": "Ornel",
+      "description": "Reusable local Windows automation with user-approved recording and visual triggers.",
+      "cwd": ".",
+      "command": "cmd.exe",
+      "args": [
+        "/d",
+        "/c",
+        "scripts\\launch-ornel.cmd"
+      ],
+      "env": {
+        "ORNEL_CONNECTION_ID": "codex",
+        "ORNEL_MCP_PROFILE": "auto"
+      }
+    }
+  }
+}

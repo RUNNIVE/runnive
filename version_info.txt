@@ -1,0 +1,39 @@
+# Windows 실행 파일에 박히는 정보. 파일을 오른쪽 클릭 -> 속성 -> 자세히에서 보인다.
+#
+# 왜 채우나: 보기 좋으라고만이 아니다. **백신과 SmartScreen이 이 값을 본다.** 만든 이도
+# 이름도 버전도 비어 있는 실행 파일은 그 자체로 의심 점수가 올라간다. 이 앱은 입력을 훔쳐
+# 보내고 화면을 캡처하므로 이미 오탐에 취약한 축이라, 채울 수 있는 건 채워두는 게 맞다.
+#
+# 회사명(CompanyName)은 법적 등록이 아니라 표시용 문자열이다. 개인 개발자라 제품명을
+# 그대로 넣었다. 다만 Microsoft Store 정책 10.14는 "보통 사람이 회사 이름으로 받아들일
+# 이름"이면 법인 계정을 요구하므로, Store 제출 시점에 다시 볼 것.
+#
+# 버전을 올릴 때는 filevers/prodvers(숫자 4개)와 아래 문자열을 **같이** 고쳐야 한다.
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers=(1, 0, 0, 0),
+    prodvers=(1, 0, 0, 0),
+    mask=0x3f,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo([
+      StringTable(
+        # 041204b0 = 한국어(0x0412) + 유니코드(1200). 한국어 Windows에서 그대로 읽힌다.
+        '041204b0',
+        [StringStruct('CompanyName', 'Ornel'),
+         StringStruct('FileDescription', 'RUNNIVE - 반복 작업 자동화'),
+         StringStruct('FileVersion', '1.0.0.0'),
+         StringStruct('InternalName', 'Ornel'),
+         StringStruct('LegalCopyright', 'Copyright (C) 2026 ORNel. GPL-3.0-only'),
+         StringStruct('OriginalFilename', 'Ornel.exe'),
+         StringStruct('ProductName', 'RUNNIVE'),
+         StringStruct('ProductVersion', '1.0.0.0')])
+    ]),
+    VarFileInfo([VarStruct('Translation', [0x0412, 1200])])
+  ]
+)

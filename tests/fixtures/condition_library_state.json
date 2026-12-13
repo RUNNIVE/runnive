@@ -1,0 +1,41 @@
+{
+  "_note": "조건 라이브러리 시험용 상태. tests/test_condition_library.js(화면이 세는 영향)와 tests/test_condition_library_delete.py(서버가 실제로 정리하는 것)가 같은 파일을 읽어 두 숫자가 같은지 본다.",
+  "conditions": [
+    {"cond_type": "image", "name": "로그인 버튼", "images": ["iVBORw0KGgo="], "match_mode": "any", "threshold": 0.85, "search_regions": [[100, 200, 1506, 950]]},
+    {"cond_type": "text", "name": "완료 글자", "texts": ["완료", "확인"], "match_mode": "any", "search_regions": []},
+    {"cond_type": "variable", "name": "준비 완료", "var_name": "ready", "var_operator": "==", "var_value": 1},
+    {"cond_type": "time", "name": "아침 9시", "time_mode": "daily", "scheduled_date": null, "scheduled_time": "09:00:00", "sync_url": ""},
+    {"cond_type": "signal", "name": "백업 끝", "signal_name": "백업완료", "signal_expect": "ok"},
+    {"cond_type": "agent", "name": "결제 확인", "agent_prompt": "결제가 끝났나요?", "agent_choices": ["예", "아니오"], "agent_checkpoint_id": "결제 확인"},
+    {"cond_type": "image", "name": "빈 이미지", "images": [], "match_mode": "any", "threshold": 0.8},
+    {"cond_type": "text", "name": "안 쓰는 글자", "texts": ["미사용"], "match_mode": "any", "search_regions": [[0, 0, 400, 200]]}
+  ],
+  "actions": {
+    "a1": {"id": "a1", "name": "아이디 클릭", "type": "single", "retry_enabled": true, "retry_cond_index": 0},
+    "a2": {"id": "a2", "name": "확인 누르기", "type": "single", "retry_enabled": false, "retry_cond_index": 1},
+    "a3": {"id": "a3", "name": "저장", "type": "single"}
+  },
+  "action_order": ["a1", "a2", "a3"],
+  "cycles": [
+    {"name": "로그인", "actions": [{"action_id": "a1"}, {"type": "trigger", "cond_index": 0}, {"type": "trigger_end"}, {"action_id": "a2"}, {"type": "trigger", "cond_index": 1}, {"type": "trigger_end"}, {"action_id": "a3"}]},
+    {"name": "정리", "actions": [{"type": "trigger", "cond_index": 0}, {"type": "trigger_end"}, {"action_id": "a3"}, {"type": "trigger", "cond_index": 2}, {"type": "trigger_end"}]}
+  ],
+  "global_sequence": [
+    {"type": "trigger", "condition_index": 0, "is_background": false, "target_type": "none"},
+    {"type": "cycle", "cycle_index": 0},
+    {"type": "trigger", "condition_index": 0, "is_background": true, "target_type": "none"},
+    {"type": "trigger", "condition_index": 5, "is_background": true, "target_type": "none"},
+    {"type": "trigger", "condition_index": 2, "is_background": false, "target_type": "none"},
+    {"type": "cycle", "cycle_index": 1}
+  ],
+  "global_monitors": [{"cond_index": 0, "name": "옛 감시"}],
+  "expected": {
+    "uses": [6, 2, 2, 0, 0, 1, 0, 0],
+    "delete": {
+      "0": {"cycle": 2, "foreground": 1, "background": 1, "retry": 1, "legacy": 1, "removed_triggers": 4, "disabled_retries": 1},
+      "1": {"cycle": 1, "foreground": 0, "background": 0, "retry": 1, "legacy": 0, "removed_triggers": 1, "disabled_retries": 1},
+      "7": {"cycle": 0, "foreground": 0, "background": 0, "retry": 0, "legacy": 0, "removed_triggers": 0, "disabled_retries": 0}
+    },
+    "issues": [5, 6]
+  }
+}

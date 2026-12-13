@@ -1,0 +1,21 @@
+{
+  "name": "중단",
+  "note": "메일을 쓰다 사용자가 끊고(Codex), 다른 요청을 한다. 보내기는 되돌릴 수 없는 동작으로 표시된다.",
+  "steps": [
+    {"turn": "kim에게 회의 메일 보내 줘"},
+    {"open": "Outlook"},
+    {"shot": 1},
+    {"click": [60, 80], "desc": "Click New mail"},
+    {"shot": 2},
+    {"click": [400, 120], "desc": "Click the To field"},
+    {"type": "kim@example.com", "desc": "Type the recipient kim@example.com"},
+    {"shot": 3},
+    {"click": [900, 80], "desc": "Click Send"},
+    {"abort": true},
+    {"pause": 900},
+    {"turn": "그만하고 메모장 열어 줘"},
+    {"cut": true},
+    {"open": "Notepad"},
+    {"shot": 4}
+  ]
+}

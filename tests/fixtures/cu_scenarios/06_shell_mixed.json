@@ -1,0 +1,18 @@
+{
+  "name": "셸 섞임",
+  "note": "셸로 파일을 만든 뒤 메모장에서 연다. Ornel 밖 단계와 화면 단계는 다른 작업.",
+  "steps": [
+    {"turn": "보고서 파일을 만들고 메모장으로 열어 줘"},
+    {"shell": true},
+    {"shell": true},
+    {"cut": true},
+    {"open": "Notepad"},
+    {"shot": 1},
+    {"click": [40, 30], "desc": "Open the File menu"},
+    {"shot": 2},
+    {"click": [80, 90], "desc": "Click Open"},
+    {"type": "report.txt", "desc": "Type the file name"},
+    {"key": "Return", "desc": "Open the file"},
+    {"shot": 3}
+  ]
+}

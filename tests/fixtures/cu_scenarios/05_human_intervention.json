@@ -1,0 +1,18 @@
+{
+  "name": "사람 개입",
+  "note": "권한 창을 기다리고, AI 동작 없이 화면이 크게 바뀐다(사람이 로그인). 바뀐 뒤는 새 작업.",
+  "steps": [
+    {"turn": "은행 사이트 로그인 화면까지 열어 줘. 로그인은 내가 할게"},
+    {"access": ["Chrome"], "wait": 30},
+    {"shot": 1},
+    {"open": "Chrome"},
+    {"shot": 2},
+    {"click": [400, 200], "desc": "Click Log in"},
+    {"shot": 3},
+    {"pause": 120},
+    {"shot": 9},
+    {"cut": true},
+    {"click": [400, 400], "desc": "Open the account menu"},
+    {"shot": 10}
+  ]
+}

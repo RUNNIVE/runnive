@@ -1,0 +1,37 @@
+__pycache__/
+*.pyc
+.env
+.venv/
+venv/
+env/
+.backups/
+frontend_recovery/
+frontend_recovery2/
+frontend_backup.zip
+backend_backup.zip
+macro_core_backup.py
+*.log
+
+# 사용자 데이터 폴더. 앱은 이제 여기가 아니라 %LOCALAPPDATA%\AutoMouse\saves를 쓴다
+# (backend/server.py의 DATA_DIR 참고 - 패키징하면 설치 폴더가 읽기 전용이 되기 때문).
+# 이 폴더는 예전 버전이 쓰던 자리이고, 첫 실행 때 새 위치로 복사해 오는 원본으로만 남아 있다.
+#
+# 폴더째 무시하는 이유:
+#   - notify_config.json에 Discord 웹훅 URL / Telegram 봇 토큰이 들어간다. 개별 지정으로
+#     관리하면 새 파일이 생길 때마다 빠뜨리기 쉽고, 그 사고의 대가가 자격 증명 유출이다.
+#   - 나머지는 개인 매크로·최근 파일 목록·앱 설정처럼 이 PC에서만 의미 있는 것들이다.
+#   - _autosave.json은 1분마다 덮어써지는 크래시 복구용 임시 파일이다.
+#
+# 예제 매크로를 저장소에 넣고 싶어지면 saves/가 아니라 별도 examples/ 폴더를 만들어라.
+saves/
+
+# 실행 파일 빌드 결과물. Ornel.spec만 있으면 언제든 다시 만들 수 있고, dist/ 하나가
+# 200MB에 가까워서 저장소에 넣을 물건이 아니다. (만들기: python -m PyInstaller Ornel.spec)
+build/
+dist/
+
+# 아이콘 시안과 미리보기. 실제로 쓰는 것은 assets/ornel.{ico,svg,png} 뿐이다.
+# 시안 파일은 디스크에는 남겨두되(다시 볼 수 있게) 저장소에는 넣지 않는다.
+assets/ornel-ai-flat.*
+assets/ornel-fold*
+assets/_icon_preview.png

@@ -1,0 +1,32 @@
+{
+  "manifest_version": "0.3",
+  "name": "ornel",
+  "display_name": "RUNNIVE",
+  "version": "1.0.1",
+  "description": "Create and replay reusable Windows automations with the installed RUNNIVE app.",
+  "long_description": "Connects Claude Desktop to RUNNIVE's local MCP bridge for user-approved action recording, visual trigger capture, fingerprint-safe workflow authoring, deterministic replay, token measurement, and structured recovery.",
+  "author": {
+    "name": "RUNNIVE"
+  },
+  "license": "GPL-3.0-only",
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server/index.js"],
+      "env": {
+        "ORNEL_CONNECTION_ID": "claude",
+        "ORNEL_MCP_PROFILE": "full"
+      }
+    }
+  },
+  "tools_generated": true,
+  "keywords": ["automation", "windows", "macro", "mcp", "replay"],
+  "compatibility": {
+    "platforms": ["win32"],
+    "runtimes": {
+      "node": ">=18.0.0"
+    }
+  }
+}
