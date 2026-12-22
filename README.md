@@ -1,7 +1,7 @@
 <p align="center"><img src="assets/ornel.png" width="96" alt="RUNNIVE 로고"></p>
 <h1 align="center">RUNNIVE</h1>
 <p align="center">한 번은 AI가, 그다음부턴 매크로가.<br>AI와 함께 쓰는 무료 오픈소스 Windows 매크로</p>
-<p align="center"><a href="https://runnive.com">웹사이트</a> · <a href="https://runnive.com/help">도움말</a> · <a href="#english">English</a></p>
+<p align="center"><a href="https://runnive.com">웹사이트</a> · <a href="https://runnive.com/help">도움말</a> · <a href="README.en.md">English</a></p>
 
 ![RUNNIVE 화면. Claude Code가 남긴 기록을 매크로로 바꾸는 중이다.](docs/images/app-review.webp)
 
@@ -70,7 +70,7 @@ pytest는 9.1.1로 맞추세요(9.2부터는 바꿔 끼우는 방식이 달라�
 혼자 만드는 무료 프로그램입니다. 업데이트와 답변을 약속하지 못하고, 개발이 멈출 수도 있습니다.
 
 - **오류와 제안:** contact@runnive.com
-- **보안 문제:** 공개된 곳에 적지 말고 같은 메일로 알려 주세요.
+- **보안 문제:** 공개된 곳에 적지 말고 같은 메일로 알려 주세요([SECURITY.md](SECURITY.md)).
 - **코드 기여:** 지금은 Pull Request를 받지 않습니다. 고쳐 쓰고 싶다면 자유롭게 포크하세요.
 
 ## 라이선스

@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: 2026 ORNel
+# SPDX-License-Identifier: GPL-3.0-only
+#
+# 화면·창이 필요 없는 시험만 돌린다. 전체 시험은 README의 방법으로 PC에서 돌린다.
+name: tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install locked dependencies
+        run: |
+          python -m pip install --no-deps -r requirements-lock.txt
+          python -m pip install pytest==9.1.1 httpx==0.28.1
+      - name: JavaScript tests
+        shell: bash
+        run: |
+          failed=0
+          for file in tests/*.js; do
+            node "$file" > out.txt 2>&1 || { echo "FAILED $file"; cat out.txt; failed=1; }
+          done
+          exit $failed
+      - name: Computer-use import, licensing and safety tests
+        shell: bash
+        run: python -m pytest -q tests/test_cu_*.py tests/test_license_files.py tests/test_brand_name.py tests/test_promises_hold.py
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Check known vulnerabilities
+        # CVE-2026-137940: Pillow ImageMath. 고친 판이 아직 없고 RUNNIVE는 ImageMath를 쓰지 않는다. 고친 판이 나오면 지운다.
+        run: |
+          python -m pip install pip-audit
+          python -m pip_audit -r requirements-lock.txt --no-deps --disable-pip --ignore-vuln CVE-2026-137940

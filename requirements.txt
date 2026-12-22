@@ -31,7 +31,7 @@ mouse>=0.7.1
 # pillow: 스크린샷 자르기·인코딩
 opencv-python>=4.13.0.92
 numpy>=2.4.4
-pillow>=12.2.0
+pillow>=13.0.0
 
 # --- OCR (Windows 내장 엔진) ---
 # 없으면 텍스트 조건만 동작하지 않고 나머지는 정상이다. Foundation·Globalization·Storage는 다른 winrt 부품이
