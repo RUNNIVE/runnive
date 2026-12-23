@@ -69,8 +69,8 @@ pytest는 9.1.1로 맞추세요(9.2부터는 바꿔 끼우는 방식이 달라�
 
 혼자 만드는 무료 프로그램입니다. 업데이트와 답변을 약속하지 못하고, 개발이 멈출 수도 있습니다.
 
-- **오류와 제안:** contact@runnive.com
-- **보안 문제:** 공개된 곳에 적지 말고 같은 메일로 알려 주세요([SECURITY.md](SECURITY.md)).
+- **오류와 제안:** [이슈](https://github.com/RUNNIVE/runnive/issues/new/choose)에 남겨 주세요. 공개하기 어려운 내용은 contact@runnive.com으로 보내 주세요.
+- **보안 문제:** 이슈에 적지 말고 같은 메일로 알려 주세요([SECURITY.md](SECURITY.md)).
 - **코드 기여:** 지금은 Pull Request를 받지 않습니다. 고쳐 쓰고 싶다면 자유롭게 포크하세요.
 
 ## 라이선스
@@ -90,5 +90,5 @@ yourself, without any AI.
 - Windows 10 (2004 or later) or Windows 11, x64. The app is written in Korean first; the English UI is still being checked.
 - Everything runs locally. No account and no telemetry.
 - Installers are not available yet. To run from source, see the commands above.
-- This is a one-person project with no warranty and no promised support. Pull requests are not accepted at the moment, but you are welcome to fork.
+- This is a one-person project with no warranty and no promised support. Bug reports and ideas are welcome in [Issues](https://github.com/RUNNIVE/runnive/issues/new/choose). Pull requests are not accepted at the moment, but you are welcome to fork.
 - Licensed under GPL-3.0-only. The RUNNIVE name and logo are not covered by the license. See [NOTICE.md](NOTICE.md).

@@ -64,7 +64,8 @@ such as AI connections and remote alerts, or when a macro opens a website. To re
 
 ## Project status
 
-This is a one-person project with no warranty and no promised support. Pull requests are not accepted at the moment, but you are
+This is a one-person project with no warranty and no promised support. Bug reports and ideas are welcome in
+[Issues](https://github.com/RUNNIVE/runnive/issues/new/choose), but a reply is not guaranteed. Pull requests are not accepted at the moment, but you are
 welcome to fork. The internal name Ornel remains in the executable, the data folder and the code.
 
 ## License

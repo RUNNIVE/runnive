@@ -1,0 +1,60 @@
+# SPDX-FileCopyrightText: 2026 ORNel
+# SPDX-License-Identifier: GPL-3.0-only
+name: 오류 신고 · Bug report
+description: 잘못 동작하는 것을 알려 주세요. Report something that does not work.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        이 글은 누구나 볼 수 있습니다. 비밀번호, 토큰, 개인정보는 지우고 올려 주세요. 보안 문제는 여기에 적지 말고 contact@runnive.com으로 보내 주세요.
+
+        This issue is public. Remove passwords, tokens and personal data. Send security problems to contact@runnive.com instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: 무슨 일이 있었나요? · What happened?
+      description: 기대한 것과 실제로 일어난 일을 적어 주세요. What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 다시 일어나게 하는 순서 · Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: RUNNIVE 버전 또는 커밋 · Version or commit
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows 버전 · Windows version
+      placeholder: Windows 11 25H2
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 어디에서 생겼나요? · Area
+      options:
+        - 설치·실행 · Setup or startup
+        - AI 기록 가져오기 · Importing AI logs
+        - 녹화·편집 · Recording or editing
+        - 매크로 실행 · Running a macro
+        - AI 연결 · AI connection
+        - 그 밖 · Other
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 화면 사진·오류 글 · Screenshots or error text
+      description: 올리기 전에 개인정보가 보이지 않는지 확인해 주세요. Check for personal data first.

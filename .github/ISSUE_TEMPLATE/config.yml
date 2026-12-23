@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ORNel
+# SPDX-License-Identifier: GPL-3.0-only
+blank_issues_enabled: false
+contact_links:
+  - name: 보안 문제 · Security problem
+    url: https://github.com/RUNNIVE/runnive/blob/main/SECURITY.md
+    about: 공개된 곳에 적지 말고 메일로 알려 주세요. Please report it privately by email.
