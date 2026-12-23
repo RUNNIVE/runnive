@@ -19,7 +19,10 @@
 그 밖의 변수는 탭으로 '확인'될 때만 센다: X.playwright를 쓰거나, 탭에만 있는 메서드(getAXState 등)를 부르는 경우.
 일반 JS(document·Math·JSON·nodeRepl·배열 메서드)는 화면 조작이 아니다.
 
-상태(state)는 변수 이름 목록뿐이다(4.1이 커서 파일에 저장한다 - 페이지 글자·입력값은 넣지 않는다).
+Codex가 스스로 만든 줄임 함수(hitCalc('8') 같은 것, 0.179)는 codex_helpers가 먼저 풀어 놓는다. 했는지·몇 번 했는지 모르는
+조작은 짐작하지 않고 '<갈래>.repeat', 풀지 못한 함수는 'sky.helper'라는 모르는 동작으로 남긴다(검토에서 변환 불가).
+
+상태(state)는 변수 이름 목록과 줄임 함수의 동작 종류뿐이다(4.1이 커서 파일에 저장한다 - 페이지 글자·입력값은 넣지 않는다).
 대상의 실제 이름(역할 이름·글자)은 4.2가 메모리에서만 쓰는 memory 사전에 둔다.
 """
 
@@ -28,6 +31,8 @@ from __future__ import annotations
 import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
+
+from . import codex_helpers
 
 QUOTES = "'\"`"
 _IDENT = re.compile(r"[A-Za-z_$][\w$]*")
@@ -304,12 +309,10 @@ def parse_args(text: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     for idx, part in enumerate(parts):
         p = part.strip()
         if p.startswith("{") and p.endswith("}"):
-            for kv in split_top(p[1:-1]):
-                if ":" in kv:
-                    key, val = kv.split(":", 1)
-                    args.setdefault(key.strip().strip(QUOTES), literal(val))
-                elif re.fullmatch(r"\s*[A-Za-z_$][\w$]*\s*", kv):
-                    args.setdefault(kv.strip(), {"expr": kv.strip()})      # {modifiers} 줄임 표기 - 값은 모르지만 칸은 있다
+            # {modifiers} 줄임 표기와 {...opts}는 값은 모르지만 칸은 있다('...' 칸). undefined는 없는 칸과 같다.
+            for key, val in (codex_helpers.properties(p) or {}).items():
+                if val != "undefined":
+                    args.setdefault(key, literal(val))
             if idx == 0 and len(parts) == 1:
                 continue
         positional.append(literal(p))
@@ -326,7 +329,7 @@ def lit(args: Dict[str, Any], *keys):
 
 # ── 셀 읽기 ───────────────────────────────────────────────────────────────────
 def new_state() -> Dict[str, List[str]]:
-    return {"tabs": [], "browsers": [], "locators": [], "apps": []}
+    return {"tabs": [], "browsers": [], "locators": [], "apps": [], "helpers": {}}
 
 
 class CellReader:
@@ -337,6 +340,7 @@ class CellReader:
         self.state = state if state is not None else new_state()
         for key in ("tabs", "browsers", "locators", "apps"):
             self.state.setdefault(key, [])
+        self.helpers = codex_helpers.Expander(self.state.setdefault("helpers", {}), self._acts, self._kinds)
         self.keep_targets = keep_targets
         self.memory: Dict[str, Optional[Dict[str, Any]]] = {}
         self.app_windows: Dict[str, Any] = {}       # 앱 변수 → 창 번호(메모리. 셀을 넘어 쓴다)
@@ -352,6 +356,26 @@ class CellReader:
         family: sky | cua | tab | locator."""
         if not isinstance(code, str) or not code:
             return []
+        return self._read(self.helpers.expand(code))
+
+    def _aside(self, text: str) -> List[Dict[str, Any]]:
+        """기억을 바꾸지 않고 읽어 본다(줄임 함수 몸통이 무엇을 하나)."""
+        reader = CellReader({k: list(v) for k, v in self.state.items() if k != "helpers"})
+        return reader._read(text)
+
+    def _acts(self, text: str) -> bool:
+        return any(kind_of(c)[0] == "action" for c in self._aside(text))
+
+    def _kinds(self, text: str) -> List[str]:
+        out: List[str] = []
+        for c in self._aside(text):
+            kind = f"{'sky' if c['family'] == 'sky' else LEGACY_TAB}.{c['method']}"
+            if kind not in out and (kind.startswith("sky.") or kind_of(c)[0] == "action"):
+                out.append(kind)
+        return out
+
+    def _read(self, code: str) -> List[Dict[str, Any]]:
+        code = codex_helpers.spread_objects(codex_helpers.plain_members(code, last=True))
         b = blank(code)
         found = chains(b)
         # 앱 변수는 탭과 메서드 이름이 겹치므로 탭 표지보다 먼저 가린다.
@@ -374,8 +398,17 @@ class CellReader:
                   and root not in self.state["browsers"]):
                 self._bind("tabs", root)
         calls: List[Dict[str, Any]] = []
+        unsure, at = 0, 0
         for root, s, segs in found:
+            unsure += b.count(codex_helpers.UNSURE_OPEN, at, s) - b.count(codex_helpers.UNSURE_CLOSE, at, s)
+            at = s
             for call in self._chain(code, b, root, s, segs):
+                if "..." in call["args"] and call["family"] == "sky" and kind_of(call)[0] == "action":
+                    # {x, y, ...opts}: opts가 무엇을 바꿨는지 모른다(누른 횟수·보조키). 적힌 값만 믿지 않는다.
+                    call = {"family": "sky", "method": "helper", "args": {}, "positional": []}
+                if unsure and kind_of(call)[0] == "action":
+                    # 했는지·몇 번 했는지 모른다. 한 번 한 것으로 옮기면 조용히 틀린다.
+                    call = {"family": "sky" if call["family"] == "sky" else "tab", "method": "repeat", "args": {}, "positional": []}
                 calls.append(call)
         return calls
 

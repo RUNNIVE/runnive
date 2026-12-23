@@ -20,6 +20,8 @@ def test_유료_문구와_막는_장치가_없다():
     for path in files:
         with open(path, encoding="utf-8") as handle:
             for number, line in enumerate(handle, 1):
+                if os.path.basename(path) == "README.md":
+                    line = line.replace("시험판", "").replace("정식판", "")      # GitHub 사전 공개판(rc)을 부르는 말이다 - 기간 제한 체험판이 아니다
                 if PAID.search(line):
                     found.append(f"{os.path.relpath(path, ROOT)}:{number}: {line.strip()[:80]}")
     assert not found, found[:20]

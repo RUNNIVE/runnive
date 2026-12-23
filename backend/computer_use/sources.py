@@ -238,7 +238,7 @@ class CodexSource:
     # 3: 화면 조작 판정을 codex_js로(cua.*·만든 곳으로 확인한 탭 변수·Playwright 대상). 예전 판정(sky.*·정확히 tab.*)은
     #    실측 Codex 기록의 화면 조작 셀 대부분을 놓쳤다 - 이미 읽은 파일도 한 번 다시 읽어야 한다.
     # 4: Codex 0.166의 데스크톱 앱 변수(cua.getApp)를 브라우저 탭으로 세던 것을 데스크톱으로 - 다시 읽어야 한다
-    parser_version = 4
+    parser_version = 5
     reads_identity_from_head = True
 
     def roots(self, env=os.environ) -> List[str]:

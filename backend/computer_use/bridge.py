@@ -33,6 +33,9 @@ _KEY_NAMES = {
     "shift_l": "shift", "shift_r": "shift", "backspace": "backspace", "delete": "delete", "space": "space",
     "arrowup": "up", "arrowdown": "down", "arrowleft": "left", "arrowright": "right",
     "kp_multiply": "*", "multiply": "*", "kp_add": "plus", "kp_subtract": "-", "kp_divide": "/", "divide": "/",
+    # 숫자판 키(Codex 0.179: Numpad_Multiply). 같은 글자를 내는 키로 옮긴다.
+    "numpad_multiply": "*", "numpad_add": "plus", "numpad_subtract": "-", "numpad_divide": "/",
+    "numpad_decimal": ".", "numpad_enter": "enter", **{f"numpad_{n}": str(n) for n in range(10)},
 }
 
 
@@ -190,6 +193,8 @@ def to_conversion_ir(steps: Iterable[dict], *, provider: str, desktop: Optional[
                     target["point_to"] = {"x": ev["point2"]["x"], "y": ev["point2"]["y"], "frame": fid2}
                 out.update({"class": "action", "kind": kind, "target": target,
                             **({"modifiers": ev["modifiers"]} if ev.get("modifiers") else {})})
+            elif kind == "sky.activate_window" and window:
+                out.update({"class": "action", "kind": kind, "target": {"window": window}})
             elif kind == "app.open":
                 out.update({"class": "control", "kind": "app.launch", "app": ev.get("target_app") or ev.get("app")})
             elif kind == "browser.navigate":

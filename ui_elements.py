@@ -55,6 +55,7 @@ KNOWN_ROLES = tuple(sorted({
     "text field", "search box",
 }, key=len, reverse=True))
 
+_KNOWN_LOWER = frozenset(r.lower() for r in KNOWN_ROLES)
 _LINE = re.compile(r"^(\t*)(\d+) (.*?)\s*$")
 _TAIL = re.compile(r"^(?P<head>.*?)(?: Value: (?P<value>.*?))?(?: ID: (?P<id>.*?))?"
                    r"(?: Secondary Actions: (?P<sec>.*?))?$")
@@ -63,8 +64,13 @@ _STATES = re.compile(r"^\(([a-z][a-z ,_-]*)\)\s*")
 TRUNCATED = "..."
 
 
-def split_role(head: str):
-    """'콤보 상자 (settable, string) Message input' → ('콤보 상자', ['settable','string'], 'Message input')."""
+_LOCAL_ROLE = re.compile(r"^\(([^()]{1,30})\)(?:\s+|$)")
+
+
+def split_role(head: str, localized: bool = False):
+    """'콤보 상자 (settable, string) Message input' → ('콤보 상자', ['settable','string'], 'Message input').
+    localized: Codex 0.179는 영어 종류 뒤에 이 PC 언어의 종류를 적는다('text field (편집) (settable, string) 이름').
+    다시 찾을 때 견주는 것은 이 PC 언어의 종류라 그것을 쓴다."""
     head = head.strip()
     role = None
     lowered = head.lower()
@@ -76,6 +82,9 @@ def split_role(head: str):
     if role is None:
         role = head.split(" ", 1)[0]
     rest = head[len(role):].strip()
+    local = _LOCAL_ROLE.match(rest) if localized else None
+    if local and (local.group(1).lower() in _KNOWN_LOWER or not _STATES.match(rest)):
+        role, rest = local.group(1), rest[local.end():].strip()
     states: List[str] = []
     m = _STATES.match(rest)
     if m:
@@ -84,7 +93,20 @@ def split_role(head: str):
     return role, states, rest
 
 
-def parse_tree_line(line: str) -> Optional[Dict[str, Any]]:
+def _has_local_roles(lines: List[str]) -> bool:
+    """종류를 두 번 적는 꼴인가: '15 button (단추) 저장'. 이름이 괄호로 시작하는 옛 꼴('단추 (주)회사')과 가른다."""
+    for line in lines:
+        m = _LINE.match(line)
+        if not m:
+            continue
+        role, _states, rest = split_role(m.group(3))
+        local = _LOCAL_ROLE.match(rest)
+        if role.isascii() and role.lower() in _KNOWN_LOWER and local and local.group(1).lower() in _KNOWN_LOWER:
+            return True
+    return False
+
+
+def parse_tree_line(line: str, localized: bool = False) -> Optional[Dict[str, Any]]:
     """기록의 한 줄 → {index, role, name, id, states}. 요소 줄이 아니면 None. 값(Value)은 버린다 -
     신원이 아니고, 입력한 글자나 개인 정보가 들어 있을 수 있다."""
     m = _LINE.match(line.rstrip("\r"))
@@ -95,7 +117,7 @@ def parse_tree_line(line: str) -> Optional[Dict[str, Any]]:
     head = (tail.group("head") if tail else rest).strip()
     if not head:
         return None
-    role, states, name = split_role(head)
+    role, states, name = split_role(head, localized)
     element_id = (tail.group("id") or "").strip() if tail else ""
     return {"index": int(m.group(2)), "role": role, "name": name, "id": element_id, "states": states}
 
@@ -105,8 +127,10 @@ def parse_codex_tree(text: Any) -> Dict[int, Dict[str, Any]]:
     out: Dict[int, Dict[str, Any]] = {}
     if not isinstance(text, str) or not text:
         return out
-    for raw in text.splitlines():
-        item = parse_tree_line(raw)
+    lines = text.splitlines()
+    localized = _has_local_roles(lines)
+    for raw in lines:
+        item = parse_tree_line(raw, localized)
         if item is not None:
             out[item["index"]] = item
     return out

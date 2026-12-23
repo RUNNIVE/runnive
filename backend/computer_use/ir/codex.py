@@ -62,9 +62,10 @@ def context_kind(itype: str, item: dict) -> Optional[str]:
 
 class CodexAdapter:
     provider = "codex"
-    version = 6          # 2: codex_js로 셀 추출(cua.*·탭 변수·Playwright 대상)  3: IR 0.4 공통 칸  4: 데스크톱 앱 변수(0.166)
+    version = 7          # 2: codex_js로 셀 추출(cua.*·탭 변수·Playwright 대상)  3: IR 0.4 공통 칸  4: 데스크톱 앱 변수(0.166)
     #                      5: 번호로 고른 데스크톱 요소(element_index) → 접근성 줄의 종류·이름·ID(ax)
     #                      6: 클릭의 보조키·버튼·누른 횟수 칸(modifiers·button·clickCount)을 버리지 않는다
+    #                      7: Codex가 만든 줄임 함수(0.179)를 풀고, 앱 목록·창 상태 출력으로 창을 안다
 
     def __init__(self, ir: TraceIR, identity: Optional[dict]):
         self.ir = ir
@@ -77,6 +78,7 @@ class CodexAdapter:
         self.windows: Dict[Any, str] = {}
         self.window_info: Dict[Any, Dict[str, str]] = {}    # 창 id → {title, app}(메모리. 4.3 창 바인딩용)
         self.cur_window: Optional[Dict[str, str]] = None
+        self.listed: List[Any] = []             # 마지막으로 출력한 창 목록의 창 id
         self.cells: Dict[str, List[Dict[str, Any]]] = {}
         self.js = codex_js.CellReader(keep_targets=True)      # 셀을 넘어 기억하는 탭·대상 변수(메모리)
         self.timing = "item"
@@ -255,6 +257,9 @@ class CodexAdapter:
                     named = [w for w in self.window_info.values() if w["title"] and w["title"] in code]
                     if len(named) == 1:
                         self.cur_window = named[0]
+                    elif window is None and len(self.listed) == 1 and method in ("get_window", "activate_window"):
+                        # Codex가 목록을 창 하나로 좁혀 출력한 뒤 변수로 그 창을 골랐다(0.179: matches[0]).
+                        self.cur_window = self.window_info[self.listed[0]]
                 base["window"] = self.cur_window
                 base["app"] = self.app
             else:
@@ -319,7 +324,7 @@ class CodexAdapter:
             return ir.add(cls="control", kind=kind, **base)
         if kind == "pointer.click":
             x, y = _lit(args, "x"), _lit(args, "y")
-            shot = _lit(args, "screenshotId")
+            shot = _lit(args, "screenshotId") or self._shot_at(args.get("screenshotId"))
             size = self.shots.get(shot) or self.frame
             point = {"x": x, "y": y, "fw": size[0] if size and fam == "sky" else None,
                      "fh": size[1] if size and fam == "sky" else None} \
@@ -328,13 +333,16 @@ class CodexAdapter:
             clicks = _lit(args, "clickCount", "click_count")
             if isinstance(clicks, int) and not isinstance(clicks, bool) and clicks > count:
                 count = clicks
+            how = _modifiers(args, positional if fam == "locator" else ())
+            if clicks is None and ("clickCount" in args or "click_count" in args):
+                how = "?"                       # 누른 횟수를 변수로 넘겼다 - 한 번이라고 짐작하지 않는다
             button = "right" if method == "right_click" else _lit(args, "button") or "left"
             if "button" in args and _lit(args, "button") is None:
                 button = "?"                    # 변수로 넘긴 버튼 - 왼쪽이라고 짐작하지 않는다
             if isinstance(shot, str) and self.main_shot and shot != self.main_shot:
                 base["other_shot"] = True       # 앱 창이 아니라 뜬 대화 상자 그림 위의 좌표다 - 창 기준으로 옮길 수 없다
             return ir.add(cls="action", kind=kind, point=point, button=str(button)[:10],
-                          count=count, modifiers=_modifiers(args, positional if fam == "locator" else ()), target_name=_name(args), **base)
+                          count=count, modifiers=how, target_name=_name(args), **base)
         if kind == "text.input":
             if fam == "locator":
                 text = pos(0)
@@ -397,6 +405,8 @@ class CodexAdapter:
                         after = True
                     elif after and ev.get("point") and ev["point"].get("fw") is None:
                         ev["point"].update(fw=size[0], fh=size[1])
+        if not error:
+            self._seen_windows(evs, content)
         for c in content:
             if c.get("type") != "text" or not isinstance(c.get("text"), str):
                 continue
@@ -417,8 +427,82 @@ class CodexAdapter:
                 self.ir.observe_text(text)
         self._remember_ax(evs, content, error)
 
+    def _shot_at(self, value) -> Optional[str]:
+        """screenshotId: state.screenshots[0].id - 지난 창 상태의 몇 번째 그림인가(맨 앞이 앱 창)."""
+        m = re.search(r"\bscreenshots\s*(?:\?\.)?\[(\d+)\]\s*\??\.\s*id\s*$", str((value or {}).get("expr") or ""))
+        names = list(self.shots)
+        return names[int(m.group(1))] if m and int(m.group(1)) < len(names) else None
+
+    def _seen_windows(self, evs, content):
+        """셀이 출력한 글에서 창을 안다: 앱·창 목록의 JSON({app, id, title})과 창 상태의 첫 줄(Window: "제목", App: …)."""
+        methods = {e.get("method") for e in evs}
+        if not methods & {"list_apps", "get_window", "get_window_state"}:
+            return
+        for c in content:
+            text = c.get("text") if c.get("type") == "text" else None
+            if not isinstance(text, str):
+                continue
+            head = _STATE_HEAD.match(text)
+            if head and "get_window_state" in methods:
+                before = self.cur_window
+                self.cur_window = self._full_title(_window_info(head.group(1), head.group(2)))
+                # 이 셀에서 창을 몰랐던 조작은 하나뿐인 이 창에서 한 것이다. 창을 이미 알면 건드리지 않는다.
+                if before is None and sum(e.get("method") == "get_window_state" for e in evs) == 1:
+                    for ev in evs:
+                        if ev.get("surface") == "desktop" and ev.get("window") is None:
+                            ev["window"] = self.cur_window
+                continue
+            if len(text) > 200_000 or text.lstrip()[:1] not in ("[", "{"):
+                continue
+            try:
+                found = _windows_in(json.loads(text))
+            except (ValueError, RecursionError):
+                continue
+            for w in found:
+                self.windows[w["id"]] = _app_label({**w, "app": _window_info(w["title"], w["app"])["app"]})
+                self.window_info[w["id"]] = _window_info(w["title"], w["app"])
+            if found and "list_apps" in methods:
+                self.listed = [w["id"] for w in found]
+            elif len(found) == 1 and "get_window_state" in methods:
+                self.cur_window = self.window_info[found[0]["id"]]
+
+    def _full_title(self, seen: Dict[str, str]) -> Dict[str, str]:
+        """창 상태의 첫 줄은 긴 제목을 '…'로 자른다(Minecraft World Manager A...). 아는 창이면 온전한 제목을 쓴다."""
+        cut = re.sub(r"(?:\.\.\.|…)$", "", seen["title"])
+        if cut == seen["title"]:
+            return seen
+        for w in [self.cur_window, *self.window_info.values()]:
+            if w and w["title"].startswith(cut):
+                return w
+        return {**seen, "title": cut.strip() or seen["title"]}
+
     def finish(self):
         self.cells.clear()
+
+
+_STATE_HEAD = re.compile(r'\s*Window: "(.+?)", App: (.+?)\.\s*(?:\n|$)')
+
+
+def _window_info(title: str, app: str) -> Dict[str, str]:
+    if app.startswith("process:"):
+        app = app[len("process:"):].replace("\\", "/").rsplit("/", 1)[-1]      # 실행 파일 이름만 - 폴더는 남기지 않는다
+    return {"title": title[:200], "app": app[:60]}
+
+
+def _windows_in(value: Any, depth: int = 0) -> List[Dict[str, Any]]:
+    """JSON 안의 창 {app, id, title}들(앱마다 windows 칸에 든 꼴도)."""
+    if isinstance(value, dict):
+        if isinstance(value.get("app"), str) and isinstance(value.get("title"), str) and value["title"].strip() \
+                and isinstance(value.get("id"), (int, str)):
+            return [value]
+        value = list(value.values())
+    if not isinstance(value, list) or depth > 4:
+        return []
+    out: Dict[Any, Dict[str, Any]] = {}
+    for item in value[:500]:
+        for w in _windows_in(item, depth + 1):
+            out[w["id"]] = w
+    return list(out.values())
 
 
 def _app_label(window: Dict[str, Any]) -> str:

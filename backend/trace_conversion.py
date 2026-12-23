@@ -766,6 +766,14 @@ class _Converter:
             return self._scroll(event)
         if kind == "pointer.drag":
             return self._drag(event)
+        if kind == "sky.activate_window" and self._window_of(event):
+            return self._row(event, REMOVED, "창 안에서 하는 단계가 그 창을 스스로 앞으로 가져옵니다.")
+        if str(kind).endswith((".helper", ".repeat")):
+            # Codex가 스스로 만든 함수로 한 조작(codex_helpers). 빠뜨리지 않고 여기서 멈춰 사람에게 보인다.
+            return self._unresolved(event, "AI가 만든 묶음 명령이라 무엇을 했는지 기록만으로 알 수 없습니다."
+                                    if str(kind).endswith(".helper") else
+                                    "AI가 조건이나 반복으로 한 조작이라 했는지, 몇 번 했는지 기록만으로 알 수 없습니다.",
+                                    self._decision(event["id"]))
         return self._unresolved(event, f"어댑터가 해석하지 못한 동작입니다: {kind}",
                                 self._decision(event["id"]))
 
