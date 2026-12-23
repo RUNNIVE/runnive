@@ -62,8 +62,9 @@ def context_kind(itype: str, item: dict) -> Optional[str]:
 
 class CodexAdapter:
     provider = "codex"
-    version = 5          # 2: codex_js로 셀 추출(cua.*·탭 변수·Playwright 대상)  3: IR 0.4 공통 칸  4: 데스크톱 앱 변수(0.166)
+    version = 6          # 2: codex_js로 셀 추출(cua.*·탭 변수·Playwright 대상)  3: IR 0.4 공통 칸  4: 데스크톱 앱 변수(0.166)
     #                      5: 번호로 고른 데스크톱 요소(element_index) → 접근성 줄의 종류·이름·ID(ax)
+    #                      6: 클릭의 보조키·버튼·누른 횟수 칸(modifiers·button·clickCount)을 버리지 않는다
 
     def __init__(self, ir: TraceIR, identity: Optional[dict]):
         self.ir = ir
@@ -324,10 +325,16 @@ class CodexAdapter:
                      "fh": size[1] if size and fam == "sky" else None} \
                 if isinstance(x, (int, float)) and isinstance(y, (int, float)) else None
             count = 2 if method in ("double_click", "dblclick") else 1
+            clicks = _lit(args, "clickCount", "click_count")
+            if isinstance(clicks, int) and not isinstance(clicks, bool) and clicks > count:
+                count = clicks
+            button = "right" if method == "right_click" else _lit(args, "button") or "left"
+            if "button" in args and _lit(args, "button") is None:
+                button = "?"                    # 변수로 넘긴 버튼 - 왼쪽이라고 짐작하지 않는다
             if isinstance(shot, str) and self.main_shot and shot != self.main_shot:
                 base["other_shot"] = True       # 앱 창이 아니라 뜬 대화 상자 그림 위의 좌표다 - 창 기준으로 옮길 수 없다
-            return ir.add(cls="action", kind=kind, point=point, button="right" if method == "right_click" else "left",
-                          count=count, target_name=_name(args), **base)
+            return ir.add(cls="action", kind=kind, point=point, button=str(button)[:10],
+                          count=count, modifiers=_modifiers(args, positional if fam == "locator" else ()), target_name=_name(args), **base)
         if kind == "text.input":
             if fam == "locator":
                 text = pos(0)
@@ -438,6 +445,19 @@ def _ran_before_failure(evs, content) -> int:
             if ev.get("kind") == "key.press" and ev.get("keys") == m.group(1):
                 return k
     return 0
+
+
+def _modifiers(args: Dict[str, Any], options=()) -> Optional[str]:
+    """클릭하며 누르고 있던 보조키(modifiers: ['Control']). 값을 글자로 못 읽어도 칸이 비어 있지 않으면 있다고 본다.
+    options: 웹 대상 click(…)의 위치 인자 - 변수로 넘긴 설정(click(opts))이면 보조키가 있었는지 모르므로 '?'다."""
+    if any("expr" in p for p in options):
+        return "?"
+    value = args.get("modifiers")
+    if not isinstance(value, dict):
+        return None
+    raw = value.get("literal") if "literal" in value else value.get("expr")
+    words = re.findall(r"[A-Za-z]\w*", str(raw or ""))
+    return "+".join(words)[:40] or None if words not in (["null"], ["undefined"], ["None"]) else None
 
 
 def _name(args: Dict[str, Any]) -> Optional[str]:

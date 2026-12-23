@@ -19,7 +19,8 @@ from collections import Counter
 from typing import Any, Callable, Dict, List, Optional
 
 from . import sources as src
-from .scanner import Scanner, open_shared
+from . import zipped
+from .scanner import Scanner, open_source, source_size
 from .store import CUStore
 from . import opener as op_mod
 from . import overlay as overlay_mod
@@ -85,6 +86,8 @@ class CULibrary:
             self.store.save_settings(s)
         self._stop.set()
         self._wake.set()
+        with self.store.lock:
+            self.scanner.close_held()
         self.opener.clear()             # 끄면 메모리의 IR·입력 값도 비운다
         if forget_index and trash:
             # 목록만 휴지통으로(원본 대화는 그대로). 설정 파일은 '꺼짐'을 기억해야 하므로 다시 쓴다.
@@ -140,6 +143,8 @@ class CULibrary:
             except Exception as exc:      # 스캐너가 앱을 넘어뜨리면 안 된다 - 알리고 다음에 다시
                 self._last_error = f"{type(exc).__name__}: {exc}"[:200]
                 return False
+        if self._stop.is_set():
+            self.scanner.close_held()     # 끄는 사이 돌던 찾기가 남긴 손잡이
         if summary["records_touched"] or summary["files_read"]:
             self.on_change()
         return summary["unfinished"]
@@ -283,7 +288,10 @@ class CULibrary:
         if entry.get("readable") is False or not any(os.path.exists(r["path"]) for r in entry.get("source_refs", [])):
             raise FileNotFoundError(record_id)
         rec = self.store.load_record(record_id)
-        holder = self.opener.build(entry, rec, self.store.load_cursors, index.get("cu_owner") or {})
+        try:
+            holder = self.opener.build(entry, rec, self.store.load_cursors, index.get("cu_owner") or {})
+        except zipped.ZippedError:
+            raise FileNotFoundError(record_id) from None       # 깨진 압축 기록 - '원본을 읽을 수 없습니다'로 알린다
         return entry, rec, holder
 
     def open_record(self, record_id: str) -> Dict[str, Any]:
@@ -731,8 +739,8 @@ class CULibrary:
     @staticmethod
     def _claude_title(path: str, session: str) -> Optional[str]:
         """원본 끝 256KB에서 그 세션의 마지막 custom-title(사용자가 붙인 것) → ai-title."""
-        with open_shared(path) as handle:
-            size = os.fstat(handle.fileno()).st_size
+        with open_source(path) as handle:
+            size = source_size(path)
             handle.seek(max(0, size - TITLE_WINDOW))
             tail = handle.read()
         custom = ai = None
@@ -754,7 +762,7 @@ class CULibrary:
     @staticmethod
     def _codex_title(path: str) -> Optional[str]:
         """원본 앞 256KB의 첫 사용자 요청 첫 줄(환경·지시문 블록은 건너뛴다)."""
-        with open_shared(path) as handle:
+        with open_source(path) as handle:
             head = handle.read(TITLE_WINDOW)
         for line in head.split(b"\n")[1:]:
             if b'"user' not in line:            # "role":"user" / "user_message" (공백 유무와 상관없이)

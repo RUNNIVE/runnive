@@ -21,7 +21,7 @@ from .ir import media
 from .ir.claude import ClaudeAdapter
 from .ir.codex import CodexAdapter
 from .ir.model import IR_VERSION, TraceIR
-from .scanner import HUGE_LINE, open_shared
+from .scanner import HUGE_LINE, open_source, source_size
 from .sources import CodexSource
 
 WHOLE_LIMIT = 48 << 20          # 이보다 작은 파일은 통째로 읽는다(섬 밖의 맥락도 들어온다)
@@ -175,7 +175,7 @@ class RecordOpener:
 
     def _read_file(self, ir, entry, path, role, rec, cursors, budget) -> int:
         provider = entry["provider"]
-        size = os.path.getsize(path)
+        size = source_size(path)
         cursor = (cursors.get("files") or {}).get(path) or {}
         spans = None
         if size > WHOLE_LIMIT:
@@ -188,7 +188,7 @@ class RecordOpener:
                         budget["partial"] = True
                 spans = _merge(islands)
         left_before = budget["left"]
-        with open_shared(path) as handle:
+        with open_source(path) as handle:
             identity = None
             if provider == "codex":
                 identity = CodexSource().identify(handle.readline(HUGE_LINE))
@@ -317,7 +317,7 @@ def find_media(ir: TraceIR, step: dict, which: str) -> Optional[Tuple[dict, dict
 
 
 def read_thumbnail(ref: dict, point=None, point2=None) -> Optional[bytes]:
-    with open_shared(ref["path"]) as handle:
+    with open_source(ref["path"]) as handle:
         handle.seek(ref["start"])
         line = handle.read(ref["end"] - ref["start"])
     return media.thumbnail(line.rstrip(b"\r\n"), ref["index"], point, point2)

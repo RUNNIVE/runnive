@@ -6,6 +6,7 @@
   Claude Code의 오래된 기록 정리나 Codex의 보관 이동이 실패한다(실측: WinError 32). 핸들은 파일 하나 읽는 동안만.
 - provider 폴더에는 아무것도 만들지 않는다. 클라우드 자리표시 파일은 읽지 않는다(읽으면 내려받기가 시작된다).
 - 마지막 줄바꿈까지만 읽고 커서를 그 위치에 둔다(덜 쓰인 줄은 다음 스캔).
+- 압축된 기록(.zst)은 디스크에 풀지 않고 메모리에서 흘려 읽는다(zipped.py). 위치는 모두 푼 뒤의 위치다.
 - 기록이 되는 것은 실제 CU 호출이 있는 세션뿐. 같은 호출(native_id)은 한 번만 센다(fork 사본·보관 복사본).
 """
 
@@ -21,6 +22,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import json
 
 from . import sources as src
+from . import zipped
 from .store import CUStore
 
 QUIET_SECONDS = 120.0
@@ -84,6 +86,30 @@ def open_shared(path: str):
         raise
 
 
+def open_source(path: str):
+    """원본 기록을 여는 **유일한 문**. 압축된 기록이면 푼 내용을 읽는 손잡이를 준다(tests/test_cu_zipped.py가 지킨다)."""
+    raw = open_shared(path)
+    if not zipped.is_zipped(path):
+        return raw
+    try:
+        return zipped.ZippedReader(raw)
+    except BaseException:
+        raw.close()
+        raise
+
+
+def source_size(path: str) -> int:
+    """원본의 크기(압축된 기록이면 푼 크기)."""
+    if not zipped.is_zipped(path):
+        return os.path.getsize(path)
+    with open_shared(path) as raw:
+        size = zipped.stated_size(raw)
+    if size is None:
+        with open_source(path) as handle:
+            size = zipped.counted_size(handle)
+    return size
+
+
 def _stat(path: str):
     try:
         st = os.stat(path, follow_symlinks=False)
@@ -124,6 +150,14 @@ class Scanner:
         self.sources = list(sources_list or src.all_sources())
         self.progress = {"files_done": 0, "files_total": 0, "scanning": False, "last_scan_at": None,
                          "bytes_read": 0, "errors": {}}
+        # 한 차례(예산)에 다 못 읽은 압축 기록의 손잡이 하나. 압축은 중간부터 읽을 수 없어서, 닫았다 다시 열면
+        # 앞부분을 매번 다시 풀어야 한다(4.7GB 기록이면 차례마다 최대 30초). 지우기 공유로 열어 provider를 막지 않는다.
+        self._held: Optional[Tuple[str, list, Any]] = None
+
+    def close_held(self):
+        held, self._held = self._held, None
+        if held:
+            held[2].close()
 
     # ---------------------------------------------------------------- 공개
     def scan(self, *, settings: Dict[str, Any], should_stop: Callable[[], bool] = lambda: False,
@@ -142,6 +176,8 @@ class Scanner:
             listing = self._list(enabled, settings)
             self.progress.update(files_total=len(listing), files_done=0)
             self._handle_moves_and_deletes(listing, cursors, index, records_cache)
+            if self._held and self._held[0] not in {path for path, _s, _st in listing}:
+                self.close_held()
             for path, source, st in listing:
                 if should_stop():
                     summary["unfinished"] = True
@@ -197,18 +233,31 @@ class Scanner:
         """사라진 경로: 같은 파일 ID가 다른 경로에 있으면 이동(보관), 없으면 지워짐."""
         present = {path for path, _s, _st in listing}
         by_key = {self._file_key(st): path for path, _s, st in listing}
+        # 압축되거나(.jsonl → .jsonl.zst) 다시 풀리면 파일 ID가 바뀐다. 대화마다 파일 이름이 하나뿐이라 이름으로 잇는다 -
+        # 잇지 않으면 멀쩡한 기록이 '원본 대화가 지워짐'이 된다.
+        by_name = {os.path.basename(zipped.plain_name(path)).lower(): path for path, _s, _st in listing}
         for old_path in list(cursors["files"]):
             if old_path in present:
                 continue
             if os.path.exists(old_path):
                 continue        # 기간 밖·꺼진 provider - 지운 것이 아니다
             cur = cursors["files"].pop(old_path)
-            new_path = by_key.get(cur.get("file_key"))
+            new_path = by_key.get(cur.get("file_key")) or self._other_form(old_path, by_name)
             if new_path and new_path not in cursors["files"]:
                 cursors["files"][new_path] = dict(cur, moved_from=old_path)
                 self._rename_source(index, cache, old_path, new_path)
             else:
                 self._drop_source(index, cache, old_path)
+
+    @staticmethod
+    def _other_form(old_path: str, by_name: Dict[str, str]) -> Optional[str]:
+        """같은 대화의 압축된(또는 풀린) 파일. 기간 밖이라 목록에 없어도 제자리에 있으면 찾는다."""
+        plain = zipped.plain_name(old_path)
+        found = by_name.get(os.path.basename(plain).lower())
+        if found and zipped.is_zipped(found) != zipped.is_zipped(old_path):
+            return found
+        other = plain if zipped.is_zipped(old_path) else plain + zipped.SUFFIX
+        return other if os.path.exists(other) else None
 
     def _rename_source(self, index, cache, old, new):
         for rid, entry in index["records"].items():
@@ -237,6 +286,9 @@ class Scanner:
                                       "mtime_ns": st.st_mtime_ns, "offset": 0, "state": "unreadable",
                                       "reason": "cloud_only"}
             return
+        if zipped.is_zipped(path):
+            self._scan_zipped(path, source, st, key, cur, cursors, index, tombs, cache, budget, summary)
+            return
         same = (cur and cur.get("size") == st.st_size and cur.get("mtime_ns") == st.st_mtime_ns
                 and cur.get("file_key") == key and cur.get("parser_version") == source.parser_version
                 and cur.get("offset", 0) >= st.st_size and cur.get("state") == "ok")
@@ -251,19 +303,80 @@ class Scanner:
                 self._forget_file(index, cache, path)
                 head_len = min(4096, st.st_size)
                 head = _head_sha(handle, head_len)
-                cur = {"provider": source.provider, "file_key": key, "offset": 0, "head_sha": head, "head_len": head_len,
-                       "parser_version": source.parser_version, "identity": None, "sessions": [],
-                       "state": "ok", "reason": None}
-                if source.reads_identity_from_head:
-                    handle.seek(0)
-                    cur["identity"] = source.identify(handle.readline(HUGE_LINE))
-                    if cur["identity"] is None:
-                        cur.update(state="unreadable", reason="new_format")
+                cur = self._fresh_cursor(handle, source, key, head, head_len)
             cursors["files"][path] = cur
             if cur.get("state") == "unreadable" and cur.get("reason") == "new_format":
                 cur.update(size=st.st_size, mtime_ns=st.st_mtime_ns, offset=st.st_size)
                 return
             self._read_lines(handle, path, source, st, cur, index, tombs, cache, budget, summary)
+
+    @staticmethod
+    def _fresh_cursor(handle, source, key, head, head_len) -> dict:
+        cur = {"provider": source.provider, "file_key": key, "offset": 0, "head_sha": head, "head_len": head_len,
+               "parser_version": source.parser_version, "identity": None, "sessions": [],
+               "state": "ok", "reason": None}
+        if source.reads_identity_from_head:
+            handle.seek(0)
+            cur["identity"] = source.identify(handle.readline(HUGE_LINE))
+            if cur["identity"] is None:
+                cur.update(state="unreadable", reason="new_format")
+        return cur
+
+    def _scan_zipped(self, path, source, st, key, cur, cursors, index, tombs, cache, budget, summary):
+        """압축된 기록 하나. 덧붙지 않는 파일이라 끝까지 한 번 읽으면(complete) 바뀔 때까지 다시 열지 않는다."""
+        stamp = [key, st.st_size, st.st_mtime_ns]
+        current = bool(cur and cur.get("parser_version") == source.parser_version and cur.get("zip") == stamp
+                       and cur.get("head_sha"))
+        if current and cur.get("complete"):
+            return
+        held, self._held = self._held, None
+        if held and (held[0] != path or held[1] != stamp or not current):
+            held[2].close()
+            held = None
+        handle = held[2] if held else open_source(path)
+        keep = False
+        try:
+            if not current:
+                if cur and "zip" not in cur and self._read_before_zip(path, handle, cur, source, st):
+                    cur.update(zip=stamp, complete=True, file_key=key)
+                    return
+                self._forget_file(index, cache, path)
+                head = _head_sha(handle, 4096)
+                cur = self._fresh_cursor(handle, source, key, head, 4096)
+                cur["zip"] = stamp
+                cursors["files"][path] = cur
+                if cur["state"] == "unreadable":
+                    cur.update(size=0, mtime_ns=st.st_mtime_ns, complete=True)
+                    return
+            if not handle.advance(cur.get("offset", 0), budget["deadline"]):
+                summary["unfinished"] = keep = True
+                return
+            self._read_lines(handle, path, source, st, cur, index, tombs, cache, budget, summary)
+            cur.update(state="ok", reason=None)
+            keep = not cur["complete"]
+        except zipped.ZippedError:
+            # 깨진 파일을 1분마다 다시 풀지 않는다. 파일이 바뀌면(stamp) 다시 읽는다. 첫머리부터 깨졌으면 커서가 없다.
+            cur = cursors["files"].setdefault(path, {"provider": source.provider, "offset": 0, "size": 0})
+            cur.update(zip=stamp, complete=True, file_key=key, parser_version=source.parser_version,
+                       mtime_ns=st.st_mtime_ns, head_sha=cur.get("head_sha") or "unreadable")
+            raise
+        finally:
+            if keep:
+                self._held = (path, stamp, handle)
+            else:
+                handle.close()
+
+    @staticmethod
+    def _read_before_zip(path, handle, cur, source, st) -> bool:
+        """압축되기 전에 끝까지 읽어 둔 그 파일인가(앞부분·푼 크기·수정 시각이 모두 같음) - 그러면 다시 읽지 않는다."""
+        if cur.get("state") != "ok" or cur.get("parser_version") != source.parser_version \
+                or not cur.get("head_sha") or cur.get("mtime_ns") != st.st_mtime_ns \
+                or cur.get("offset", 0) < cur.get("size", 1):
+            return False
+        with open_shared(path) as raw:
+            if zipped.stated_size(raw) != cur["size"]:
+                return False
+        return _head_sha(handle, cur.get("head_len") or 4096) == cur["head_sha"]
 
     def _forget_file(self, index, cache, path):
         """다시 쓰인 파일: 그 파일 몫의 섬만 지운다. 센 호출 번호는 둔다(번호는 그대로 유효하다)."""
@@ -276,6 +389,7 @@ class Scanner:
         (Codex 압축 줄은 수 MB다 - 읽는 덩어리보다 긴 줄에서 멈추면 그 파일은 영영 나아가지 못한다)."""
         offset = cur.get("offset", 0)
         handle.seek(offset)
+        ended = False
         identity = cur.get("identity")
         own = source.own_session(path, identity)
         islands: Dict[str, List[List[int]]] = {}
@@ -304,6 +418,7 @@ class Scanner:
         while budget["bytes"] > 0 and time.monotonic() <= budget["deadline"]:
             chunk = handle.read(min(READ_CHUNK, max(MIN_CHUNK, budget["bytes"])))
             if not chunk:
+                ended = True
                 break
             budget["bytes"] -= len(chunk)
             summary["bytes_read"] += len(chunk)
@@ -343,10 +458,17 @@ class Scanner:
             carry = chunk[last_nl + 1:]
             if len(carry) > HUGE_LINE:
                 skipping, pos, carry = True, pos + len(carry), b""
-        cur.update(offset=pos, size=st.st_size, mtime_ns=st.st_mtime_ns)
+        if zipped.is_zipped(path):
+            # 크기는 푼 크기다. 끝에 닿기 전에는 모르므로, 다 읽었는지는 끝에 닿았는지로 안다.
+            cur.update(offset=pos, size=pos + len(carry), mtime_ns=st.st_mtime_ns, complete=ended)
+            if not ended:
+                handle.unread(carry)
+                summary["unfinished"] = True
+        else:
+            cur.update(offset=pos, size=st.st_size, mtime_ns=st.st_mtime_ns)
         # 쓰는 중인 파일은 마지막 줄이 늘 덜 쓰여 있다 - 그것만으로 '덜 읽음'이라 하면 스캔이 쉬지 않고 돈다.
         # 예산을 다 써서 멈췄을 때만 이어 갈 일이 남은 것이다.
-        if pos < st.st_size and (budget["bytes"] <= 0 or time.monotonic() > budget["deadline"]):
+        if not zipped.is_zipped(path) and pos < st.st_size and (budget["bytes"] <= 0 or time.monotonic() > budget["deadline"]):
             summary["unfinished"] = True
         summary["files_read"] += 1
         for rid, spans in islands.items():
@@ -397,6 +519,9 @@ class Scanner:
             role = "own" if session == own else "copy"
             if not any(r["path"] == path for r in entry["source_refs"]):
                 entry["source_refs"].append({"path": path, "role": role})
+                if entry.get("reason") == "source_deleted":
+                    # 지워진 줄 알았던 원본이 다시 보인다(예: 압축 기록을 못 읽던 판에서 만든 목록). 상태는 아래에서 다시 정한다.
+                    entry.update(readable=True, reason=None, status="recording")
                 entry["source_refs"].sort(key=lambda r: (r["role"] != "own", r["path"]))
             product = source.product(obj)
             if product and role == "own":

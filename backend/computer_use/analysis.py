@@ -182,7 +182,8 @@ def _signature(step: dict) -> Tuple:
         fw, fh = p.get("fw") or 1600, p.get("fh") or 1000
         bucket = (int(p["x"] * 8 // max(fw, 1)), int(p["y"] * 8 // max(fh, 1)))
     keys = next((x.get("keys") for x in step["events"] if x.get("keys")), None)
-    return (step["type"], bucket, step.get("app"), (keys or "").lower(), ev.get("target_name"))
+    times = next((x.get("repeat") for x in step["events"] if x.get("keys")), None) or 1     # Tab 5번 ≠ Tab 1번
+    return (step["type"], bucket, step.get("app"), (keys or "").lower(), ev.get("target_name"), times)
 
 
 def _hash_of(step: dict, last: bool = True) -> Optional[dict]:

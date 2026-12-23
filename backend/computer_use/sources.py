@@ -18,6 +18,8 @@ import re
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional
 
+from . import zipped
+
 CLAUDE_PREFIX = "mcp__computer-use__"
 # 화면을 바꾸는 Claude CU 도구. 관찰(screenshot·zoom·cursor_position…)과 권한·설정 도구는 빠진다.
 CLAUDE_ACTING = frozenset({
@@ -245,8 +247,12 @@ class CodexSource:
 
     def list_files(self, root: str) -> List[str]:
         # 등록부가 허용한 대화 파일만 연다. sqlite·인증·임시 파일은 열지 않는다.
-        return [p for p in glob.glob(os.path.join(glob.escape(root), "**", "rollout-*.jsonl"), recursive=True)
-                if os.path.isfile(p)]
+        # Codex는 오래된 대화를 .jsonl.zst로 압축해 둔다. 압축하거나 푸는 사이 둘 다 있으면 풀린 쪽만 본다.
+        base = os.path.join(glob.escape(root), "**", "rollout-*.jsonl")
+        plain = [p for p in glob.glob(base, recursive=True) if os.path.isfile(p)]
+        have = set(plain)
+        return plain + [p for p in glob.glob(base + zipped.SUFFIX, recursive=True)
+                        if zipped.plain_name(p) not in have and os.path.isfile(p)]
 
     def identify(self, head_line: bytes) -> Optional[dict]:
         """첫 줄 session_meta에서 필요한 칸만 꺼낸다. base_instructions·cwd·git·계정 칸은 꺼내지 않는다."""

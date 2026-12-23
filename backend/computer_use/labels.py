@@ -166,7 +166,10 @@ def step_label(st: dict, values=None) -> str:
     if st["type"] == "key":
         keys = next((e.get("keys") for e in st["events"] if e.get("keys")), None)
         if keys and len(keys) <= 24:
-            return f"키 {keys}"
+            first = next(e for e in st["events"] if e.get("keys"))
+            if first.get("hold"):
+                return f"키 {keys} 누르고 있기"
+            return f"키 {keys} ×{first['repeat']}" if (first.get("repeat") or 1) > 1 else f"키 {keys}"
     if st["type"] == "scroll":
         n = len(st["events"])
         direction = {"down": "아래", "up": "위", "left": "왼쪽", "right": "오른쪽"}.get(ev.get("direction") or "", "")

@@ -48,7 +48,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import ui_elements
 
-CONVERTER_VERSION = "trace-convert/0.3"          # 0.3: start_url 결정
+CONVERTER_VERSION = "trace-convert/0.4"          # 0.3: start_url 결정  0.4: 키 반복·누르고 있기, 스크롤·끌기의 보조키
 
 AUTO, REVIEW, ORIGINAL, UNRESOLVED, REMOVED = "auto", "review", "original", "unresolved", "removed"
 
@@ -196,7 +196,8 @@ class _Converter:
             match = re.search(r"\$\{(?:비밀:)?([^{}]+)\}", str(step.get("text") or ""))
             return f"'{match.group(1)}' 입력" if match else "글자 입력"
         if do == "key":
-            return "+".join(list(step.get("modifiers") or []) + [str(step.get("key"))]) + " 키"
+            times = f" {step['repeat']}번" if step.get("repeat") else ""
+            return "+".join(list(step.get("modifiers") or []) + [str(step.get("key"))]) + " 키" + times
         if do == "click":
             return "창 기준 클릭" if step.get("relative") else "원래 좌표 클릭"
         if do == "click_image":
@@ -230,7 +231,7 @@ class _Converter:
         """원래 기록이 가리킨 대상 - 어떤 변환을 골랐든 늘 남긴다(글자 값은 빼고)."""
         target = copy.deepcopy(event.get("target") or {})
         out = {"target": target} if target else {}
-        for key in ("button", "count", "modifiers", "chord", "direction", "amount", "mode", "api"):
+        for key in ("button", "count", "modifiers", "chord", "direction", "amount", "mode", "api", "repeat", "hold"):
             if event.get(key) is not None:
                 out[key] = event[key]
         return out
@@ -393,7 +394,8 @@ class _Converter:
         target = event.get("target") or {}
         button = event.get("button") or "left"
         if event.get("modifiers"):
-            return self._unresolved(event, "보조키를 누른 채 하는 클릭은 간단 단계에 없습니다.", decision)
+            return self._unresolved(event, "누르는 방식(보조키 등)을 기록에서 알 수 없습니다." if event["modifiers"] == "?"
+                                    else "보조키를 누른 채 하는 클릭은 간단 단계에 없습니다.", decision)
         count = event.get("count") or 1
         if count not in (1, 2):
             return self._unresolved(event, f"{count}번 연달아 누르기는 간단 단계에 없습니다.", decision)
@@ -727,9 +729,17 @@ class _Converter:
         if not _known_key(key):
             # 재생 때는 경고만 남고 다음 단계로 간다 - 키 하나가 빠진 채 끝까지 돌지 않게 여기서 막는다.
             return self._unresolved(event, f"'{key}'는 이 PC에서 누를 수 없는 키 이름입니다.", decision)
+        if event.get("hold"):
+            # 한 번 누르기로 바꾸면 게임·끌어 옮기기처럼 '누르고 있는 동안' 하는 일이 사라진다.
+            return self._unresolved(event, "키를 누르고 있는 동작은 간단 단계에 없습니다.", decision)
+        repeat = event.get("repeat", 1)
+        if not isinstance(repeat, int) or isinstance(repeat, bool) or not 1 <= repeat <= 100:
+            return self._unresolved(event, "같은 키를 몇 번 눌렀는지 알 수 없습니다.", decision)
         spec = {"do": "key", "key": key}
         if modifiers:
             spec["modifiers"] = modifiers
+        if repeat > 1:
+            spec["repeat"] = repeat
         step = self._emit(spec, window=self._input_window(event), focus_follows=True)
         return self._row(event, AUTO, "키 입력", chosen="key", step=step, decision=decision)
 
@@ -800,6 +810,8 @@ class _Converter:
         direction = str(event.get("direction") or "").lower()
         if direction not in ("up", "down"):
             return self._unresolved(event, f"'{direction or '?'}' 방향 스크롤은 RUNNIVE에 없습니다(위·아래만).", decision)
+        if event.get("modifiers"):
+            return self._unresolved(event, "보조키를 누른 채 하는 스크롤은 간단 단계에 없습니다.", decision)
         amount = event.get("amount") if isinstance(event.get("amount"), int) and event["amount"] > 0 else 3
         spec = {"do": "scroll", "direction": direction, "amount": min(int(amount), 100)}
         point = (event.get("target") or {}).get("point")
@@ -816,6 +828,8 @@ class _Converter:
         decision = self._decision(event["id"])
         target = event.get("target") or {}
         start, end = target.get("point"), target.get("point_to")
+        if event.get("modifiers"):
+            return self._unresolved(event, "보조키를 누른 채 하는 끌기는 간단 단계에 없습니다.", decision)
         if not start or not end:
             return self._unresolved(event, "드래그 시작·끝 좌표가 기록에 없습니다.", decision)
         place, why = self._place_points(event, [start, end])

@@ -308,6 +308,8 @@ def parse_args(text: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
                 if ":" in kv:
                     key, val = kv.split(":", 1)
                     args.setdefault(key.strip().strip(QUOTES), literal(val))
+                elif re.fullmatch(r"\s*[A-Za-z_$][\w$]*\s*", kv):
+                    args.setdefault(kv.strip(), {"expr": kv.strip()})      # {modifiers} 줄임 표기 - 값은 모르지만 칸은 있다
             if idx == 0 and len(parts) == 1:
                 continue
         positional.append(literal(p))

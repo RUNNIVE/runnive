@@ -21,8 +21,9 @@ from __future__ import annotations
 
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-BRIDGE_VERSION = 3          # 2: 풀린 Claude 앱 안 브라우저 대상(클릭·칸 입력)을 공통 경로로
+BRIDGE_VERSION = 4          # 2: 풀린 Claude 앱 안 브라우저 대상(클릭·칸 입력)을 공통 경로로
 #                             3: Codex 데스크톱 요소(번호로 고른 클릭·값 넣기)를 desktop_element로
+#                             4: 키 반복·누르고 있기, 스크롤·끌기의 보조키
 
 # Claude computer-use(xdotool 이름) → Ornel 키 이름. 모르는 이름은 소문자 그대로.
 _KEY_NAMES = {
@@ -177,15 +178,18 @@ def to_conversion_ir(steps: Iterable[dict], *, provider: str, desktop: Optional[
                                 "target": {"focus": "current", **({"window": window} if window else {})}, "text": value})
             elif kind == "key.press":
                 out.update({"class": "action", "kind": kind, "chord": chord(ev.get("keys")),
+                            "repeat": ev.get("repeat", 1), "hold": bool(ev.get("hold")),
                             **({"target": {"window": window}} if window else {})})
             elif kind == "pointer.scroll":
                 out.update({"class": "action", "kind": kind, "direction": ev.get("direction"),
-                            "amount": ev.get("amount"), "target": target})
+                            "amount": ev.get("amount"), "target": target,
+                            **({"modifiers": ev["modifiers"]} if ev.get("modifiers") else {})})
             elif kind == "pointer.drag":
                 fid2 = _frame(frames, ev.get("point2"), window, desktop, multi_display, window_shots, page)
                 if fid2:
                     target["point_to"] = {"x": ev["point2"]["x"], "y": ev["point2"]["y"], "frame": fid2}
-                out.update({"class": "action", "kind": kind, "target": target})
+                out.update({"class": "action", "kind": kind, "target": target,
+                            **({"modifiers": ev["modifiers"]} if ev.get("modifiers") else {})})
             elif kind == "app.open":
                 out.update({"class": "control", "kind": "app.launch", "app": ev.get("target_app") or ev.get("app")})
             elif kind == "browser.navigate":

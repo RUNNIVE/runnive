@@ -71,7 +71,8 @@ def context_op(name: str, kind: str, readonly: bool, inp: dict) -> str:
 
 class ClaudeAdapter:
     provider = "claude_code"
-    version = 3          # 2: IR 0.4 공통 칸 + 앱 안 브라우저(browser surface)  3: ref → element(증명될 때만)
+    version = 4          # 2: IR 0.4 공통 칸 + 앱 안 브라우저(browser surface)  3: ref → element(증명될 때만)
+    #                      4: 키 반복 횟수(repeat)·누르고 있기·보조키(modifiers) 칸을 버리지 않는다
 
     def __init__(self, ir: TraceIR):
         self.ir = ir
@@ -167,20 +168,22 @@ class ClaudeAdapter:
         if tool in POINTER:
             button, count = POINTER[tool]
             return ir.add(cls="action", kind="pointer.click", button=button, count=count, point=point,
-                          modifiers=inp.get("text") if isinstance(inp.get("text"), str) else None, **base)
+                          modifiers=_held_keys(inp), **base)
         if tool == "type":
             return ir.add(cls="action", kind="text.input", text=inp.get("text") if isinstance(inp.get("text"), str) else "",
                           **base)
         if tool in ("key", "hold_key"):
             keys = inp.get("text") or inp.get("key") or ""
-            return ir.add(cls="action", kind="key.press", keys=str(keys)[:40], hold=tool == "hold_key", **base)
+            return ir.add(cls="action", kind="key.press", keys=str(keys)[:40], hold=tool == "hold_key",
+                          repeat=_repeat(inp), **base)
         if tool == "scroll":
             return ir.add(cls="action", kind="pointer.scroll", point=point,
                           direction=str(inp.get("scroll_direction") or inp.get("direction") or "")[:10],
-                          amount=inp.get("scroll_amount") if isinstance(inp.get("scroll_amount"), int) else None, **base)
+                          amount=inp.get("scroll_amount") if isinstance(inp.get("scroll_amount"), int) else None,
+                          modifiers=_held_keys(inp), **base)
         if tool == "left_click_drag":
             return ir.add(cls="action", kind="pointer.drag", point=_point(inp.get("start_coordinate"), self.frame),
-                          point2=point, **base)
+                          point2=point, modifiers=_held_keys(inp), **base)
         if tool in ("left_mouse_down", "left_mouse_up", "mouse_move"):
             return ir.add(cls="action", kind="pointer." + tool.replace("left_mouse_", "").replace("mouse_", ""),
                           point=point, **base)
@@ -229,7 +232,7 @@ class ClaudeAdapter:
         if kind == "pointer.click":
             button, count = POINTER.get(action, ("left", 1))
             return ir.add(cls="action", kind=kind, button=button, count=count, point=point,
-                          modifiers=inp.get("text") if isinstance(inp.get("text"), str) else None, **base)
+                          modifiers=_held_keys(inp), **base)
         if kind == "text.input":
             value = inp.get("value") if tool == "form_input" else inp.get("text")
             return ir.add(cls="action", kind=kind, text=value if isinstance(value, str) else None,
@@ -237,7 +240,7 @@ class ClaudeAdapter:
                           mode=("replace_value" if isinstance(value, str) else "set_value") if tool == "form_input" else None,
                           **base)
         if kind == "key.press":
-            return ir.add(cls="action", kind=kind, keys=str(inp.get("text") or "")[:40], **base)
+            return ir.add(cls="action", kind=kind, keys=str(inp.get("text") or "")[:40], repeat=_repeat(inp), **base)
         if kind == "pointer.scroll":
             return ir.add(cls="action", kind=kind, point=point,
                           direction=str(inp.get("scroll_direction") or "")[:10] or None,
@@ -325,6 +328,28 @@ def _point(coord, frame) -> Optional[Dict[str, Any]]:
     if isinstance(coord, (list, tuple)) and len(coord) == 2 and all(isinstance(v, (int, float)) for v in coord):
         return {"x": coord[0], "y": coord[1], "fw": frame[0] if frame else None, "fh": frame[1] if frame else None}
     return None
+
+
+def _held_keys(inp: dict) -> Optional[str]:
+    """누른 채로 있던 보조키. 데스크톱 도구는 text 칸, 앱 안 브라우저는 modifiers 칸(예전 판은 text)에 적는다.
+    클릭·스크롤·끌기에서 이것을 놓치면 Ctrl+클릭이 '확정된 보통 클릭'이 된다."""
+    for key in ("modifiers", "text"):
+        value = inp.get(key)
+        if isinstance(value, (list, tuple)):
+            value = "+".join(str(v) for v in value)
+        if isinstance(value, str) and value.strip():
+            return value.strip()[:40]
+    return None
+
+
+def _repeat(inp: dict) -> int:
+    """같은 키를 이어서 몇 번 눌렀나(칸이 없으면 한 번). 알아볼 수 없는 값은 0 - 변환기가 옮기지 않는다."""
+    value = inp.get("repeat")
+    if value is None:
+        return 1
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else 0
 
 
 def _short(text) -> Optional[str]:
