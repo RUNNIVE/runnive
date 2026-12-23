@@ -22,7 +22,15 @@ Claude Code나 Codex가 내 PC에서 한 번 해낸 작업을 매크로로 바�
 
 ## 받기
 
-설치 파일은 준비하고 있습니다. 올라오면 이 저장소의 Releases와 [runnive.com](https://runnive.com)에서 안내합니다.
+**[시험판 내려받기](https://github.com/RUNNIVE/runnive/releases)** — 아직 정식판이 아닙니다. Windows 11 PC 한 대에서만 확인했으니 가벼운 작업으로 먼저 시험해 보세요.
+
+1. 가장 위에 있는 시험판의 **Assets**에서 `windows-x64.zip`으로 끝나는 파일을 받습니다.
+2. 압축을 모두 푼 다음 `RUNNIVE` 폴더의 `Ornel.exe`를 엽니다.
+3. 매크로를 멈추려면 F10을 누릅니다.
+
+아직 서명하지 않은 파일이라 Windows 경고가 뜰 수 있습니다. 내려받기 화면에 적힌 SHA-256과 같은지 확인한 뒤에만 여세요.
+
+필요한 것:
 
 - Windows 10(버전 2004 이상) 또는 Windows 11, 64비트(x64)
 - [WebView2 런타임](https://developer.microsoft.com/microsoft-edge/webview2/)(Windows 11에는 들어 있음)
@@ -89,6 +97,6 @@ yourself, without any AI.
 
 - Windows 10 (2004 or later) or Windows 11, x64. The app is written in Korean first; the English UI is still being checked.
 - Everything runs locally. No account and no telemetry.
-- Installers are not available yet. To run from source, see the commands above.
+- A test release (unsigned ZIP) is available in [Releases](https://github.com/RUNNIVE/runnive/releases). See [README.en.md](README.en.md) for how to install it.
 - This is a one-person project with no warranty and no promised support. Bug reports and ideas are welcome in [Issues](https://github.com/RUNNIVE/runnive/issues/new/choose). Pull requests are not accepted at the moment, but you are welcome to fork.
 - Licensed under GPL-3.0-only. The RUNNIVE name and logo are not covered by the license. See [NOTICE.md](NOTICE.md).

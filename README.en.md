@@ -29,8 +29,22 @@ loops, variables, schedules, failure summaries and version history work the same
 
 ## Install
 
-There is no installer yet. To run from source you need Windows 10 (2004 or later) or Windows 11, x64, and the
-[WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (included in Windows 11). Tested with Python 3.14.
+**[Download the test release](https://github.com/RUNNIVE/runnive/releases)**. It is a pre-release that has been checked on one Windows 11 PC only, so
+try it on something unimportant first.
+
+1. Under **Assets** of the newest release, download the file ending in `windows-x64.zip`.
+2. Extract the whole ZIP, then open `Ornel.exe` in the `RUNNIVE` folder.
+3. Press F10 to stop a macro.
+
+The file is not signed, so Windows may show a warning. Check that its SHA-256 matches the one on the release page before you
+open it.
+
+You need Windows 10 (2004 or later) or Windows 11, x64, and the
+[WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (included in Windows 11).
+
+### Run from source
+
+Tested with Python 3.14.
 
 ```powershell
 git clone https://github.com/RUNNIVE/runnive.git
