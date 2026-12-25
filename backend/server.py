@@ -46,7 +46,7 @@ import window_utils
 import irreversible
 from variable_expressions import VariableExpressionError, validate_variable_expression
 from .agent_runtime import AgentRuntime, AgentRuntimeError
-from .agent_workflows import AgentWorkflowStore, WorkflowStoreError
+from .agent_workflows import AgentWorkflowStore, MASKED_COPY_NOTE, WorkflowStoreError
 # Playwright는 실제로 브라우저를 열 때만 불러온다(managed_browser._start_playwright) - 이 줄은 목록만 읽는다.
 from .managed_browser import OPS as MANAGED_BROWSER_OPS, TARGET_KINDS as MANAGED_TARGET_KINDS
 from .managed_browser import name_optional as managed_name_optional
@@ -103,7 +103,7 @@ from .workflow_versions import VersionStore, VersionError
 from .agent_repair import RepairStore, RepairError
 from . import session_secret
 from . import data_backup
-from .credentials import CredentialStore, CredentialError
+from .credentials import CredentialStore, CredentialError, MaskedValueError, has_masked_keys, restore_masked
 from .headless_judge import HeadlessJudge, JudgeError, PROVIDERS as HEADLESS_PROVIDERS, LABELS as HEADLESS_LABELS
 from .undo_history import (
     UndoHistory, SCOPES as UNDO_SCOPES, SCOPE_LABELS as UNDO_SCOPE_LABELS,
@@ -17443,7 +17443,10 @@ def _perform_auto_write(kind, review, perform):
 @app.get("/api/agent/workflow-writes/{request_id}")
 def agent_get_workflow_write(request_id: str):
     try:
-        return agent_write_approvals.status(request_id, _agent_connection_context.get())
+        entry = agent_write_approvals.status(request_id, _agent_connection_context.get())
+        # 바뀐 점("키 'F' → '●'")은 사람이 보는 허락 창의 것이다. 녹화로 친 비밀번호의 원래 글자가 들어 있을 수 있다.
+        entry["summary"].pop("diff", None)
+        return scrub_secrets(entry)          # 바뀐 뒤 모습('after')의 글에는 되돌린 비밀 값이 들어 있을 수 있다
     except WriteApprovalError as exc:
         return _write_approval_error(exc)
 
@@ -17523,7 +17526,7 @@ def agent_apply_recovery_recipe(recipe_id: str, req: AgentRecoveryApplyRequest):
 @app.post("/api/agent/workflows/validate")
 def agent_validate_workflow(req: AgentWorkflowValidateRequest):
     try:
-        return _workflow_store_or_error().validate(req.script)
+        return _workflow_store_or_error().validate(req.script, maybe_saved=True)
     except WorkflowStoreError as exc:
         return _workflow_error(exc)
 
@@ -17979,6 +17982,11 @@ class ScriptImportRequest(BaseModel):
     filename: Optional[str] = None  # if given, reads saves/<filename>.ams instead of `script`
     expected_fingerprint: Optional[str] = None
 
+def _restore_masked_script(data, base):
+    """AI가 읽은 가린 글을 받아 편집기에 붙여 적용해도 진짜 키가 ●로 덮이지 않게 한다(파일을 여는 길에서는 부르지 않는다)."""
+    return restore_masked(data, base, lambda state: scrub_secrets(credentials.mask_typed(state)[0]))
+
+
 @app.post("/api/script/import")
 @_record_review_document_change("imported")
 def import_script(req: ScriptImportRequest):
@@ -18002,9 +18010,16 @@ def import_script(req: ScriptImportRequest):
 
     parse_warnings = []
     try:
-        data = script_format.parse_script(text, assets_dir=SCRIPT_ASSETS_DIR, warnings=parse_warnings)
+        data = sent = script_format.parse_script(text, assets_dir=SCRIPT_ASSETS_DIR, warnings=parse_warnings)
+        if not req.filename:
+            base = _engine_state_for_script()
+            data = _restore_masked_script(data, base)
+            if has_masked_keys(data) and not has_masked_keys(base):      # 다른 매크로의 가린 글을 붙였다
+                parse_warnings.append(MASKED_COPY_NOTE)
     except script_format.ScriptParseError as e:
         return {"status": "error", "message": e.raw_message, "line": e.line_no}
+    except MaskedValueError as e:
+        return {"status": "error", "message": str(e)}
 
     # Parsing can take noticeable time on a large document. Recheck inside the commit lock so
     # two agents that started from the same fingerprint cannot both apply successfully.
@@ -18029,6 +18044,8 @@ def import_script(req: ScriptImportRequest):
                 pass
         _keep_saved_baseline(saved_before)
         save_snapshot(before)
+        if data is not sent:       # 편집기에 ●가 남지 않게 되돌린 내용으로 다시 적는다(주석은 옮긴다)
+            text = script_format.generate_script(_engine_state_for_script(), assets_dir=SCRIPT_ASSETS_DIR, comments_from=text)
         _cache_script_source(text)
         applied_fingerprint = engine.macro_fingerprint()
     broadcast_status("글 형식(.ams) 내용을 반영했습니다")   # '스크립트 적용됨'은 처음 쓰는 사람이 모르는 말이었다(2026-11-23 18차 b)
@@ -18262,6 +18279,11 @@ def validate_script(req: ScriptValidateRequest):
             "errors": [{"line": e.line_no, "message": e.raw_message}],
             "fingerprint": engine.macro_fingerprint(),
         }
+    try:
+        data = _restore_masked_script(data, base)
+    except MaskedValueError as e:
+        return {"status": "invalid", "valid": False, "errors": [{"line": None, "message": str(e)}],
+                "fingerprint": engine.macro_fingerprint()}
     summary = script_format.diff_states(base, data)
     # 해석 경고(오타 옵션, 같은 이름의 다른 정의 등)를 맨 앞에 - 편집기는 앞의 세 개만 보여 준다.
     warnings = parse_warnings + summary["경고"] + script_format.check_state(
@@ -18297,6 +18319,10 @@ def patch_script(req: ScriptPatchRequest):
         data, errors = script_format.patch_script(
             req.script, base, assets_dir=SCRIPT_ASSETS_DIR, collect_errors=True,
             warnings=patch_warnings)
+        try:
+            data = _restore_masked_script(data, base)
+        except MaskedValueError as e:
+            errors = errors + [{"line": None, "message": str(e)}]
         summary = script_format.diff_states(base, data)
         summary["경고"] = patch_warnings + summary["경고"] + script_format.check_state(
         data, known_secrets=known_secret_names(), locked_secrets=locked_secret_names())
@@ -18309,8 +18335,11 @@ def patch_script(req: ScriptPatchRequest):
     try:
         data = script_format.patch_script(
             req.script, base, assets_dir=SCRIPT_ASSETS_DIR, warnings=patch_warnings)
+        data = _restore_masked_script(data, base)
     except script_format.ScriptParseError as e:
         return {"status": "error", "message": e.raw_message, "line": e.line_no}
+    except MaskedValueError as e:
+        return {"status": "error", "message": str(e)}
 
     summary = script_format.diff_states(base, data)
     summary["경고"] = patch_warnings + summary["경고"] + script_format.check_state(

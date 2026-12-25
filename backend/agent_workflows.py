@@ -12,10 +12,12 @@ import window_utils
 import tempfile
 import threading
 import time
+from collections import Counter
 from typing import Any, Dict, List, Optional
 
 import workflow_inputs
 
+from .credentials import MaskedValueError, has_masked_keys, restore_masked
 from .simple_workflows import SimpleWorkflowCompileError, SimpleWorkflowCompiler
 
 
@@ -24,6 +26,14 @@ def _same_text(a: str, b: str) -> bool:
     def norm(text):
         return "\n".join(line.rstrip() for line in text.replace("\r\n", "\n").strip().split("\n"))
     return norm(a) == norm(b)
+
+
+_MASKED_NOTE = (
+    "🔐 비밀 값에 저장된 값과 같은 글자를 ●로 가렸습니다(직접 적었거나 녹화로 친 비밀번호). 가린 자리를 "
+    "그대로 두면 저장할 때 원래 값을 지킵니다 - 그 사이에 키를 넣거나 빼면 저장하지 않습니다.")
+MASKED_COPY_NOTE = (
+    "🔐 키 입력에 ●가 들어 있습니다. 가린 글을 옮겨 적은 것이면 진짜 키가 아니라 ●를 칩니다 - "
+    "${비밀:이름} 붙여넣기로 바꾸세요.")
 
 
 class WorkflowStoreError(RuntimeError):
@@ -58,6 +68,8 @@ class AgentWorkflowStore:
         # 워크플로 파일을 덮어쓰기 **직전**에 불린다(backend/server.py가 채워준다).
         # AI가 고친 것도 사용자가 고친 것과 똑같이 되돌릴 수 있어야 한다.
         self.before_write = None
+        # 있던 .json을 고쳐 쓴 **직후**에 (경로, 앞 지문, 새 지문, 새 액션들)로 불린다(server가 넣는다) - 장면 사진 연결.
+        self.after_rewrite = None
         # 쓰기 직전 확인(server가 넣는다) - 허락을 건너뛴 AI 쓰기는 여기서 막힌다.
         self.write_guard = None
         # 🔐 자격증명에 등록된 이름 목록을 돌려주는 함수(값은 안 준다). 서버가 채운다.
@@ -251,6 +263,67 @@ class AgentWorkflowStore:
                 message = f"{message} (줄 {line})"
             raise WorkflowStoreError("invalid_workflow", message) from exc
 
+    def _parse_raw(self, filename: str, raw: bytes) -> Optional[Dict[str, Any]]:
+        """디스크에 있던 내용. 못 읽는 파일을 통째로 바꾸는 일은 막지 않는다."""
+        try:
+            text = raw.decode("utf-8-sig")
+            return self._parse_script(text) if filename.lower().endswith(".ams") else json.loads(text)
+        except (WorkflowStoreError, ValueError):
+            return None
+
+    @staticmethod
+    def _refuse_unknown_inputs(data: Dict[str, Any], before: Optional[Dict[str, Any]] = None) -> None:
+        """재생이 모르는 입력 종류를 **새로** 적은 녹화는 저장하지 않는다 - 그 입력은 실행할 때 왼쪽 클릭이 된다.
+
+        before(고치기 전 내용)의 같은 액션(이름만 바꾼 것 포함)에 이미 있던 것은 막지 않는다. 그런 옛 파일도 지금까지
+        돌았는데, 다른 사이클 하나를 더하는 일까지 모두 거절됐다. 옛 파일을 여는 길에서는 부르지 않는다."""
+        from macro_core import MacroEngine
+
+        def named(state):
+            actions = state.get("actions") if isinstance(state, dict) else None
+            return [a for a in (actions.values() if isinstance(actions, dict) else ()) if isinstance(a, dict)]
+
+        def unknown(action):
+            if MacroEngine.unknown_recording_input(action) is None:
+                return []
+            return [repr(kind) for kind in action["buttons"]
+                    if not isinstance(kind, str) or kind not in MacroEngine.RECORD_INPUT_KINDS]
+
+        known = {action.get("name"): Counter(unknown(action)) for action in named(before)}
+        names = {action.get("name") for action in named(data)}
+        renamed = [action["buttons"] for action in named(before) if unknown(action) and action.get("name") not in names]
+        for action in named(data):
+            if action.get("name") not in known and action.get("buttons") in renamed:
+                renamed.remove(action["buttons"])               # 이름만 바뀌었다 - 하나에 하나씩만 봐준다
+                continue
+            if Counter(unknown(action)) - known.get(action.get("name"), Counter()):
+                at = MacroEngine.unknown_recording_input(action)
+                raise WorkflowStoreError(
+                    "invalid_workflow",
+                    f"'{action.get('name') or '화면녹화'}'의 {at + 1}번째 입력 종류를 알 수 없습니다. "
+                    f"쓸 수 있는 종류: {', '.join(sorted(MacroEngine.RECORD_INPUT_KINDS))}")
+
+    def _checked_edit(self, data: Dict[str, Any], before: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """있던 매크로를 고쳐 쓰는 모든 길이 저장 직전에 지난다 → 디스크에 쓸 내용.
+
+        새로 적은 모르는 입력은 거절하고, 가린 원문을 보고 고친 것이면 ● 자리에 원래 값을 되돌린다. 돌려준 것에는 진짜
+        비밀 값이 있으므로 AI에게 주는 답(개요·경고·바뀐 점)은 이것이 아니라 받은 내용으로 만든다."""
+        self._refuse_unknown_inputs(data, before)
+        if before is None or (self.source_masker is None and self.source_scrub is None):
+            return data
+        try:
+            return restore_masked(data, before, self._masked_state)
+        except MaskedValueError as exc:
+            raise WorkflowStoreError("masked_value_unclear", str(exc), 409) from None
+
+    def _restored_text(self, data: Dict[str, Any], shown, **kwargs) -> str:
+        """되돌린 내용(data)을 .ams 글로. 못 옮기면 그 까닭에 값이 그대로 적히므로 가린 사본(shown())으로 다시 해 그 오류를 낸다."""
+        try:
+            return self._ams_text(data, **kwargs)
+        except Exception:
+            self._ams_text(shown(), **kwargs)
+        raise WorkflowStoreError("invalid_workflow", "가린 값을 되돌린 내용을 글로 옮기지 못해 저장하지 않았습니다.") from None
+
     def _ams_text(self, data: Dict[str, Any], *, comments_from: Optional[str] = None,
                   fragment: Optional[str] = None) -> str:
         """디스크에 쓸 .ams 글 - **항상 v2 정식 모양**이다(F-3). 이 상태를 만든 원문(comments_from)과
@@ -403,10 +476,36 @@ class AgentWorkflowStore:
             raise WorkflowStoreError(errors[0]["code"], "; ".join(e["message"] for e in errors))
         return dict(inputs or {})
 
-    def validate(self, text: str, *, input_names: Optional[List[str]] = None) -> Dict[str, Any]:
-        """`input_names`: 이 글이 저장될 워크플로의 실행 입력(미리보기처럼 아직 카탈로그에 없을 때)."""
+    def _saved_with_same_inputs(self, data: Dict[str, Any]) -> bool:
+        """data의 모르는 입력 종류가 모두, 저장돼 있는 어느 한 매크로에 이미 있던 것인가."""
+        try:
+            names = sorted(os.listdir(self.saves_dir))
+        except OSError:
+            return False
+        for name in names:
+            if name.startswith("_") or not name.lower().endswith((".ams", ".json")):
+                continue
+            try:
+                self._refuse_unknown_inputs(data, self._parse_raw(name, self._read(name)[2]))
+                return True
+            except WorkflowStoreError:
+                continue
+        return False
+
+    def validate(self, text: str, *, input_names: Optional[List[str]] = None,
+                 before: Optional[Dict[str, Any]] = None, maybe_saved: bool = False) -> Dict[str, Any]:
+        """`input_names`: 이 글이 저장될 워크플로의 실행 입력(미리보기처럼 아직 카탈로그에 없을 때).
+        `before`: 있던 매크로를 고치는 글이면 고치기 전 내용.
+        `maybe_saved`: 어느 매크로를 고치는 글인지 모르는 검사. 저장돼 있는 매크로에 이미 있던 모르는 입력이면
+        저장할 때 막지 않으므로 여기서도 막지 않고 경고로 알린다."""
         parse_warnings: List[str] = []
         data = self._parse_script(text, parse_warnings)
+        try:
+            self._checked_edit(data, before)
+        except WorkflowStoreError as exc:
+            if not maybe_saved or not self._saved_with_same_inputs(data):
+                raise
+            parse_warnings.append(f"{exc.message} 저장된 매크로에 이미 있던 것이라 막지 않지만, 실행하면 왼쪽 클릭이 됩니다.")
         return {
             "status": "valid",
             "valid": True,
@@ -438,9 +537,7 @@ class AgentWorkflowStore:
         warnings = parse_warnings + self._check_state(data, self.runtime_input_names(filename))
         source, masked = self._mask_source(filename, data, source)
         if masked:
-            warnings.append(
-                "🔐 비밀 값에 저장된 값과 같은 글자를 ●로 가렸습니다(직접 적었거나 녹화로 친 비밀번호). 그 자리를 "
-                "그대로 고쳐 쓰면 실제 값 대신 ●가 들어갑니다 - ${비밀:이름}으로 바꾸세요.")
+            warnings.append(_MASKED_NOTE)
         result = {
             "id": filename,
             "script": source,
@@ -477,6 +574,28 @@ class AgentWorkflowStore:
             except Exception:
                 pass
         return source, masked
+
+    def _masked_state(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        if self.source_masker is not None:
+            data, _count = self.source_masker(data)
+        return self.source_scrub(data) if self.source_scrub is not None else data
+
+    def _masked_change(self, base: Dict[str, Any], data: Dict[str, Any]):
+        """AI에게 줄 '바뀐 점'을 만들 앞뒤 사본. 원문의 ●를 그대로 돌려보내면 "키 'F' → '●'"처럼 옛 글자를 알려 줬다.
+
+        한 글자만 고쳐도 뒤쪽은 비밀 값과 달라져 안 가려진다 - 고치지 않은 칸은 앞쪽에서 가린 모습을 그대로 쓴다.
+        가리다 터지면 요약도 내보내지 않는다(부르는 쪽이 오류로 답한다)."""
+        shown_base, shown = self._masked_state(base), self._masked_state(data)
+        if shown_base == base:
+            return shown_base, shown
+        before = {action.get("name", ""): (action, shown_base["actions"][aid])
+                  for aid, action in (base.get("actions") or {}).items()}
+        actions = {}
+        for aid, action in (data.get("actions") or {}).items():
+            raw, hidden = before.get(action.get("name", ""), ({}, {}))
+            actions[aid] = {field: hidden[field] if field in raw and raw[field] == value else shown["actions"][aid][field]
+                            for field, value in action.items()}
+        return shown_base, {**shown, "actions": actions}
 
     def get_data(self, name: str) -> Dict[str, Any]:
         """Return a parsed snapshot for isolated authoring without exposing mutable state."""
@@ -537,12 +656,17 @@ class AgentWorkflowStore:
         except Exception as exc:
             raise WorkflowStoreError(
                 "invalid_workflow", f"변경된 워크플로를 검증할 수 없습니다: {exc}") from exc
+        restored = self._checked_edit(checked_data, self._parse_raw(filename, raw))
+        if restored is not checked_data:
+            output = (self._restored_text(restored, lambda: checked_data, comments_from=raw.decode("utf-8-sig")) if filename.lower().endswith(".ams")
+                      else json.dumps(restored, ensure_ascii=False, indent=2, default=str))
         self._validate_existing_metadata_against_data(filename, checked_data)
         self._snapshot_before_write(path)
         self._atomic_write(path, output.rstrip() + "\n")
         self._sync_catalog_inputs(filename, catalog, derived_schema)
         with open(path, "rb") as f:
             fingerprint = self._fingerprint_bytes(f.read())
+        self._notify_rewrite(path, current_fingerprint, fingerprint, restored)
         result = {
             "status": "saved",
             "id": filename,
@@ -573,6 +697,13 @@ class AgentWorkflowStore:
             self.before_write(os.path.basename(path))
         except Exception as exc:
             print(f"[Ornel] 워크플로 버전 기록 실패: {type(exc).__name__}: {exc}")
+
+    def _notify_rewrite(self, path: str, previous: str, current: str, data: Dict[str, Any]):
+        if self.after_rewrite and path.lower().endswith(".json") and previous != current:
+            try:
+                self.after_rewrite(path, previous, current, data.get("actions") or {})
+            except Exception as exc:
+                print(f"[Ornel] 고쳐 쓴 뒤 정리 실패: {type(exc).__name__}: {exc}")
 
     @staticmethod
     def _atomic_write(path: str, text: str):
@@ -618,6 +749,8 @@ class AgentWorkflowStore:
         filename, path = self._path(name, default_ext=".ams")
         parse_warnings: List[str] = []
         checked_data = self._parse_script(text, parse_warnings)
+        before = self._parse_raw(filename, self._read(filename)[2]) if overwrite and os.path.isfile(path) else None
+        self._refuse_unknown_inputs(checked_data, before)
         checked = {"outline": self.script.outline_state(checked_data)}
         path_exists = os.path.exists(path)
         existing_metadata, normalized_metadata, metadata_to_validate = self._create_metadata(
@@ -638,6 +771,8 @@ class AgentWorkflowStore:
         # 저장 뒤 이 워크플로가 실제로 쓸 입력 규칙(새로 받은 것 또는 이미 있던 것)으로 점검한다.
         checked["warnings"] = parse_warnings + self._check_state(
             checked_data, self._schema_input_names(metadata_to_validate))
+        if before is None and self.source_masker is not None and has_masked_keys(checked_data):
+            checked["warnings"].append(MASKED_COPY_NOTE)
         previous_raw = None
         if path_exists and not overwrite:
             raise WorkflowStoreError(
@@ -657,9 +792,14 @@ class AgentWorkflowStore:
                     "워크플로가 조회 후 변경되었습니다. 다시 읽고 교체해 주세요.",
                     409,
                 )
+        restored = self._checked_edit(checked_data, before)
         # 받은 글(v1이든 v2든)을 그대로 쓰지 않고 v2 정식 모양으로 쓴다 - 주석은 옮겨 붙인다.
         try:
-            output = self._ams_text(checked_data, comments_from=text).rstrip() + "\n"
+            output = self._restored_text(restored, lambda: checked_data, comments_from=text).rstrip() + "\n"
+            if filename.lower().endswith(".json"):      # .json에 글(.ams)을 쓰면 다시 열리지 않는다
+                output = json.dumps(restored, ensure_ascii=False, indent=2, default=str) + "\n"
+        except WorkflowStoreError:
+            raise
         except Exception as exc:
             raise WorkflowStoreError(
                 "invalid_workflow", f"워크플로를 저장할 글로 만들지 못했습니다: {exc}") from exc
@@ -719,17 +859,21 @@ class AgentWorkflowStore:
 
     def _saved_shape(self, filename: str, data: Dict[str, Any], *, catalog_schema: Dict[str, Any],
                      comments_from: Optional[str] = None, fragment: Optional[str] = None,
-                     as_ams: bool = True) -> Dict[str, Any]:
+                     as_ams: bool = True, before: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """이 data를 저장하면 디스크에 남을 모습을 **다시 읽은 것** - 실행기가 그 파일에서 읽을 것과 같다.
 
         저장은 입력 선언을 맞추고(_reconcile_inputs) 정식 글로 쓴다. 그 과정에서 비어 있던 설정이 기본값으로
         채워지므로, 해석만 한 data와 저장 뒤 다시 읽은 data는 동작이 같아도 글자가 다르다. 허락 전에 돌려 본
         실행의 확인 기록(backend/workflow_verifications.py)이 저장된 버전에 붙으려면 이 모습으로 돌려야 한다."""
+        sent, data = data, self._checked_edit(data, before)
         data, _derived, _note = self._reconcile_inputs(data, catalog_schema or {}, strict=False)
         if not as_ams:
             return json.loads(json.dumps(data, ensure_ascii=False, indent=2, default=str))
         try:
-            output = self._ams_text(data, comments_from=comments_from, fragment=fragment)
+            output = self._restored_text(data, lambda: self._masked_change(before, sent)[1] if before else sent,
+                                         comments_from=comments_from, fragment=fragment)
+        except WorkflowStoreError:
+            raise
         except Exception as exc:
             raise WorkflowStoreError(
                 "invalid_workflow", f"워크플로를 저장할 글로 만들지 못했습니다: {exc}") from exc
@@ -816,7 +960,7 @@ class AgentWorkflowStore:
             _existing, _new, to_validate = self._create_metadata(filename, os.path.isfile(path), metadata)
             after = self._saved_shape(
                 filename, self._parse_script(text),
-                catalog_schema=(to_validate or {}).get("input_schema") or {}, comments_from=text)
+                catalog_schema=(to_validate or {}).get("input_schema") or {}, comments_from=text, before=base)
             success_conditions = list((to_validate or {}).get("success_conditions") or [])
         else:
             if base is None:
@@ -836,7 +980,7 @@ class AgentWorkflowStore:
             after = self._saved_shape(
                 filename, patched, catalog_schema=catalog.get("input_schema") or {},
                 comments_from=raw.decode("utf-8-sig") if is_ams else None,
-                fragment=patch if is_ams else None, as_ams=is_ams)
+                fragment=patch if is_ams else None, as_ams=is_ams, before=base)
             success_conditions = list(catalog.get("success_conditions") or [])
         diff = self.script.diff_states(base, after) if isinstance(base, dict) else None
         # 결과 조건: 저장된 뒤 이 매크로가 쓸 것(허락 전 시험 실행이 끝에 확인할 것).
@@ -858,7 +1002,7 @@ class AgentWorkflowStore:
         catalog = self.metadata_for(filename) or {}
         after = self._saved_shape(
             filename, data, catalog_schema=catalog.get("input_schema") or {},
-            comments_from=source if is_ams else None, as_ams=is_ams)
+            comments_from=source if is_ams else None, as_ams=is_ams, before=base)
         return {"id": filename, "exists": True, "base": base, "after": after,
                 "diff": self.script.diff_states(base, after),
                 "success_conditions": list(catalog.get("success_conditions") or [])}
@@ -1258,9 +1402,12 @@ class AgentWorkflowStore:
             data, derived_schema, input_note = self._reconcile_inputs(
                 data, catalog.get("input_schema") or {}, strict=False)
             warnings = patch_warnings + self._check_state(data, self.runtime_input_names(filename))
+            outline = self.script.outline_state(data)
+            sent, data = data, self._checked_edit(data, base)
             if filename.lower().endswith(".ams"):
                 # 조각이 고친 블록만 바뀐다(같은 상태는 같은 글이 되므로). 원문과 조각의 주석은 옮겨 붙인다.
-                output = self._ams_text(data, comments_from=raw.decode("utf-8-sig"), fragment=patch_text)
+                output = self._restored_text(data, lambda: self._masked_change(base, sent)[1],
+                                             comments_from=raw.decode("utf-8-sig"), fragment=patch_text)
             else:
                 output = json.dumps(data, ensure_ascii=False, indent=2, default=str)
         except WorkflowStoreError:
@@ -1277,9 +1424,10 @@ class AgentWorkflowStore:
         self._sync_catalog_inputs(filename, catalog, derived_schema)
         with open(path, "rb") as f:
             fingerprint = self._fingerprint_bytes(f.read())
+        self._notify_rewrite(path, current_fingerprint, fingerprint, data)
         result = {
             "status": "patched", "id": filename, "fingerprint": fingerprint,
-            "outline": self.script.outline_state(data), "warnings": warnings,
+            "outline": outline, "warnings": warnings,
         }
         if input_note:
             result.update(input_note)
@@ -1303,7 +1451,10 @@ class AgentWorkflowStore:
                 self.script.patch_script, patch_text, base, assets_dir=self.assets_dir,
                 collect_errors=True, warnings=patch_warnings)
             warnings = patch_warnings + self._check_state(data, self.runtime_input_names(filename))
-            summary = self.script.diff_states(base, data)
+            shown_base, shown = self._masked_change(base, data)
+            if shown_base != base:
+                warnings.append(_MASKED_NOTE)
+            summary = self.script.diff_states(shown_base, shown)
         except WorkflowStoreError:
             raise
         except Exception as exc:
@@ -1313,6 +1464,7 @@ class AgentWorkflowStore:
                 message = f"{message} (줄 {line})"
             raise WorkflowStoreError("invalid_patch", message) from exc
         if not errors:
+            self._checked_edit(data, base)
             self._validate_existing_metadata_against_data(filename, data)
         return {
             "status": "preview",
@@ -1322,5 +1474,5 @@ class AgentWorkflowStore:
             "errors": errors,
             "summary": summary,
             "warnings": warnings,
-            "outline": self.script.outline_state(data),
+            "outline": self.script.outline_state(shown),
         }

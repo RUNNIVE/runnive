@@ -145,8 +145,12 @@
  "워크플로를 읽을 수 없습니다:": "Couldn't read the workflow:",
  "입력은 워크플로 본문의 input 줄이 정합니다. 메타데이터 input_schema가 본문과 다릅니다 — 본문의 input 줄을 고치세요.": "Inputs are set by the input lines in the workflow body. The metadata input_schema differs from the body - fix the input lines in the body.",
  "워크플로를 해석할 수 없습니다:": "Couldn't parse the workflow:",
- "🔐 비밀 값에 저장된 값과 같은 글자를 ●로 가렸습니다(직접 적었거나 녹화로 친 비밀번호). 그 자리를 그대로 고쳐 쓰면 실제 값 대신 ●가 들어갑니다 - ${비밀:이름}으로 바꾸세요.": "Text matching a value saved in 🔐 secrets was hidden with ● (a password typed directly or recorded). If you edit that spot as is, ● goes in instead of the real value - change it to ${비밀:name}.",
- "비밀 값에 저장된 값과 같은 글자를 ●로 가렸습니다(직접 적었거나 녹화로 친 비밀번호). 그 자리를 그대로 고쳐 쓰면 실제 값 대신 ●가 들어갑니다 - ${비밀:이름}으로 바꾸세요.": "Text matching a value saved in secrets was hidden with ● (a password typed directly or recorded). If you edit that spot as is, ● goes in instead of the real value - change it to ${비밀:name}.",
+ "🔐 비밀 값에 저장된 값과 같은 글자를 ●로 가렸습니다(직접 적었거나 녹화로 친 비밀번호). 가린 자리를 그대로 두면 저장할 때 원래 값을 지킵니다 - 그 사이에 키를 넣거나 빼면 저장하지 않습니다.": "Text matching a value saved in 🔐 secrets was hidden with ● (a password typed directly or recorded). Leave the hidden spots as they are and saving keeps the real value - adding or removing keys between them blocks the save.",
+ "비밀 값에 저장된 값과 같은 글자를 ●로 가렸습니다(직접 적었거나 녹화로 친 비밀번호). 가린 자리를 그대로 두면 저장할 때 원래 값을 지킵니다 - 그 사이에 키를 넣거나 빼면 저장하지 않습니다.": "Text matching a value saved in secrets was hidden with ● (a password typed directly or recorded). Leave the hidden spots as they are and saving keeps the real value - adding or removing keys between them blocks the save.",
+ "🔐 키 입력에 ●가 들어 있습니다. 가린 글을 옮겨 적은 것이면 진짜 키가 아니라 ●를 칩니다 - ${비밀:이름} 붙여넣기로 바꾸세요.": "🔐 The key input contains ●. If it was copied from hidden text, it types ● instead of the real key - use a ${비밀:name} paste instead.",
+ "키 입력에 ●가 들어 있습니다. 가린 글을 옮겨 적은 것이면 진짜 키가 아니라 ●를 칩니다 - ${비밀:이름} 붙여넣기로 바꾸세요.": "The key input contains ●. If it was copied from hidden text, it types ● instead of the real key - use a ${비밀:name} paste instead.",
+ "가린 글자(●)가 원래 어느 값이었는지 확실하지 않아 저장하지 않았습니다. 가린 자리는 읽은 그대로 두고 다른 곳만 고치거나, 그 키 입력을 모두 지우고 ${비밀:이름} 붙여넣기로 바꾸세요.": "Not saved: it isn't clear which value the hidden text (●) stood for. Leave hidden spots as they were and edit elsewhere, or delete those key inputs and use a ${비밀:name} paste.",
+ "가린 값을 되돌린 내용을 글로 옮기지 못해 저장하지 않았습니다.": "Not saved: the content with its hidden values restored couldn't be written as script.",
  "워크플로 데이터는 객체여야 합니다.": "Workflow data must be an object.",
  "저장 전에 최신 워크플로 지문이 필요합니다.": "The latest workflow fingerprint is required before saving.",
  "워크플로가 조회 후 변경되었습니다. 다시 읽고 수정해 주세요.": "The workflow changed after it was read. Read it again and edit.",
@@ -1913,6 +1917,14 @@
  "필수 입력이 없습니다:": "A required input is missing:"
 });
     en.patterns = (en.patterns || []).concat([
+ [
+  "^'(.*?)'의 (\\d+)번째 입력 종류를 알 수 없습니다\\. 쓸 수 있는 종류: (.*?)$",
+  "Input $2 of '$!1' has an unknown type. Available types: $3"
+ ],
+ [
+  "^([\\s\\S]*?) 저장된 매크로에 이미 있던 것이라 막지 않지만, 실행하면 왼쪽 클릭이 됩니다\\.$",
+  "$1 Allowed because a saved macro already has it, but it runs as a left click."
+ ],
  [
   "^'(.*?)' 액션은 되돌릴 수 없는 일로 보입니다\\((.*?)\\)\\. 이번 실행에서 (.*?)이\\(가\\) '(.*?)'에서 길을 정했습니다 - 화면이 예상과 다를 수 있습니다\\. 화면을 보고 그대로 해도 되는지 정하세요\\.$",
   "The '$1' action looks irreversible ($2). In this run, $3 chose the path at '$4' — the screen may not be what you expect. Look at the screen and decide whether to go ahead."

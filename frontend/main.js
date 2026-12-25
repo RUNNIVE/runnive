@@ -3817,7 +3817,7 @@ class ApiClient {
                 const closed = this._navCollapsed.has(g.key) && !q;
                 const hasCur = g.items.some(it => it.i === cur);
                 return `<div class="cnav-group"><button type="button" class="cnav-group-head" aria-expanded="${!closed}"
-                        onclick="api.toggleCycleGroup(${JSON.stringify(g.key).replace(/"/g, '&quot;')})">
+                        onclick="api.toggleCycleGroup(${jsq(g.key)})">
                         <span class="cnav-caret">${closed ? '▸' : '▾'}</span>${esc(g.key || '묶음 없음')} <span class="lib-count">${g.items.length}</span>
                         ${closed && hasCur ? '<span class="cnav-here">여기 있음</span>' : ''}</button>
                         ${closed ? '' : g.items.map(row).join('')}</div>`;
@@ -7379,10 +7379,10 @@ class ApiClient {
         }
     }
 
+    // value="…" 안에도 쓴다 - 따옴표를 그대로 두면 받은 매크로의 기본값이 속성을 빠져나가 실행된다.
     escapeHtml(str) {
-        const d = document.createElement('div');
-        d.textContent = String(str == null ? '' : str);
-        return d.innerHTML;
+        return String(str == null ? '' : str)
+            .replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
     }
 
     // ====================================================
@@ -11720,9 +11720,9 @@ class ApiClient {
                     <h4 class="edit-section-title">좌표</h4>
                     <div class="settings-row mt-2">
                         <label>X:</label>
-                        <input type="number" id="edit-coord-x" class="input-field" value="${c[0]}" style="width:100px;" oninput="api.updateEditorOverlayFromInputs()">
+                        <input type="number" id="edit-coord-x" class="input-field" value="${esc(c[0])}" style="width:100px;" oninput="api.updateEditorOverlayFromInputs()">
                         <label style="margin-left:10px;">Y:</label>
-                        <input type="number" id="edit-coord-y" class="input-field" value="${c[1]}" style="width:100px;" oninput="api.updateEditorOverlayFromInputs()">
+                        <input type="number" id="edit-coord-y" class="input-field" value="${esc(c[1])}" style="width:100px;" oninput="api.updateEditorOverlayFromInputs()">
                         <button class="btn btn-secondary btn-sm" onclick="api.recaptureCoord(0)" style="margin-left:10px;">📍 다시 찍기</button>
                     </div>
                 </div>`;
@@ -11735,21 +11735,21 @@ class ApiClient {
                     <h4 class="edit-section-title">드래그 좌표</h4>
                     <div class="settings-row mt-2">
                         <label>시작 X:</label>
-                        <input type="number" id="edit-drag-sx" class="input-field" value="${start[0]}" style="width:80px;" oninput="api.updateEditorOverlayFromInputs()">
+                        <input type="number" id="edit-drag-sx" class="input-field" value="${esc(start[0])}" style="width:80px;" oninput="api.updateEditorOverlayFromInputs()">
                         <label>Y:</label>
-                        <input type="number" id="edit-drag-sy" class="input-field" value="${start[1]}" style="width:80px;" oninput="api.updateEditorOverlayFromInputs()">
+                        <input type="number" id="edit-drag-sy" class="input-field" value="${esc(start[1])}" style="width:80px;" oninput="api.updateEditorOverlayFromInputs()">
                         <button class="btn btn-secondary btn-sm" onclick="api.recaptureCoord(0)" style="margin-left:6px;">📍</button>
                     </div>
                     <div class="settings-row mt-1">
                         <label>종료 X:</label>
-                        <input type="number" id="edit-drag-ex" class="input-field" value="${end[0]}" style="width:80px;" oninput="api.updateEditorOverlayFromInputs()">
+                        <input type="number" id="edit-drag-ex" class="input-field" value="${esc(end[0])}" style="width:80px;" oninput="api.updateEditorOverlayFromInputs()">
                         <label>Y:</label>
-                        <input type="number" id="edit-drag-ey" class="input-field" value="${end[1]}" style="width:80px;" oninput="api.updateEditorOverlayFromInputs()">
+                        <input type="number" id="edit-drag-ey" class="input-field" value="${esc(end[1])}" style="width:80px;" oninput="api.updateEditorOverlayFromInputs()">
                         <button class="btn btn-secondary btn-sm" onclick="api.recaptureCoord(1)" style="margin-left:6px;">📍</button>
                     </div>
                     <div class="settings-row mt-2">
                         <label>드래그 소요 시간 (초):</label>
-                        <input type="number" id="edit-drag-duration" class="input-field" value="${dragDur}" step="0.1" min="0.05" style="width:100px;">
+                        <input type="number" id="edit-drag-duration" class="input-field" value="${esc(dragDur)}" step="0.1" min="0.05" style="width:100px;">
                     </div>
                 </div>`;
         } else if (type === 'multi' || type === 'record') {
@@ -11773,8 +11773,8 @@ class ApiClient {
                 listHTML += `
                 <div class="edit-point-row" data-idx="${i}" style="display: flex; align-items: center; gap: 4px; padding: 4px 0;">
                     <span class="edit-point-num" style="width:24px; text-align:center;">${i+1}</span>
-                    <input type="number" class="input-field edit-pt-x" value="${c[0]}" style="width:65px;" title="X 좌표" oninput="api.updateEditorOverlayFromInputs()">
-                    <input type="number" class="input-field edit-pt-y" value="${c[1]}" style="width:65px;" title="Y 좌표" oninput="api.updateEditorOverlayFromInputs()">
+                    <input type="number" class="input-field edit-pt-x" value="${esc(c[0])}" style="width:65px;" title="X 좌표" oninput="api.updateEditorOverlayFromInputs()">
+                    <input type="number" class="input-field edit-pt-y" value="${esc(c[1])}" style="width:65px;" title="Y 좌표" oninput="api.updateEditorOverlayFromInputs()">
                     <select class="input-field edit-pt-btn" style="width:85px;" onchange="this.nextElementSibling.style.visibility = (this.value === 'key_down' || this.value === 'key_up' || this.value === 'key_tap') ? 'visible' : 'hidden';">
                         <option value="left" ${btn==='left'?'selected':''}>좌클릭</option>
                         <option value="right" ${btn==='right'?'selected':''}>우클릭</option>
@@ -11790,7 +11790,7 @@ class ApiClient {
                         <option value="move" ${btn==='move'?'selected':''}>마우스 이동</option>
                     </select>
                     ${keyInput}
-                    <input type="number" class="input-field edit-pt-intv" value="${intv}" step="0.001" min="0" style="width:70px;" title="대기시간">
+                    <input type="number" class="input-field edit-pt-intv" value="${esc(intv)}" step="0.001" min="0" style="width:70px;" title="대기시간">
                     <select class="input-field edit-pt-unit" style="width:65px;">
                         ${this._recordWaitUnitOptions(unit)}
                     </select>
@@ -11853,13 +11853,13 @@ class ApiClient {
                     </div>
                     <div class="settings-row mt-1" id="edit-scroll-coord-row">
                         <label>X:</label>
-                        <input type="number" id="edit-scroll-x" class="input-field" value="${c[0]}" style="width:100px;">
+                        <input type="number" id="edit-scroll-x" class="input-field" value="${esc(c[0])}" style="width:100px;">
                         <label style="margin-left:10px;">Y:</label>
-                        <input type="number" id="edit-scroll-y" class="input-field" value="${c[1]}" style="width:100px;">
+                        <input type="number" id="edit-scroll-y" class="input-field" value="${esc(c[1])}" style="width:100px;">
                     </div>
                     <div class="settings-row mt-2">
                         <label>스크롤 강도 (틱):</label>
-                        <input type="number" id="edit-scroll-amount" class="input-field" value="${amount}" min="1" style="width:80px;">
+                        <input type="number" id="edit-scroll-amount" class="input-field" value="${esc(amount)}" min="1" style="width:80px;">
                     </div>
                 </div>`;
         } else if (type === 'key_down') {
@@ -12278,7 +12278,7 @@ class ApiClient {
                 ['key_tap', '키 입력'], ['key_down', '키 누름'], ['key_up', '키 뗌']];
             if (!opts.some(([v]) => v === type)) opts.push([type, type]);
             fields.push(`<label class="rec-field rec-field-wide"><span>종류</span><select class="input-field" data-field="type" data-i="${i}">`
-                + opts.map(([v, l]) => `<option value="${esc(v)}" ${v === type ? 'selected' : ''}>${l}</option>`).join('') + '</select></label>');
+                + opts.map(([v, l]) => `<option value="${esc(v)}" ${v === type ? 'selected' : ''}>${esc(l)}</option>`).join('') + '</select></label>');
             if (cat === 'key') {
                 fields.push(`<label class="rec-field rec-field-wide"><span>키 이름</span><input type="text" class="input-field" data-field="key" data-i="${i}" value="${esc(ev.key)}" placeholder="예: a, enter, ctrl"></label>`);
                 if (isKeyEndpoint) {
@@ -18652,7 +18652,7 @@ class ApiClient {
         this._fcRegions.forEach((region, idx) => {
             const div = document.createElement('div');
             div.style.cssText = 'display:flex; align-items:center; justify-content:space-between; background:var(--bg-hover); padding:4px 8px; border-radius:4px; font-size:var(--fs-secondary);';
-            div.innerHTML = `<span>영역 ${idx + 1}: (${region[0]}, ${region[1]}) ~ (${region[2]}, ${region[3]})</span><button class="btn-icon text-red" style="padding:0; margin:0;" onclick="api.removeFindClickRegion(${idx})">❌</button>`;
+            div.innerHTML = `<span>영역 ${idx + 1}: (${esc(region[0])}, ${esc(region[1])}) ~ (${esc(region[2])}, ${esc(region[3])})</span><button class="btn-icon text-red" style="padding:0; margin:0;" onclick="api.removeFindClickRegion(${idx})">❌</button>`;
             list.appendChild(div);
         });
     }

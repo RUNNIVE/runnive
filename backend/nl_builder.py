@@ -305,6 +305,7 @@ class NaturalLanguageBuilder:
         text = self._request(request)
         store = self.store_getter()
         source = store.get_source(workflow_id)
+        before = store.get_data(source["id"])["data"]      # 가리지 않은 고치기 전 내용 - 검사에만 쓰고 AI에게 보내지 않는다
         guide = self.guide_getter()
         errors, previous, answer = None, None, None
         for _round in range(REPAIR_ROUNDS + 1):
@@ -314,7 +315,7 @@ class NaturalLanguageBuilder:
                 errors, previous = "script가 비어 있습니다.", None
                 continue
             try:
-                checked = store.validate(script, input_names=store.runtime_input_names(source["id"]))
+                checked = store.validate(script, input_names=store.runtime_input_names(source["id"]), before=before)
             except Exception as exc:
                 errors, previous = str(getattr(exc, "message", None) or exc), script
                 continue

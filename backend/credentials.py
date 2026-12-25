@@ -321,8 +321,12 @@ class CredentialStore:
 
 # ── 녹화된 키 입력 속 비밀번호 (3차 점검 E8) ─────────────────────────────────
 TYPED_MASK = "●"
-# 글자를 치는 동안 같이 누르는 키 - 이어 붙이기를 끊지 않는다(대문자·기호를 칠 때의 Shift).
+# 글자를 치는 동안 같이 누르는 키 - 같이 눌러도 친 글자다(대문자·기호를 칠 때의 Shift).
 _TYPING_MODIFIERS = frozenset({"shift", "left shift", "right shift", "caps lock"})
+# 같이 누르면 글자가 아니라 단축키가 되는 키.
+_SHORTCUT_MODIFIERS = frozenset({"ctrl", "left ctrl", "right ctrl", "alt", "left alt",
+                                 "windows", "left windows", "right windows", "win"})
+_ERASE = "\b"
 
 
 def _looks_like_macro(value: Any) -> bool:
@@ -354,11 +358,83 @@ def _hit_positions(text: str, secrets: List[str]) -> set:
     return found
 
 
+def _typed_presses(action: Any, held: dict, combo: set) -> list:
+    """액션 하나가 치는 것 → [(글자, 그 글자가 적힌 칸들, 단축키인가)]. 글자가 아닌 입력은 넣지 않는다.
+
+    클릭·Enter·방향키·마우스 이동이 끼어도 끊지 않는다: 비밀번호를 치다 칸을 다시 누르거나 한/영을 눌렀다고
+    나머지가 원문에 남으면 안 된다. 칸에는 뗌(key_up)도 들어간다: 빠르게 치면 다음 글자를 누른 뒤 앞 글자를 떼어,
+    뗌에도 글자가 따로 남는다. 나눈 녹화는 누름과 뗌이 다른 조각에 있어 held(누른 글자)와 combo(누르고 있는
+    Ctrl·Alt·Win)를 부르는 쪽이 조각 사이로 넘긴다."""
+    if not isinstance(action, dict):
+        return []
+    keys, buttons = action.get("keys"), action.get("buttons")
+    if action.get("type") != "key_down" and isinstance(keys, list) and isinstance(buttons, list):
+        presses = []
+        for index, button in enumerate(buttons):
+            key = keys[index] if index < len(keys) else ""
+            name = str(key).lower()
+            if button == "key_up":
+                combo.discard(name)
+                if index < len(keys):
+                    held.pop(name, []).append((keys, index))
+                continue
+            if button not in ("key_tap", "key_down"):
+                continue
+            if name in _SHORTCUT_MODIFIERS:
+                if button == "key_down":
+                    combo.add(name)
+                continue
+            char = _ERASE if name == "backspace" else _typed_char(key)
+            if char is None:
+                continue
+            cells = held.setdefault(name, []) if button == "key_down" else []
+            if char != _ERASE:
+                cells.append((keys, index))
+            presses.append((char, cells, bool(combo)))
+        return presses
+    if action.get("type") != "key_down" or not isinstance(action.get("modifiers") or [], (list, tuple)):
+        return []
+    if any(str(name).lower() not in _TYPING_MODIFIERS for name in action.get("modifiers") or []):
+        return []
+    key = action.get("key")
+    char = _ERASE if str(key).lower() == "backspace" else _typed_char(key)
+    if char is None:
+        return []
+    return [(char, [] if char == _ERASE else [(action, "key")], bool(combo))]
+
+
+def _mask_presses(presses: list, secrets: List[str]) -> int:
+    """이어 친 글자에서 비밀 값과 같은 자리를 ●로 → 새로 가린 누름 수.
+
+    친 그대로와 지우개로 지운 결과를 둘 다 본다. 단축키(Ctrl+C의 c)는 뺀 것과 넣은 것을 둘 다 본다 - Ctrl을 뗀
+    기록이 빠진 녹화도 있다. 맞은 첫 글자부터 끝 글자까지, 사이에 지운 글자도 함께 가린다."""
+    found = set()
+    for with_shortcuts in ((True, False) if any(press[2] for press in presses) else (True,)):
+        typed = [i for i, press in enumerate(presses) if with_shortcuts or not press[2]]
+        left = []
+        for i in typed:
+            if presses[i][0] != _ERASE:
+                left.append(i)
+            elif left:
+                left.pop()
+        for order in ([i for i in typed if presses[i][0] != _ERASE], left):
+            hits = _hit_positions("".join(presses[i][0] for i in order), secrets)
+            for at in hits:
+                found.update(range(order[at], order[at + 1] if at + 1 in hits else order[at] + 1))
+    masked = 0
+    for position in found:
+        cells = presses[position][1]
+        masked += bool(cells) and cells[0][0][cells[0][1]] != TYPED_MASK
+        for holder, at in cells:
+            holder[at] = TYPED_MASK
+    return masked
+
+
 def mask_typed_secrets(data: Any, secrets: List[str]):
     """녹화한 키 입력에 섞인 자격증명 값을 가린 사본 → (사본, 가린 키 수).
 
-    녹화는 친 글자를 한 글자씩 저장한다 - 녹화 액션(record)의 keys 목록, 또는 사이클에 한 글자짜리 키 액션이
-    줄지어 선 모양. 글자 그대로 찾는 거르기(_scrub_value)는 그 비밀번호를 못 봐서 꾸러미·진단 파일·AI가 읽는
+    녹화는 친 글자를 한 글자씩 저장한다 - 녹화 액션(record)의 keys 목록, 또는 그 녹화를 나눠 사이클에 줄지어 선
+    키 액션·녹화 조각. 글자 그대로 찾는 거르기(_scrub_value)는 그 비밀번호를 못 봐서 꾸러미·진단 파일·AI가 읽는
     원문에 그대로 나갔다. 이어 붙여 저장된 값(6자 이상)과 같은 글자가 나오면 그 키들을 ●로 바꾼다.
     가린 사본은 그 자리에서 비밀번호를 칠 수 없다 - 내보내는 사본이라 그것이 맞다."""
     secrets = [s for s in (secrets or []) if s and len(s) >= 6]
@@ -367,54 +443,199 @@ def mask_typed_secrets(data: Any, secrets: List[str]):
     import copy as _copy
     out = _copy.deepcopy(data)
     actions = out.get("actions") or {}
-    masked = 0
+    # 1) 액션 하나 안의 키 목록(사이클에 없는 액션도 파일에는 들어간다)
+    masked = sum(_mask_presses(_typed_presses(action, {}, set()), secrets) for action in actions.values())
 
-    # 1) 녹화 액션 하나 안의 키 목록
-    for action in actions.values():
-        if not isinstance(action, dict):
-            continue
-        keys, buttons = action.get("keys"), action.get("buttons")
-        if not isinstance(keys, list) or not isinstance(buttons, list):
-            continue
-        chars, refs = [], []
-        for index, button in enumerate(buttons):
-            key = keys[index] if index < len(keys) else ""
-            if button == "key_up" or (button in ("key_tap", "key_down") and str(key).lower() in _TYPING_MODIFIERS):
-                continue
-            char = _typed_char(key) if button in ("key_tap", "key_down") else None
-            chars.append(char if char is not None else "\x00")
-            refs.append(index if char is not None else None)
-        for position in _hit_positions("".join(chars), secrets):
-            index = refs[position]
-            if index is not None and keys[index] != TYPED_MASK:
-                keys[index] = TYPED_MASK
-                masked += 1
+    # 2) 사이클에 줄지어 선 액션들(녹화를 나눈 모양). 나눈 뒤쪽을 다음 사이클로 옮기기도 해서 사이클끼리도 잇는다.
+    # 사이에 낀 기다리기·클릭 같은 줄은 친 글자가 없어 저절로 건너뛴다.
+    # 전체 실행 차례가 사이클 목록과 다르면 그 차례로 이은 것도 본다.
+    cycles = out.get("cycles") or []
+    order = [item.get("cycle_index") for item in out.get("global_sequence") or []
+             if isinstance(item, dict) and item.get("type") == "cycle"]
+    order = [at for at in order if type(at) is int and 0 <= at < len(cycles)]
+    lines = []
+    for run in [range(len(cycles))] + ([order] if order not in ([], [*range(len(cycles))]) else []):
+        line, held, combo = [], {}, set()
+        for cycle in (cycles[at] for at in run):
+            for step in (cycle.get("actions") or []) if isinstance(cycle, dict) else []:
+                aid = step.get("action_id") if isinstance(step, dict) else step
+                presses = _typed_presses(actions.get(aid) if isinstance(aid, str) else None, held, combo)
+                repeat = 1
+                if len(presses) == 1 and isinstance(step, dict) and step.get("loop_mode") == "count":
+                    try:
+                        repeat = max(1, min(int(step.get("loop_count") or 1), 64))
+                    except (TypeError, ValueError):
+                        repeat = 1
+                line += presses * repeat
+        lines.append(line)                          # 가리기 전에 두 차례를 모두 읽어 둔다
+    return out, masked + sum(_mask_presses(line, secrets) for line in lines)
 
-    # 2) 사이클에 줄지어 선 한 글자 키 액션들(녹화를 액션으로 나눈 모양)
-    for cycle in out.get("cycles") or []:
-        if not isinstance(cycle, dict):
-            continue
-        chars, refs = [], []
-        for step in cycle.get("actions") or []:
-            action = actions.get(step.get("action_id")) if isinstance(step, dict) else None
-            key = action.get("key") if isinstance(action, dict) and action.get("type") == "key_down" else None
-            if key is not None and not action.get("modifiers") and str(key).lower() in _TYPING_MODIFIERS:
+
+class MaskedValueError(ValueError):
+    """가린 글을 돌려받았는데 가린 자리가 원래 어느 값이었는지 확실하지 않다."""
+
+
+_KEY_ROW_FIELDS = ("coords", "buttons", "intervals", "interval_units", "durations")
+
+
+def _key_cells(action: Any) -> list:
+    """액션에서 키 이름이 적힌 칸들 → [(들고 있는 것, 자리)]."""
+    if not isinstance(action, dict):
+        return []
+    if action.get("type") == "key_down":
+        return [(action, "key")] if "key" in action else []
+    keys = action.get("keys")
+    return [(keys, i) for i in range(len(keys))] if isinstance(keys, list) else []
+
+
+def _dots(action: Any) -> list:
+    """●가 적힌 키 칸들."""
+    return [(holder, at) for holder, at in _key_cells(action) if holder[at] == TYPED_MASK]
+
+
+def has_masked_keys(data: Any) -> bool:
+    actions = data.get("actions") if isinstance(data, dict) else None
+    return isinstance(actions, dict) and any(_dots(action) for action in actions.values())
+
+
+def _dot_rows(action: dict, dots: list) -> list:
+    """가린 입력마다 같은 줄의 다른 칸(자리·대기·누름 시간) - 차례만 바뀌었는지 보는 데 쓴다."""
+    lists = [action.get(field) or [] for field in _KEY_ROW_FIELDS]
+    return [json.dumps([rows[at] if isinstance(at, int) and at < len(rows) else None for rows in lists], default=str)
+            for _holder, at in dots]
+
+
+def _original_keys(action: dict, raw: dict, hidden: dict) -> Optional[list]:
+    """action의 ● 칸마다 원래 키. raw를 가린 모습(hidden)의 ●와 차례대로 하나씩 맞는다고 확신할 수 없으면 None."""
+    dots, was, own = _dots(action), _dots(hidden), _dots(raw)
+    if (action.get("type") == "key_down") != (raw.get("type") == "key_down"):
+        return None
+    if [holder[at] for holder, at in _key_cells(action)] == [holder[at] for holder, at in _key_cells(raw)]:
+        return [TYPED_MASK] * len(dots)             # 가린 글에서 온 것이 아니다(건드리지 않은 액션)
+    if len(was) == len(own):                        # 가린 것이 없던 액션 - 원래 ●를 키로 쓰던 것이면 그대로 둔다
+        return [TYPED_MASK] * len(dots) if own else None
+    if len(dots) != len(was):
+        return None
+    now, then = _dot_rows(action, dots), _dot_rows(hidden, was)
+    if now != then:
+        def buttons(rows):
+            return [json.loads(row)[1] for row in rows]
+        if sorted(now) == sorted(then) or buttons(now) != buttons(then):
+            return None                             # 가린 줄끼리 차례를 바꿨다 - 어느 글자가 어디로 갔는지 모른다
+    typed = {at: holder[at] for holder, at in _key_cells(raw)}
+    return [typed[at] for _holder, at in was]
+
+
+def _content(item: Any) -> str:
+    """번호와 이름을 뺀 내용."""
+    if isinstance(item, dict):
+        item = {key: value for key, value in item.items() if key not in ("id", "name")}
+    return json.dumps(item, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _same_owner(item: Any, pairs: list) -> list:
+    """item(액션·사이클·조건 하나)이 고치기 전 어느 것이었나 → [(원래, 가린 모습)]. 이름이 같은 것, 없으면(이름을 바꿨거나
+    베낌) 내용이 똑같은 것."""
+    named = [pair for pair in pairs if isinstance(item, dict) and item.get("name") and isinstance(pair[0], dict)
+             and pair[0].get("name") == item["name"]]
+    return named or [pair for pair in pairs if _content(pair[1]) == _content(item)]
+
+
+def _restore_text(value: Any, owners: list, unsure: Exception, depth: int = 0) -> Any:
+    """가린 글자(MASK)가 든 자리에, 같은 것의 같은 칸(owners: [(원래, 가린 모습)])에 있던 원래 글을 되돌린 사본.
+    다른 칸에 옮겨 적은 가린 글자는 되돌리지 않는다 - 비밀 값이 사용자가 정하지 않은 곳(주소·다른 창)으로 간다."""
+    if isinstance(value, str):
+        if MASK not in value:
+            return value
+        found = {raw for raw, shown in owners if shown == value}
+        if len(found) != 1:
+            raise unsure
+        return found.pop()
+    if not isinstance(value, (dict, list, tuple)):
+        return value
+    # 매크로의 큰 묶음(actions·conditions·cycles) 안의 것은 번호가 글 차례대로 새로 매겨지므로 이름으로 찾는다.
+    pairs = ([pair for raw, shown in owners if isinstance(raw, (dict, list, tuple))
+              for pair in (zip(raw.values(), shown.values()) if isinstance(raw, dict) else zip(raw, shown))]
+             if depth == 1 or not isinstance(value, dict) else [])
+
+    def inside(key, item):
+        if not has_masked_text(item):
+            return item
+        if depth == 1 and isinstance(item, dict):
+            return _restore_text(item, _same_owner(item, pairs), unsure, depth + 1)
+        if isinstance(value, dict):
+            same = [(raw[key], shown[key]) for raw, shown in owners if isinstance(raw, dict) and key in raw]
+        else:                                       # 목록: 그 자리에 있던 것, 줄이 늘거나 옮겨졌으면 내용이 똑같은 것
+            here = [(raw[key], shown[key]) for raw, shown in owners
+                    if isinstance(raw, (list, tuple)) and len(raw) == len(value)]
+            equal = [pair for pair in pairs if _content(pair[1]) == _content(item)]
+            same = [pair for pair in here if _content(pair[1]) == _content(item)] or equal or here
+        return _restore_text(item, same, unsure, depth + 1)
+
+    if isinstance(value, dict):
+        return {key: inside(key, item) for key, item in value.items()}
+    return type(value)(inside(at, item) for at, item in enumerate(value))
+
+
+def has_masked_text(value: Any) -> bool:
+    """가린 글자(MASK)나 가린 키(●)가 들어 있나."""
+    if isinstance(value, str):
+        return MASK in value or value == TYPED_MASK
+    if isinstance(value, dict):
+        return any(has_masked_text(item) for item in value.values())
+    return isinstance(value, (list, tuple)) and any(has_masked_text(item) for item in value)
+
+
+def _changed_texts(raw: Any, shown: Any) -> list:
+    """가리면서 달라진 글자들(가린 뒤 모습)."""
+    if isinstance(raw, str):
+        return [shown] if shown != raw else []
+    if isinstance(raw, dict):
+        return [text for key, item in raw.items() for text in _changed_texts(item, shown[key])]
+    if isinstance(raw, (list, tuple)):
+        return [text for item, other in zip(raw, shown) for text in _changed_texts(item, other)]
+    return []
+
+
+def restore_masked(data: Any, before: Any, mask) -> Any:
+    """가린 사본을 보고 고친 매크로(data)의 ● 자리에 고치기 전 매크로(before)의 원래 값을 되돌린 사본.
+
+    AI는 비밀 값을 가린 글을 읽고 그 글을 통째로 돌려보낸다. 그대로 저장하면 진짜 키가 ●로 덮인다.
+    이름이 같은 액션(이름만 바꿨으면 내용이 똑같은 액션)의 같은 차례 칸으로 하나씩 맞을 때만 되돌리고, 하나라도
+    확실하지 않으면 MaskedValueError. 되돌린 뒤 다시 가렸을 때(mask) 안 가려지는 자리가 생겨도 거절한다 - 가린 글자
+    사이에 다른 키를 끼우면 저장한 뒤 AI가 읽는 원문에 진짜 글자가 나온다. 원래부터 ●를 키로 쓰던 매크로는 그대로 둔다."""
+    if not _looks_like_macro(data) or not _looks_like_macro(before) or not has_masked_text(data):
+        return data
+    import copy as _copy
+    hidden = mask(before)
+    unsure = MaskedValueError(
+        "가린 글자(●)가 원래 어느 값이었는지 확실하지 않아 저장하지 않았습니다. 가린 자리는 읽은 그대로 두고 다른 곳만 고치거나, "
+        "그 키 입력을 모두 지우고 ${비밀:이름} 붙여넣기로 바꾸세요.")
+    if hidden == before:                            # 가려서 준 것이 없다 - ●는 사용자가 쓴 글자다
+        return data
+    masked_text = any(MASK in text for text in _changed_texts(before, hidden))
+    out = _restore_text(data, [(before, hidden)], unsure) if masked_text else data
+    out = _copy.deepcopy(out)
+    actions = before.get("actions") or {}
+    pairs = [(raw, hidden["actions"][aid]) for aid, raw in actions.items() if isinstance(raw, dict)]
+    filled = []
+    if any(len(_dots(raw)) != len(_dots(shown)) for raw, shown in pairs):
+        for aid, action in (out.get("actions") or {}).items():
+            dots = _dots(action)
+            if not dots:
                 continue
-            char = _typed_char(key) if key is not None and not action.get("modifiers") else None
-            repeat = 1
-            if char is not None and step.get("loop_mode") == "count":
-                try:
-                    repeat = max(1, min(int(step.get("loop_count") or 1), 64))
-                except (TypeError, ValueError):
-                    repeat = 1
-            for _ in range(repeat):
-                chars.append(char if char is not None else "\x00")
-                refs.append(step.get("action_id") if char is not None else None)
-        for aid in {refs[p] for p in _hit_positions("".join(chars), secrets)} - {None}:
-            if actions[aid].get("key") != TYPED_MASK:
-                actions[aid]["key"] = TYPED_MASK
-                masked += 1
-    return out, masked
+            found = [_original_keys(action, raw, shown) for raw, shown in _same_owner(action, pairs)]
+            if not found or found[0] is None or any(keys != found[0] for keys in found):
+                raise unsure
+            for (holder, at), key in zip(dots, found[0]):
+                holder[at] = key
+                if key != TYPED_MASK:
+                    filled.append((aid, at))
+    if filled:
+        shown = mask(out)["actions"]
+        if any((shown[aid]["key"] if at == "key" else shown[aid]["keys"][at]) != TYPED_MASK for aid, at in filled):
+            raise unsure
+    return out
 
 
 def _scrub_value(value: Any, secrets: List[str]) -> Any:

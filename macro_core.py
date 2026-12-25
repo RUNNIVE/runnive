@@ -5131,6 +5131,17 @@ class MacroEngine:
                 tail[field] = source[field]
         return True
 
+    # 재생이 아는 입력 종류. 다른 이름이 적힌 입력은 재생이 왼쪽 클릭으로 한다.
+    RECORD_INPUT_KINDS = frozenset(("left", "right", "middle", "double", "scroll_up", "scroll_down", "move",
+                                    "key_tap", "key_down", "key_up", "drag", "drag_end"))
+
+    @classmethod
+    def unknown_recording_input(cls, action):
+        """녹화·다중 클릭에서 재생이 모르는 종류가 적힌 첫 입력의 자리(0부터). 없으면 None."""
+        buttons = action.get("buttons") if action.get("type") in ("record", "multi") else None
+        return next((i for i, kind in enumerate(buttons if isinstance(buttons, list) else [])
+                     if not isinstance(kind, str) or kind not in cls.RECORD_INPUT_KINDS), None)
+
     def split_record_action(self, cycle_index, step_index):
         """Splits the record-type action referenced by cycles[cycle_index]['actions'][step_index]
         into an ordered run of homogeneous, block/script-mode-friendly steps wrapped in a

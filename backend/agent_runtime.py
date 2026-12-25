@@ -36,6 +36,12 @@ _NON_MACRO_JSON = frozenset({
     "app_settings.json", "notify_config.json", "recent_files.json",
 })
 _INPUT_REF_RE = re.compile(r"\$\{([^{}]+)\}")
+# 리허설 줄의 글자 키 하나. Ctrl+C 같은 단축키는 무엇을 하는 줄인지 알아야 해서 그대로 둔다.
+_TYPED_KEY_LINE = re.compile(r"(키보드 입력: (?:(?:left |right )?shift\+)*).(?=\s|$)")
+
+
+def _hide_typed_key(match):
+    return "".join((match.group(1), "(글자 - 가림)"))
 
 
 def _strings_in(value):
@@ -868,7 +874,9 @@ class AgentRuntime:
 
     def _set_rehearsal_event(self, run_id: str, event: Dict[str, Any]):
         kind = (event or {}).get("kind")
-        message = str((event or {}).get("message") or "")
+        # 글자 키는 무엇인지 적지 않는다(녹화 미리보기 get_pending_record_events와 같은 규칙). 나눈 녹화는 비밀번호가
+        # 한 줄에 한 글자씩 순서대로 남는데, 나가는 문의 거르기는 문자열 하나씩만 봐서 한 글자를 못 알아본다.
+        message = _TYPED_KEY_LINE.sub(_hide_typed_key, str((event or {}).get("message") or ""))
         if kind != "question":
             self._append_status(run_id, message)
             if kind == "limit":
