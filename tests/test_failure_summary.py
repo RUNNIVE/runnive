@@ -22,7 +22,7 @@ def test_찾지_못한_대상은_요구유사도와_최고탐지값을_함께_�
         "대상": "이미지", "요구 유사도": 90.0, "최고 탐지 유사도": 46.2, "검색 범위": "화면 전체",
     }
     failure = engine._record_failure(
-        "target_not_found", "저장된 대상을 지금 화면에서 찾지 못했습니다.",
+        "target_not_found", "저장된 대상을 현재 화면에서 찾지 못했습니다.",
         detail=engine._last_find_diag, outcome="매크로 정지",
         action={"name": "로그인 버튼 찾기", "type": "find_click"})
 
@@ -77,13 +77,13 @@ def test_실패요약은_기술정보를_상세로_밀어두고_본문에는_요
     """traceback을 기본 화면에 그대로 노출하면 사용자가 할 수 있는 게 없다."""
     engine, _ = _engine()
     failure = engine._record_failure(
-        "action_error", "액션을 실행하는 중 오류가 나서 매크로가 멈췄습니다.",
+        "action_error", "액션을 실행하는 중 오류가 나서 매크로가 정지했습니다.",
         detail={"내부 오류": "IndexError: list index out of range",
                 "기술 정보": "Traceback (most recent call last): ..."},
         outcome="매크로 정지", action={"name": "결과 복사", "type": "key_down"})
 
     assert "Traceback" not in failure["why"]
-    assert failure["why"] == "액션을 실행하는 중 오류가 나서 매크로가 멈췄습니다."
+    assert failure["why"] == "액션을 실행하는 중 오류가 나서 매크로가 정지했습니다."
     assert "기술 정보" in failure["detail"]
 
 

@@ -118,3 +118,13 @@ def test_실행_경로에도_검사가_걸려_있다():
     assert "_warn_if_coords_offscreen" in names, "실행 경로에 화면 밖 검사가 없습니다."
     assert names.index("_resolve_action_coords") < names.index("_warn_if_coords_offscreen"), \
         "좌표를 번역하기 전에 검사하면 창 기준 액션이 전부 화면 밖으로 보인다."
+
+
+def test_녹화한_이동이_화면_끝을_스친_것은_경고하지_않는다():
+    """마우스를 화면 끝까지 밀면 이동이 (1057, 1083)처럼 몇 픽셀 밖으로 적힌다. 누르는 자리가 아니다."""
+    engine, notices = _engine()
+    record = {"id": "r", "name": "녹화", "type": "record", "buttons": ["move", "key_down", "left"]}
+    engine._warn_if_coords_offscreen(record, [[1057, 1083], [1049, 1080], [500, 500]])
+    assert notices == [], notices
+    engine._warn_if_coords_offscreen(record, [[1057, 1083], [1049, 1080], [500, 1200]])
+    assert "1200" in " ".join(notices) and "1083" not in " ".join(notices), notices

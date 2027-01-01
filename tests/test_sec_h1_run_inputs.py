@@ -43,7 +43,7 @@ def test_입력이_프로그램_경로에_들어가면_허락이_그_값에_묶�
     요약 = 대기["summary"]
     assert 요약["input_bound_steps"] == ["a: 프로그램 경로"], 요약
     assert 요약["remember_for_inputs"] is True and 요약["inputs_bound"] is True
-    assert 요약["launch_paths"] == ["notepad.exe"], "사람은 이번에 넣을 값으로 채운 경로를 봐야 한다"
+    assert 요약["launch_paths"] == ["notepad.exe"], "사용자는 이번에 입력할 값으로 채운 경로를 봐야 한다"
     srv.agent_run_approvals.answer(대기["request_id"], True)
 
     for _ in range(2):          # 같은 값이면 다시 묻지 않는다 - 매번 물으면 내용을 안 보고 누르게 된다
@@ -53,7 +53,7 @@ def test_입력이_프로그램_경로에_들어가면_허락이_그_값에_묶�
 
     clicks.clear()
     다른값 = _ask(srv, 이름, 프로그램="C:/Users/me/AppData/Roaming/evil.exe")
-    assert 다른값.get("code") == "user_approval_required", f"값이 바뀌었는데 다시 묻지 않았다: {다른값}"
+    assert 다른값.get("code") == "user_approval_required", f"값이 변경됐는데 다시 확인하지 않았다: {다른값}"
     assert "입력값" in 다른값.get("message", "")
     time.sleep(0.3)
     assert clicks == []
@@ -89,19 +89,19 @@ def test_입력값으로_셸을_넣으면_실행마다_확인한다(setup):
     assert _ask(srv, 이름, 프로그램="C:/Windows/System32/cmd.exe").get("code") == "user_approval_required"
     대기 = srv.agent_run_approvals.pending()
     assert 대기["confirmation_required"] is True and 대기["summary"]["safety"] == "confirmation_required"
-    assert 대기["summary"]["remember_for_inputs"] is False, "연결된 AI의 셸 허락은 한 번짜리다"
+    assert 대기["summary"]["remember_for_inputs"] is False, "연결된 AI의 셸 승인은 한 번짜리다"
 
 
 @pytest.mark.parametrize("action, bound", [
     ({"type": "file_op", "op": "write", "path": "${경로}", "content": "x"}, ["a: 파일 경로"]),
-    ({"type": "file_op", "op": "append", "path": "C:/기록.txt", "content": "${내용}"}, ["a: 쓸 내용"]),
+    ({"type": "file_op", "op": "append", "path": "C:/기록.txt", "content": "${내용}"}, ["a: 저장할 내용"]),
     ({"type": "file_op", "op": "copy", "path": "C:/a.txt", "dest": "${곳}"}, ["a: 목적지"]),
     ({"type": "file_op", "op": "read", "path": "${경로}"}, []),
     ({"type": "launch", "path": "notepad.exe", "args": "${파일}"}, ["a: 실행 인자"]),
     ({"type": "browser", "op": "eval", "script": "location='${주소}'"}, ["a: 웹 스크립트"]),
     ({"type": "browser", "op": "goto", "url": "${주소}"}, ["a: 웹 주소"]),
     ({"type": "browser", "op": "fill", "selector": "#q", "value": "${검색어}"}, []),
-    ({"type": "notify", "message": "결과 ${값}"}, ["a: 밖으로 보내는 알림 내용"]),
+    ({"type": "notify", "message": "결과 ${값}"}, ["a: 외부로 전송하는 알림 내용"]),
     ({"type": "notify", "message": "결과 ${값}", "remote": False}, []),
     ({"type": "process_ctl", "op": "kill", "process_name": "${이름}"}, ["a: 강제로 끌 프로그램"]),
     ({"type": "process_ctl", "op": "running", "process_name": "${이름}"}, []),

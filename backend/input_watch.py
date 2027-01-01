@@ -378,9 +378,9 @@ class HookWatchdog:
             ok = False
         if self.report is not None:
             try:
-                self.report("⌨️ 단축키 감시가 키를 못 보고 있어 다시 걸었습니다(Windows가 떼었거나 관리자 권한 창이 앞에 있었습니다)."
-                            if ok else "⌨️ 단축키 감시를 다시 걸지 못했습니다. F10 정지는 예비 감지로 계속 됩니다 - "
-                            "F9·Pause가 안 먹으면 RUNNIVE를 다시 켜 주세요.")
+                self.report("⌨️ 키 입력을 감지하지 못해 단축키 감시를 다시 시작했습니다(Windows가 해제했거나 관리자 권한 창이 앞에 있었습니다)."
+                            if ok else "⌨️ 단축키 감시를 다시 시작하지 못했습니다. F10으로는 계속 정지할 수 있습니다 - "
+                            "F9나 Pause가 작동하지 않으면 RUNNIVE를 다시 시작하세요.")
             except Exception:
                 pass
         return True

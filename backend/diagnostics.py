@@ -238,7 +238,7 @@ def write_startup_failure(title, message, *, data_dir=None, port=8000,
             f"{int(port)}번 포트: {_sanitize_text(_port_owner(port))}",
             f"실행 형태: {'패키징된 exe' if getattr(sys, 'frozen', False) else '소스 실행'}",
             "",
-            "이 파일은 자동 전송되지 않습니다. 문제를 제보할 때 직접 보내주세요.",
+            "이 파일은 자동 전송되지 않습니다. 문제를 제보할 때 직접 전송해 주세요.",
         ]) + "\n"
     except Exception:
         report = ("RUNNIVE 시작 실패 보고서\n\n"

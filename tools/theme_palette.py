@@ -208,7 +208,7 @@ def main():
         return
     out = new.replace("\n", "\r\n") if crlf else new
     open(CSS, "wb").write(out.encode("utf-8"))
-    print("고침" if new != text else "그대로")
+    print("수정함" if new != text else "그대로")
 
 
 if __name__ == "__main__":

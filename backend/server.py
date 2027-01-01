@@ -35,18 +35,19 @@ _ConditionThreshold = Annotated[_StrictNumber, Field(ge=0.1, le=1)]
 _ConditionPollSeconds = Annotated[_StrictNumber, Field(ge=0.05)]
 
 from macro_core import MacroEngine, KEY_CAPTURE_RESERVED_KEYS, normalize_key_name
-from macro_core import expression_wait_seconds
-from macro_core import OCR_LAYOUTS
+from macro_core import expression_wait_seconds, mouse_event_point
+from macro_core import DEFAULT_ACTION_NAMES, OCR_LAYOUTS
 from macro_core import unit_to_seconds_multiplier
 from macro_core import parse_weekdays, weekday_label
 from macro_core import condition_needs_full_ocr
+import macro_core as _macro_core   # 실행 중 동작 기본값(set_run_defaults·run_overrides_from)
 import script_format
 import workflow_inputs
 import window_utils
 import irreversible
 from variable_expressions import VariableExpressionError, validate_variable_expression
 from .agent_runtime import AgentRuntime, AgentRuntimeError
-from .agent_workflows import AgentWorkflowStore, MASKED_COPY_NOTE, WorkflowStoreError
+from .agent_workflows import AgentWorkflowStore, MASKED_COPY_NOTE, WorkflowStoreError, metadata_safety_lowered
 # Playwright는 실제로 브라우저를 열 때만 불러온다(managed_browser._start_playwright) - 이 줄은 목록만 읽는다.
 from .managed_browser import OPS as MANAGED_BROWSER_OPS, TARGET_KINDS as MANAGED_TARGET_KINDS
 from .managed_browser import name_optional as managed_name_optional
@@ -101,13 +102,14 @@ from . import failure_package
 from . import simple_mode
 from .workflow_versions import VersionStore, VersionError
 from .agent_repair import RepairStore, RepairError
-from . import session_secret
+from . import session_secret, recording_media, recording_video
+_scenes = recording_media.library
 from . import data_backup
 from .credentials import CredentialStore, CredentialError, MaskedValueError, has_masked_keys, restore_masked
 from .headless_judge import HeadlessJudge, JudgeError, PROVIDERS as HEADLESS_PROVIDERS, LABELS as HEADLESS_LABELS
 from .undo_history import (
     UndoHistory, SCOPES as UNDO_SCOPES, SCOPE_LABELS as UNDO_SCOPE_LABELS,
-    TAB_SCOPES as UNDO_TAB_SCOPES)
+    TAB_SCOPES as UNDO_TAB_SCOPES, _changed_regions)
 
 app = FastAPI()
 
@@ -269,8 +271,8 @@ def _migrate_legacy_saves():
         try:
             import shutil
             shutil.copytree(legacy_dir, SAVES_DIR, dirs_exist_ok=True)
-            print(f"[{APP_NAME}] 저장 폴더를 옮겼습니다: {legacy_dir} -> {SAVES_DIR}"
-                  f" (원본은 지우지 않았습니다)")
+            print(f"[{APP_NAME}] 저장 폴더를 이동했습니다: {legacy_dir} -> {SAVES_DIR}"
+                  f" (원본은 삭제하지 않았습니다)")
             return   # 한 곳만 가져온다. 여러 곳을 섞으면 어느 것이 최신인지 알 수 없다.
         except Exception as e:
             # 복사에 실패해도 앱은 떠야 한다. 다음 후보를 시도하고, 없으면 빈 폴더로 시작한다.
@@ -382,13 +384,17 @@ agent_write_approvals = AgentWriteApprovalStore()
 
 def _is_bridge_heartbeat(path: str) -> bool:
     """브리지가 살아 있다고 알리는 신호인가(= AI가 Ornel을 쓴 것이 아닌가)."""
-    return path.endswith("/connections/heartbeat")
+    return path == "/api/agent/connections/heartbeat"
 
 
 def _required_agent_permission(path: str, method: str) -> Optional[str]:
+    """이 경로에 필요한 권한. **경로 앞부분(고정된 자리)으로 가른다** - 경로 어디에나 있는 글자로 가르면 매크로 이름이
+    'usage'·'metrics'·'recovery'·'runs'일 때 수정 요청이 다른 권한으로 통과한다. 경로마다의 권한은
+    tests/test_promises_hold.py의 표와 같아야 한다. 권한이 하나 더 필요한 자리는 _also_needs_author가 본다."""
     if _is_bridge_heartbeat(path):
         return None
-    if "/hybrid/" in path:
+    head, _, rest = path.removeprefix("/api/agent/").partition("/")
+    if head == "hybrid":
         if path.endswith("/observe") or path.endswith("/decide"):
             return "capture"
         if (path.endswith("/actions") or path.endswith("/answer")
@@ -397,23 +403,33 @@ def _required_agent_permission(path: str, method: str) -> Optional[str]:
         if method.upper() in {"GET", "HEAD"}:
             return "read"
         return "author"
-    if "/authoring/recordings" in path:
-        return "record"
-    if any(part in path for part in ("/authoring/observe", "/authoring/assets")):
-        return "capture"
-    if path.endswith("/checkpoint-view"):
-        return "capture"
-    if "/authoring/conditions" in path:
-        return "capture" if path.endswith("/test") else "author"
-    if any(part in path for part in ("/usage", "/metrics")):
+    if head == "authoring":
+        part = rest.partition("/")[0]
+        if part == "recordings":
+            return "record"
+        if part in {"observe", "assets"} or rest == "conditions/test":
+            return "capture"
+    if head == "runs":
+        return "capture" if rest.endswith("/checkpoint-view") else "run"
+    if head == "usage" or (head == "workflows" and rest.endswith("/metrics")):
         return "usage"
-    if "/recovery" in path:
+    if head == "recovery":
         return "recovery"
-    if path.endswith("/workflows/run") or "/runs" in path or path.endswith("/signals") or path.endswith("/notify"):
+    if head in {"signals", "notify"} or (head == "workflows" and rest == "run"):
         return "run"
     if method.upper() not in {"GET", "HEAD", "OPTIONS"}:
         return "author"
     return "read"
+
+
+def _also_needs_author():
+    """저장된 매크로를 바꾸는데 경로의 권한은 author가 아닌 자리(🔧 복구 방법 적용·🎥 녹화 저장)가 부른다.
+    '매크로 만들기·수정'을 끈 AI 연결이면 거절 응답, 아니면 None."""
+    if "author" in _agent_permissions_context.get():
+        return None
+    return JSONResponse(status_code=403, content={
+        "status": "error", "code": "permission_denied",
+        "message": "이 AI 연결에는 'author' 권한이 없습니다."})
 
 class _NoCacheStaticFiles(StaticFiles):
     """앱 화면 파일은 **매번 확인하고** 준다.
@@ -540,7 +556,7 @@ async def _require_session(request, call_next):
                 and not session_secret.matches(request.headers.get(session_secret.HEADER))):
             return JSONResponse(status_code=403, content={
                 "status": "error", "code": "session_required",
-                "message": "RUNNIVE 앱 화면에서만 쓸 수 있습니다. 앱 창을 닫았다가 다시 열어 주세요."})
+                "message": "RUNNIVE 앱 화면에서만 사용할 수 있습니다. 앱 창을 닫았다가 다시 열어 주세요."})
     return await call_next(request)
 
 
@@ -602,11 +618,12 @@ async def _protect_agent_api(request, call_next):
             if local_key["locked"]:
                 return JSONResponse(status_code=403, content={
                     "status": "error", "code": "local_key_locked",
-                    "message": ("🛑 전부 끊기로 이 PC의 명령줄 열쇠를 잠갔습니다. 사용자가 RUNNIVE ⚙️ 설정 → AI 연결에서 "
-                                "다시 열어야 씁니다. 다시 요청하지 말고 사용자에게 알려 주세요.")})
+                    "message": ("🛑 전체 연결 해제로 이 PC의 명령줄 연결 키를 잠갔습니다. 사용자가 RUNNIVE ⚙️ 설정 → AI 연결에서 "
+                                "다시 열어야 사용합니다. 다시 요청하지 말고 사용자에게 알려 주세요.")})
             if not local_key["capture"]:
                 permissions.discard("capture")
-        required = _required_agent_permission(request.url.path, request.method)
+        # url.path는 이름 속 '?'에서 잘린다 - 실제로 부를 경로와 같은 scope의 경로로 본다.
+        required = _required_agent_permission(request.scope["path"], request.method)
         # 명령줄 열쇠(local)도 화면 보기는 처음에 묻는다(2026-12-01 보안 검토) - 예전엔 이 열쇠만 묻지 않고 봤다.
         if required == "capture" and required not in permissions:
             return _request_capture_permission(connection_id)
@@ -750,6 +767,7 @@ EDIT_LOCKED_PATHS = frozenset({
     "/api/action/duplicate",
     "/api/action/reorder",
     "/api/action/split_recording",
+    "/api/action/split_recording_at",
     "/api/cycle/add",
     "/api/cycle/edit",
     "/api/cycle/delete",
@@ -760,6 +778,8 @@ EDIT_LOCKED_PATHS = frozenset({
     "/api/cycle/isolate",
     "/api/cycle/merge",
     "/api/cycle/step/transfer",
+    "/api/rehearsal/apply",
+    "/api/cycle/step/occurrence",
     "/api/cycle/window_binding/convert",
     "/api/cycle/action/add",
     "/api/cycle/action/remove",
@@ -782,6 +802,7 @@ EDIT_LOCKED_PATHS = frozenset({
     "/api/global/cycle/move",
     "/api/global/cycle/edit",
     "/api/settings/global",
+    "/api/settings/run-behavior",   # 실행 중 동작 이 매크로만/모든 매크로에(2026-12-17) - 실행 중엔 settings/global처럼 막는다
     "/api/settings/global_sequence",
     "/api/variables/delete",
     "/api/variables/per_pc",
@@ -872,6 +893,9 @@ judgment_history = _JudgmentHistory(DATA_DIR)
 from .run_journal import RunJournal as _RunJournal
 from . import run_journal as _run_journal_mod
 run_journal = _RunJournal(DATA_DIR, scrub=lambda value: scrub_secrets(value))
+# ⏱ 실행할 때마다 달라지는 액션이 실제로 걸린 시간의 평균(backend/action_times.py) - 화면의 '소요 시간'이 쓴다.
+from .action_times import ActionTimes as _ActionTimes
+action_times = _ActionTimes(DATA_DIR)
 # 🤖 AI Computer Use 기록 라이브러리(Phase 4.1). 처음에는 꺼져 있다 - 탭의 안내 카드에서 켠다.
 cu_library = None
 # 마지막으로 인증된 AI API 요청이 온 시각(_protect_agent_api). 앱 화면은 /api/agent/*를 부르지 않는다.
@@ -945,7 +969,7 @@ def _any_macro_running():
 def _browser_session_refusal():
     """AI 브라우저 작업(hybrid)이 진행 중이면 엔진 사본 실행을 거절할 까닭. ▶ 시작(hybrid_active)과 같은 말."""
     if hybrid_sessions is not None and hybrid_sessions.has_active_session():
-        return "AI가 이 PC의 브라우저로 작업하는 중입니다. 끝낸 뒤 시작하세요(F10으로 끝낼 수 있습니다)."
+        return "AI가 이 PC의 브라우저로 작업하는 중입니다. 종료한 뒤 시작하세요(F10으로 종료할 수 있습니다)."
     return None
 
 
@@ -964,10 +988,13 @@ def _end_agent_recording(who):
     try:
         ended = ender()
     except Exception as exc:
-        print(f"[Ornel] AI 녹화 끝내기 실패: {type(exc).__name__}: {exc}")
+        print(f"[Ornel] AI 녹화 종료 실패: {type(exc).__name__}: {exc}")
         return False
-    if ended == "stopped":
-        broadcast_status(f"🎥 AI가 요청한 녹화를 끝냈습니다({who}). 녹화한 내용은 아직 어느 매크로에도 저장되지 않았습니다.")
+    if ended == "stopped" and agent_authoring.last_recording_notice():
+        broadcast_status(f"🎥 AI가 요청한 녹화를 종료했습니다({who}). 마우스 옆 버튼(뒤로·앞으로)은 녹화할 수 없어 제외했습니다. "
+                         "녹화한 내용은 아직 어느 매크로에도 저장되지 않았습니다.")
+    elif ended == "stopped":
+        broadcast_status(f"🎥 AI가 요청한 녹화를 종료했습니다({who}). 녹화한 내용은 아직 어느 매크로에도 저장되지 않았습니다.")
     elif ended == "cancelled":
         broadcast_status(f"🎥 AI가 요청한 녹화를 시작 전에 취소했습니다({who}).")
     if ended:
@@ -991,14 +1018,14 @@ def _end_human_input_session(who):
                         or getattr(owner, "recorded_steps", None) is not steps):
                     return None
                 if _toggle_record_locked().get("status") == "stopped":
-                    broadcast_status(f"🔴 녹화를 끝냈습니다({who}). 녹화한 동작은 미리보기에서 넣거나 버릴 수 있습니다.")
+                    broadcast_status(f"🔴 녹화를 종료했습니다({who}). 녹화한 동작은 미리보기에서 추가하거나 버릴 수 있습니다.")
                     return "recording"
             return None
         if _coordinate_capture_active():
             on_esc_pressed()
             return "capture"
     except Exception as exc:
-        print(f"[Ornel] {who}: 녹화·좌표 잡기 끝내기 실패: {type(exc).__name__}: {exc}")
+        print(f"[Ornel] {who}: 녹화·좌표 지정 종료 실패: {type(exc).__name__}: {exc}")
     return None
 
 
@@ -1023,6 +1050,15 @@ def _editor_session_active():
     return bool(globals().get("editor_active", False))
 
 
+def _editor_conflict_text(short=False):
+    # Claude Code: 녹화 편집(최소화 포함)을 연 채 F9를 누르면 "좌표 편집기"라고 떠서 무엇을 닫아야
+    # 할지 몰랐다(2026-12-20 실사용 시험). 녹화 편집이면 그 이름으로 알린다.
+    if globals().get("editor_last_action_type") == "record":
+        return ("녹화 편집을 먼저 저장하거나 닫으세요." if short else
+                "녹화 편집이 열려 있습니다. 맨 위 '녹화 편집 중'에서 다시 열어 저장하거나 닫은 뒤 실행하세요.")
+    return "좌표 편집기를 먼저 닫으세요." if short else "좌표 편집기가 열려 있습니다. 편집기를 먼저 닫으세요."
+
+
 # 🧭 "Ornel Edge에 로그인해 두기" 창. 매크로가 쓰는 전용 Edge(관리형 브라우저)와 같은 저장소를 쓰므로, 이 창이
 # 떠 있는 동안 실행이 시작되면 둘이 같은 저장소를 붙잡아 실패한다 - 열려 있으면 실행을 막는다.
 _LOGIN_BROWSER: Dict[str, Any] = {"thread": None, "stop": None, "error": ""}
@@ -1038,25 +1074,22 @@ def _auxiliary_input_conflict():
     if _web_pick_active():
         return (
             "web_pick_open",
-            "🎯 웹 대상을 고르는 중입니다. 열린 브라우저에서 고르거나 Esc로 취소한 뒤 실행하세요.",
+            "🎯 웹 대상을 선택하는 중입니다. 열린 브라우저에서 선택하거나 Esc로 취소한 뒤 실행하세요.",
         )
     if _login_browser_active():
         return (
             "login_browser_open",
-            "로그인용 RUNNIVE Edge 창이 열려 있습니다. 로그인을 마치고 그 창을 닫은 뒤 실행하세요.",
+            "로그인용 RUNNIVE Edge 창이 열려 있습니다. 로그인을 완료하고 로그인 창을 닫은 뒤 실행하세요.",
         )
     if _editor_session_active():
-        return (
-            "editor_active",
-            "좌표 편집기가 열려 있습니다. 편집기를 먼저 닫으세요.",
-        )
+        return ("editor_active", _editor_conflict_text())
     if _SCREEN_CAPTURE_ACTIVE.is_set():
         return (
             "screen_capture_active",
-            "화면 영역을 선택하는 중입니다. 선택을 끝내거나 ESC로 취소하세요.",
+            "화면 영역을 선택하는 중입니다. 선택을 종료하거나 ESC로 취소하세요.",
         )
     if _PROMPT_SEND_ACTIVE.is_set():
-        return ("prompt_sending", "⏰ AI 이어가기 글을 다른 창에 넣는 중입니다. 몇 초 뒤 다시 하세요.")
+        return ("prompt_sending", "⏰ AI 이어가기 프롬프트를 다른 창에 입력하는 중입니다. 몇 초 뒤 다시 하세요.")
     return None
 
 
@@ -1066,19 +1099,19 @@ def _input_owner_conflict(
 ):
     """Return the active physical-input owner that blocks a new auxiliary session."""
     if _any_macro_running():
-        return "macro_running", "매크로 또는 액션 시험 실행을 먼저 끝내세요."
+        return "macro_running", "매크로 또는 액션 시험 실행을 먼저 종료하세요."
     if _recording_active_or_starting(
         include_agent_authoring=include_agent_authoring
     ):
-        return "recording_active", "화면 녹화 준비 또는 녹화를 먼저 끝내세요."
+        return "recording_active", "화면 녹화 준비 또는 녹화를 먼저 종료하세요."
     if _coordinate_capture_active():
-        return "capture_active", "좌표·키 입력 캡처를 ESC로 먼저 끝내세요."
+        return "capture_active", "좌표·키 입력 캡처를 ESC로 먼저 종료하세요."
     if include_editor and _editor_session_active():
-        return "editor_active", "좌표 편집기를 먼저 닫으세요."
+        return "editor_active", _editor_conflict_text(short=True)
     if include_screen_capture and _SCREEN_CAPTURE_ACTIVE.is_set():
-        return "screen_capture_active", "화면 영역 선택을 먼저 끝내거나 ESC로 취소하세요."
+        return "screen_capture_active", "화면 영역 선택을 먼저 종료하거나 ESC로 취소하세요."
     if _PROMPT_SEND_ACTIVE.is_set():
-        return "prompt_sending", "⏰ AI 이어가기 글을 다른 창에 넣는 중입니다. 몇 초 뒤 다시 하세요."
+        return "prompt_sending", "⏰ AI 이어가기 프롬프트를 다른 창에 입력하는 중입니다. 몇 초 뒤 다시 하세요."
     return None
 
 
@@ -1135,8 +1168,8 @@ def _edit_lock_response():
     if _any_macro_running():
         return "macro_running", EDIT_LOCKED_MESSAGE
     if _recording_active_or_starting():
-        return "recording_active", "녹화 준비 또는 녹화 중에는 매크로를 편집할 수 없습니다. 먼저 녹화를 끝내세요."
-    return "capture_active", "좌표·키 입력을 캡처하는 동안에는 매크로를 편집할 수 없습니다. ESC로 캡처를 끝내세요."
+        return "recording_active", "녹화 준비 또는 녹화 중에는 매크로를 편집할 수 없습니다. 먼저 녹화를 종료하세요."
+    return "capture_active", "좌표·키 입력을 캡처하는 동안에는 매크로를 편집할 수 없습니다. ESC로 캡처를 종료하세요."
 
 def _capture_snapshot():
     """Full-state snapshot used by undo/redo. Previously this only covered
@@ -1168,7 +1201,8 @@ def _capture_snapshot():
         "takeover_pause": getattr(engine, "takeover_pause", False),
         "yield_to_others": getattr(engine, "yield_to_others", False),
         "skip_run_options_prompt": getattr(engine, "skip_run_options_prompt", False),
-        # 워크플로 실행 입력 선언(4.0b). 스크립트 모드에서 고친 것도 되돌릴 수 있어야 한다.
+        "run_overrides": engine.current_run_overrides(),
+        # 매크로 실행 입력 선언(4.0b). 스크립트 모드에서 고친 것도 되돌릴 수 있어야 한다.
         "inputs": json.loads(json.dumps(getattr(engine, "inputs", []) or [])),
         # 선택된 사이클 탭도 담는다. 저장 파일(macro_data_dict)에는 원래 들어 있는데
         # 여기만 빠져 있어서 두 가지가 어긋났다:
@@ -1201,14 +1235,7 @@ def _restore_snapshot(state):
     engine.global_loop_count = state.get("global_loop_count", engine.global_loop_count)
     engine.global_loop_duration = state.get("global_loop_duration", engine.global_loop_duration)
     engine.global_loop_duration_unit = state.get("global_loop_duration_unit", getattr(engine, "global_loop_duration_unit", "s"))
-    engine.hide_overlay = state.get("hide_overlay", getattr(engine, "hide_overlay", False))
-    engine.use_antiban = state.get("use_antiban", getattr(engine, "use_antiban", True))
-    engine.stop_on_user_input = state.get(
-        "stop_on_user_input", getattr(engine, "stop_on_user_input", False))
-    engine.takeover_pause = state.get("takeover_pause", getattr(engine, "takeover_pause", False))
-    engine.yield_to_others = state.get("yield_to_others", getattr(engine, "yield_to_others", False))
-    engine.skip_run_options_prompt = state.get(
-        "skip_run_options_prompt", getattr(engine, "skip_run_options_prompt", False))
+    engine.apply_run_behavior(state)   # 실행 중 동작: 그때의 이 매크로만 칸 + 지금 모든 매크로 기본값
     engine.inputs = state.get("inputs", getattr(engine, "inputs", []))
     # 범위 확인은 그대로 둔다(delete_cycle과 load_from_file도 같은 확인을 한다).
     # 스냅샷을 만든 뒤 사이클이 줄어드는 경로가 또 생기더라도 여기서 걸린다.
@@ -1227,6 +1254,8 @@ def save_snapshot(state=None):
 
     기록 자체는 편집이 끝난 뒤 차이로 남는다 - 아무것도 안 바뀌면(실패한 요청) 기록도 없다."""
     global _undo_loose_pending
+    if state is None:                  # state를 준 경우는 이미 고친 뒤라 지금 연결이 그때 것이 아닐 수 있다
+        _scenes.note(engine.actions)
     holder = _UNDO_REQUEST.get()
     if holder is not None:
         if holder["before"] is None:
@@ -1371,6 +1400,13 @@ def _app_version():
         return ""
 
 
+def _version_label():
+    """⚙️ 설정에 보이는 버전. 바탕화면 'RUNNIVE 최신판'으로 열면 그 커밋의 시각, 배포판이면 만든 커밋 번호가 붙는다."""
+    import build_info
+    built = os.environ.get("ORNEL_BUILD_LABEL", "").strip() or str(getattr(build_info, "SOURCE_REVISION", "") or "")
+    return " · ".join(part for part in (_app_version(), built[:60]) if part)
+
+
 def _behavior_notice_seen(macro, change_id):
     """이 매크로에 이 규칙 변경을 이미 알렸나. 처음이면 '알렸음'으로 적고 False(그래서 한 번만 알린다)."""
     key = f"{macro}\u241f{change_id}"
@@ -1401,8 +1437,10 @@ def _backup_saves_before_update(old_version, new_version):
     최근 3벌만 둔다. 실패해도 켜기는 계속한다."""
     import shutil
     try:
+        from backend.data_backup import _direct_entry
         names = [n for n in os.listdir(SAVES_DIR) if n.lower().endswith((".json", ".ams"))
-                 and not n.startswith(("app_settings", "notify_config", "recent_files"))]
+                 and not n.startswith(("app_settings", "notify_config", "recent_files"))
+                 and _direct_entry(SAVES_DIR, n)]
     except OSError:
         return None
     if not names:
@@ -1448,7 +1486,7 @@ def _append_execution_log(msg: str):
     # 부르는 쪽(broadcast_status)이 이미 가렸다. 여기서 또 부르면 자격증명 수만큼
     # 파일을 다시 읽는 값을 두 배로 낸다.
     text = str(msg)
-    if text.startswith("🔴 녹화 중...") or ("초 후 녹화를 시작합니다" in text):
+    if text.startswith("🔴 녹화 중") or ("초 후 녹화를 시작합니다" in text):
         return
     prev = execution_log[-1] if execution_log else None
     if prev and prev.get("message") == text:
@@ -1549,7 +1587,7 @@ def broadcast_status(msg: str):
     """Callback passed to MacroEngine to push updates to the UI via WebSocket.
 
     **가린 문구를 화면에도 그대로 보낸다.** 예전에는 로그에만 scrub을 걸고 WebSocket에는
-    원문 msg를 실어 보냈다. 그래서 클립보드에 복사해둔 비밀번호를 "값 담기"로 담으면
+    원문 msg를 실어 보냈다. 그래서 클립보드에 복사해둔 비밀번호를 "변수에 값 저장"으로 담으면
     실행 로그에는 ●●●●로 남는데 **상태 표시줄에는 평문이 그대로 떴다** - 도움말이
     "저장한 값은 다시 보여주지 않습니다, 화면에 띄우는 순간 스크린샷이나 화면 공유로
     새기 때문입니다"라고 약속한 바로 그 경로다. 한 번만 가리고 둘 다 그것을 쓴다."""
@@ -1711,16 +1749,16 @@ def _request_capture_permission(connection_id):
     if now - _CAPTURE_DENIED.get(connection_id, -1e12) < CAPTURE_DENIED_QUIET_SECONDS:
         return JSONResponse(status_code=403, content={
             "status": "error", "code": "capture_permission_denied",
-            "message": "사용자가 이 AI 연결의 화면 보기를 거절했습니다. 다시 요청하지 말고 화면 없이 할 수 있는 방법을 쓰세요."})
+            "message": "사용자가 이 AI 연결의 화면 보기를 거절했습니다. 다시 요청하지 말고 화면 없이 할 수 있는 방법을 사용하세요."})
     fresh = connection_id not in _CAPTURE_REQUESTS
     _CAPTURE_REQUESTS[connection_id] = {"at": now}
     if fresh:
-        broadcast_status(f"🖼 AI 연결 '{_connection_label(connection_id)}'이(가) 화면을 보려고 합니다 - 앱에서 허락할지 골라 주세요.")
+        broadcast_status(f"🖼 AI 연결 '{_connection_label(connection_id)}'이(가) 화면을 보려고 합니다 - 앱에서 승인할지 선택해 주세요.")
         threading.Thread(target=app_notifier.show_approval_notice, daemon=True).start()
     return JSONResponse(status_code=403, content={
         "status": "error", "code": "capture_permission_requested",
-        "message": ("이 AI 연결은 아직 화면을 볼 수 없습니다. 사용자에게 RUNNIVE 화면에서 '화면 보기'를 허락해 달라고 물었습니다. "
-                    "사용자가 허락한 뒤 같은 요청을 다시 보내세요. 거절하면 화면 없이 할 수 있는 방법을 쓰세요."),
+        "message": ("이 AI 연결은 아직 화면을 볼 수 없습니다. 사용자에게 RUNNIVE 화면에서 '화면 보기'를 승인해 달라고 요청했습니다. "
+                    "사용자가 승인한 뒤 같은 요청을 다시 전송하세요. 거절하면 화면 없이 할 수 있는 방법을 사용하세요."),
     })
 
 
@@ -1741,7 +1779,7 @@ def _set_local_key(**changes):
         _save_app_settings(cfg)
 
 
-LOCAL_KEY_LABEL = "명령줄(이 PC의 로컬 열쇠)"
+LOCAL_KEY_LABEL = "명령줄(이 PC의 로컬 연결 키)"
 
 
 def _connection_label(connection_id):
@@ -1783,7 +1821,7 @@ def local_answer_capture_request(req: CaptureRequestAnswer, request: Request):
         return {"status": "noop"}
     if not req.approved:
         _CAPTURE_DENIED[req.connection] = time.time()
-        broadcast_status(f"🖼 '{_connection_label(req.connection)}'의 화면 보기를 허락하지 않았습니다.")
+        broadcast_status(f"🖼 '{_connection_label(req.connection)}'의 화면 보기를 승인하지 않았습니다.")
         return {"status": "denied"}
     if req.connection == "local":
         try:
@@ -1791,7 +1829,7 @@ def local_answer_capture_request(req: CaptureRequestAnswer, request: Request):
         except Exception:
             return JSONResponse(status_code=500, content={
                 "status": "error", "code": "save_failed", "message": "설정을 저장하지 못했습니다."})
-        broadcast_status(f"🖼 '{LOCAL_KEY_LABEL}'이(가) 화면을 볼 수 있게 했습니다(⚙️ AI 연결에서 거둘 수 있습니다).")
+        broadcast_status(f"🖼 '{LOCAL_KEY_LABEL}'이(가) 화면을 볼 수 있게 했습니다(⚙️ AI 연결에서 취소할 수 있습니다).")
         return {"status": "approved"}
     try:
         current = sorted(agent_connections.permissions_for_client(req.connection))
@@ -1806,7 +1844,7 @@ def _agent_observe_region(region):
     """영역 없이 보면 기본은 **맨 앞 창만**(4차 점검 B2). 모든 모니터에는 다른 창의 메신저·고객 정보도 담긴다.
     맨 앞 창을 모르면 마우스가 있는 모니터 한 대. 돌려주는 값: (영역, 사람에게 보일 이름)."""
     if region:
-        return region, "고른 영역"
+        return region, "선택한 영역"
     if _load_app_settings().get("agent_observe_scope") == "all":
         return None, "모든 모니터"
     try:
@@ -1874,7 +1912,7 @@ def local_set_ai_call_limits(req: AiCallLimitsRequest, request: Request):
             if value is None:
                 continue
             if not ai_call_budget.LIMIT_MIN <= int(value) <= ai_call_budget.LIMIT_MAX:
-                return {"status": "error", "message": f"상한은 {ai_call_budget.LIMIT_MIN}~{ai_call_budget.LIMIT_MAX}번으로 적어 주세요."}
+                return {"status": "error", "message": f"상한은 {ai_call_budget.LIMIT_MIN}~{ai_call_budget.LIMIT_MAX}번으로 입력해 주세요."}
             cfg[key] = int(value)
         try:
             _save_app_settings(cfg)
@@ -1907,7 +1945,7 @@ def local_set_agent_observe_scope(req: AgentObserveScopeRequest, request: Reques
 def _note_ai_screen_look(region=None, where=None):
     """연결된 AI가 화면을 봤다 - 실행 로그·상태줄에 남기고 상태 바에 잠깐 띄운다. 예전엔 기록도 표시도 없었다.
     상태 바를 이 알림 때문에 띄웠으면 몇 초 뒤 내린다(그 사이 실행이 시작됐으면 그대로 둔다)."""
-    where = where or ("고른 영역" if region else "모든 모니터")
+    where = where or ("선택한 영역" if region else "모든 모니터")
     text = f"👁 연결된 AI가 화면을 봤습니다({where})"
     broadcast_status(text)
     with _AI_LOOK_LOCK:
@@ -2015,7 +2053,7 @@ def _parse_macro_bytes(filename: str, raw: bytes):
 
 
 def _verification_dirs():
-    """매크로 폴더와 그림 폴더 - 워크플로 저장소가 쓰는 곳(앱에서는 SAVES_DIR·SCRIPT_ASSETS_DIR과 같다)."""
+    """매크로 폴더와 그림 폴더 - 매크로 저장소가 쓰는 곳(앱에서는 SAVES_DIR·SCRIPT_ASSETS_DIR과 같다)."""
     store = workflow_store
     return (getattr(store, "saves_dir", None) or SAVES_DIR,
             getattr(store, "assets_dir", None) or SCRIPT_ASSETS_DIR)
@@ -2087,10 +2125,10 @@ def _settle_write_trial(run: dict):
             _WRITE_TRIAL_EARLY[run_id] = result
             while len(_WRITE_TRIAL_EARLY) > 20:
                 _WRITE_TRIAL_EARLY.pop(next(iter(_WRITE_TRIAL_EARLY)))
-    labels = {"verified": "결과 조건까지 통과", "failed": "실패", "completed_only": "끝까지 돎(결과 조건 없음)",
-              "stopped": "직접 멈춤"}
-    broadcast_status(f"✍️ 허락 전 시험 실행 끝 - {labels.get(result['result_state'], result['status'])}: "
-                     f"{run.get('macro', '')}. 허락 창에서 결과를 보고 정하세요.")
+    labels = {"verified": "결과 조건까지 통과", "failed": "실패", "completed_only": "끝까지 실행됨(결과 조건 없음)",
+              "stopped": "대기 시간 초과로 정지" if run.get("stopped_by") == MacroEngine.STOP_BY_TIMEOUT else "직접 정지"}
+    broadcast_status(f"✍️ 승인 전 시험 실행 끝 - {labels.get(result['result_state'], result['status'])}: "
+                     f"{run.get('macro', '')}. 승인 창에서 결과를 보고 정하세요.")
 
 
 # AI가 🩹 복구 방법을 쓴 실행의 결과 → 성적(True 통함 / False 안 통함). 도움말 규칙 그대로: 끝까지 돌면 통함
@@ -2115,7 +2153,8 @@ def _journal_engine_copy_run(run: dict, initiator: str):
         outcome = "stopped"
         started = float(run.get("started_at") or 0)
         stopped_by = (_USER_STOP_BY.get("who") if _USER_STOP_AT >= started else "") \
-            or str(run.get("_stop_reason") or "")
+            or str(run.get("stopped_by") or "")
+        why = str(run.get("last_message") or "") if stopped_by == MacroEngine.STOP_BY_TIMEOUT else ""
     else:
         outcome = ""        # 모르는 결과 - 줄은 남기지 않지만 '도는 중' 표시는 지운다(다음에 켤 때 거짓 '끝나지 못함'이 안 되게)
     try:
@@ -2148,13 +2187,13 @@ def _on_agent_lifecycle(event: str, run: dict):
     if run.get("initiator") == "write_trial":
         # 사람이 허락 창에서 누른 실제 실행 - AI 활동 통계에는 넣지 않고, 결과는 확인 기록과 허락 창에 남긴다.
         if event == "started":
-            broadcast_status(f"✍️ 허락 전 시험 실행을 시작했습니다: {run.get('macro', '')} — 멈추려면 F10 또는 ■ 정지")
+            broadcast_status(f"✍️ 승인 전 시험 실행을 시작했습니다: {run.get('macro', '')} — 정지하려면 F10 또는 ■ 정지")
         elif event == "finished":
             _record_run_verification(run)
             _settle_write_trial(run)
             # 시작할 때 내린 본 창을 되살린다 - 허락 창의 결과를 봐야 저장할지 정할 수 있다.
             if _WINDOW_MINIMIZED_BY_ORNEL:
-                _restore_user_window("허락 전 시험 실행")
+                _restore_user_window("승인 전 시험 실행")
         broadcast_state_update()
         return
     if run.get("initiator") == "hotkey" or run.get("initiator") == "schedule_resume":
@@ -2164,22 +2203,26 @@ def _on_agent_lifecycle(event: str, run: dict):
         name = run.get("macro", "")
         resumed = run.get("initiator") == "schedule_resume"
         if event == "started":
-            _journal_engine_copy_begin(run, "사람(로그인 뒤 예약 다시 켜기)" if resumed else "사람(단축키)")
+            _journal_engine_copy_begin(run, "사용자(로그인 뒤 예약 다시 켜기)" if resumed else "사용자(단축키)")
             stop_keys = _stop_keys_text()
-            broadcast_status(f"⏰ 로그인 뒤 예약을 다시 켜 두었습니다: {name} — 정한 시각까지 기다립니다. 멈추려면 {stop_keys} 또는 ■ 정지"
-                             if resumed else f"🎹 단축키로 시작했습니다: {name} — 멈추려면 {stop_keys} 또는 ■ 정지")
+            broadcast_status(f"⏰ 로그인 뒤 예약을 다시 켜 두었습니다: {name} — 지정한 시각까지 대기합니다. 정지하려면 {stop_keys} 또는 ■ 정지"
+                             if resumed else f"🎹 단축키로 시작했습니다: {name} — 정지하려면 {stop_keys} 또는 ■ 정지")
             if resumed:
                 _show_desktop_notification("RUNNIVE ⏰ 예약을 다시 켜 두었습니다",
-                                           f"'{os.path.splitext(name)[0]}' — 정한 시각까지 기다립니다. 멈추려면 F10.")
+                                           f"'{os.path.splitext(name)[0]}' — 지정한 시각까지 대기합니다. 정지하려면 F10.")
         elif event == "finished":
-            entry = _journal_engine_copy_run(run, "사람(로그인 뒤 예약 다시 켜기)" if resumed else "사람(단축키)")
+            entry = _journal_engine_copy_run(run, "사용자(로그인 뒤 예약 다시 켜기)" if resumed else "사용자(단축키)")
             outcome = (entry or {}).get("outcome")
             what = "⏰ 다시 켜 둔 예약" if resumed else "🎹 단축키 실행"
-            broadcast_status(f"{what} {_run_journal_mod.OUTCOME_LABELS.get(outcome, run.get('status', '종료'))}: {name}")
+            timed_out = (entry or {}).get("stopped_by") == MacroEngine.STOP_BY_TIMEOUT
+            label = "대기 시간 초과로 정지" if timed_out else _run_journal_mod.OUTCOME_LABELS.get(outcome, run.get("status", "종료"))
+            broadcast_status(f"{what} {label}: {name}")
             failure = run.get("failure") if isinstance(run.get("failure"), dict) else {}
             if outcome == "failed":
                 _alert_run_failure(entry, {**failure, "why": (entry or {}).get("why") or failure.get("message")},
                                    name=name)
+            elif timed_out:
+                _alert_timeout_stop(entry, str(run.get("last_message") or ""), name=name)
             elif outcome == "done" and isinstance(run.get("issues"), dict):
                 _report_run_issues(entry, run["issues"], name=name)
         broadcast_state_update()
@@ -2317,16 +2360,17 @@ def _dirty_from(fingerprint):
     return fingerprint is None or saved is None or fingerprint != saved
 
 
-def _scene_rehearsal_snapshot():
+def _scene_rehearsal_snapshot(*, stable=False, locked=False):
+    from contextlib import nullcontext
     from backend.rehearsal_model import MacroSnapshot
     from macro_core import step_is_enabled
 
-    with _RECORD_REVIEW_DOCUMENT_LOCK, engine.lock:
+    with _RECORD_REVIEW_DOCUMENT_LOCK, (nullcontext() if locked else engine.lock):
         actions = copy.deepcopy(engine.actions)
         cycles = tuple(copy.deepcopy(engine.cycles))
         conditions = copy.deepcopy(engine.conditions)
         wait = engine.interval
-        document = (_OPENED_SEQ[0], dict(_OPENED_FILE))
+        document = None if stable else (_OPENED_SEQ[0], dict(_OPENED_FILE))
     identity = json.dumps((document, actions, cycles, conditions, wait), sort_keys=True, default=str)
     revision = hashlib.sha256(identity.encode("utf-8")).hexdigest()
     # Keep the raw revision while using the engine's enable rules on the copied steps.
@@ -2349,6 +2393,16 @@ def _scene_rehearsal_snapshot():
 
 from backend.rehearsal_workspace import create_scene_router as _create_scene_router
 app.include_router(_create_scene_router(_scene_rehearsal_snapshot, lambda: LOCAL_ORIGINS))
+def _generation_document():
+    """Called under the editor lock. Cover non-timeline edits and opening identical documents."""
+    digest = engine.macro_fingerprint()
+    if not digest:
+        raise ValueError
+    return _OPENED_SEQ[0], digest
+
+
+from backend.rehearsal_api import desktop_router
+app.include_router(desktop_router(sys.modules[__name__]))
 
 
 def get_full_state():
@@ -2402,9 +2456,12 @@ def get_full_state():
         "state": engine.state if hasattr(engine, 'state') else "IDLE",
         # 외부 에이전트 실행도 메인 창에서 보이고 F10/정지 버튼으로 끊을 수 있어야 한다.
         "is_running": bool(engine.is_running or _ACTION_TEST_ACTIVE.is_set() or active_agent_run),
+        # 예약만 기다리는 리허설은 실행 상태(execution_status)를 한 번도 보내지 않는다 - 화면이 여기서 안다.
+        "is_dry_run": bool(engine.is_running and engine.dry_run),
         "current_cycle_idx": engine.current_cycle_idx,
         "actions": getattr(engine, "actions", {}),
         "action_order": getattr(engine, "action_order", []),
+        "action_times": action_times.summary(getattr(engine, "actions", {}) or {}),
         "cycles": cycles_data,
         "conditions": engine.conditions,
         "global_monitors": getattr(engine, "global_monitors", []),
@@ -2428,6 +2485,9 @@ def get_full_state():
         "yield_to_others": getattr(engine, "yield_to_others", False),
         # ▶ 시작할 때 위 실행 설정을 묻지 않는가(매크로 파일에 저장).
         "skip_run_options_prompt": getattr(engine, "skip_run_options_prompt", False),
+        # 🆕 위 여섯 칸 중 이 매크로만 다르게 한 칸과 모든 매크로 기본값(설정 › 실행이 줄마다 보여 준다).
+        "run_overrides": engine.current_run_overrides(),
+        "run_defaults": _macro_core.run_defaults(),
         # 실행할 때마다 받아야 하는 입력 선언(4.0b). 값은 없다 - 시작 창이 이것으로 칸을 만든다.
         "inputs": getattr(engine, "inputs", []) or [],
         # 화면 녹화 상태 - 홈 탭 버튼 문구와 미리보기 모달이 쓴다.
@@ -2452,6 +2512,7 @@ def get_full_state():
             "started_at": crash_log.previous.get("started_at"),
             "native_crash": bool(crash_log.previous.get("native_crash")),
             "error_count": len(crash_log.previous.get("errors") or [])}),
+        "version_label": _version_label(),
         "whats_new": [{"version": v, "lines": lines} for v, lines in _WHATS_NEW_PENDING],
         "safe_mode": SAFE_MODE,
         "safe_mode_reason": SAFE_MODE_REASON,
@@ -2496,17 +2557,19 @@ def _resolve_capture_coord_space(x_abs, y_abs):
     # 같은 이유다).
     말 = _ambiguous_window_message(wb, 맞는창, "잡을지")
     if 말:
-        broadcast_status("⚠️ " + 말.replace("다시 해주세요.", "다시 잡아주세요.")
-                         + " (지금은 맨 앞 창을 기준으로 잡았습니다)")
+        broadcast_status(f"⚠️ {말} (지금은 맨 앞 창을 기준으로 잡았습니다)")
     info = 맞는창[0] if 맞는창 else None
+    # 최소화된 창의 자리는 (-32000, -32000) 근처의 쓰레기값이라 좌표가 32000씩 틀어진 채 저장된다.
+    if info and window_utils.is_minimized(info["hwnd"]):
+        return None, None
     rect = window_utils.get_client_rect_on_screen(info["hwnd"]) if info else None
     if not rect:
         return None, None
     return (x_abs - rect[0], y_abs - rect[1]), "relative"
 
 def _capture_blocked_status():
-    broadcast_status("⚠️ '창 안에서' 창을 찾을 수 없어 좌표를 캡처할 수 없습니다. "
-                     "대상 프로그램을 열거나, 사이클 설정에서 ‘창 안에서’를 끄세요.")
+    broadcast_status("⚠️ '창 안에서' 창이 최소화됐거나 찾을 수 없어 좌표를 캡처할 수 없습니다. "
+                     "대상 프로그램을 화면에 열거나, 사이클 설정에서 ‘창 안에서’를 끄세요.")
 
 
 # Global input callbacks run on the mouse/keyboard libraries' listener threads while capture
@@ -2538,7 +2601,7 @@ def _on_f8_capture_locked(pos):
         engine.add_action("single", [stored], coord_space=space)
         if getattr(engine, "_recording_overlay", None):
             engine._recording_overlay.add_marker(x, y, "좌클릭")
-        broadcast_status(f"단일 좌클릭 추가됨: ({x}, {y}){' [창 기준]' if space == 'relative' else ''} — F8로 계속 추가하거나 ESC로 완료")
+        broadcast_status(f"좌클릭 추가됨: ({x}, {y}){' [창 기준]' if space == 'relative' else ''} — F8로 계속 추가하거나 ESC로 완료")
         broadcast_state_update()
     elif state == "WAITING_RIGHT_CLICK":
         stored, space = _resolve_capture_coord_space(x, y)
@@ -2549,7 +2612,7 @@ def _on_f8_capture_locked(pos):
         engine.add_action("right", [stored], coord_space=space)
         if getattr(engine, "_recording_overlay", None):
             engine._recording_overlay.add_marker(x, y, "우클릭")
-        broadcast_status(f"단일 우클릭 추가됨: ({x}, {y}){' [창 기준]' if space == 'relative' else ''} — F8로 계속 추가하거나 ESC로 완료")
+        broadcast_status(f"우클릭 추가됨: ({x}, {y}){' [창 기준]' if space == 'relative' else ''} — F8로 계속 추가하거나 ESC로 완료")
         broadcast_state_update()
     elif state == "WAITING_MIDDLE_CLICK":
         # 🖱 휠 클릭(가운데 버튼). 엔진과 .ams(middle_click)에는 처음부터 있었는데 홈에 만들
@@ -2567,7 +2630,7 @@ def _on_f8_capture_locked(pos):
     elif state == "WAITING_MULTI":
         if not hasattr(engine, '_temp_multi_coords'):
             engine._temp_multi_coords = []
-        # 한 다중클릭 액션 안에 절대/상대 좌표가 섞이면 안 되므로, 좌표계는 첫 점을 찍는
+        # 한 다중 클릭 액션 안에 절대/상대 좌표가 섞이면 안 되므로, 좌표계는 첫 점을 찍는
         # 순간의 바인딩 상태로 고정한다 (캡처 도중 설정을 바꾸는 경우 대비).
         if not engine._temp_multi_coords:
             stored, space = _resolve_capture_coord_space(x, y)
@@ -2584,7 +2647,7 @@ def _on_f8_capture_locked(pos):
             stored = (x, y)
         engine._temp_multi_coords.append(stored)
         if getattr(engine, "_recording_overlay", None):
-            engine._recording_overlay.add_marker(x, y, f"다중클릭 {len(engine._temp_multi_coords)}")
+            engine._recording_overlay.add_marker(x, y, f"다중 클릭 {len(engine._temp_multi_coords)}")
         broadcast_status(f"다중 클릭 {len(engine._temp_multi_coords)}번째 좌표 등록: ({x}, {y}) — F8: 계속 추가 / ESC: 완료")
         broadcast_state_update()
     elif state == "WAITING_DRAG_START":
@@ -2598,7 +2661,7 @@ def _on_f8_capture_locked(pos):
         engine.state = "WAITING_DRAG_END"
         if getattr(engine, "_recording_overlay", None):
             engine._recording_overlay.add_marker(x, y, "드래그 시작")
-        broadcast_status(f"드래그 시작점: ({x}, {y}) — 끝점으로 이동 후 F8을 누르세요 (취소: ESC)")
+        broadcast_status(f"드래그 시작점: ({x}, {y}) — 드래그를 끝낼 위치로 마우스를 이동한 후 F8을 누르세요 (취소: ESC)")
     elif state == "WAITING_DRAG_END":
         drag_relative = getattr(engine, "_temp_drag_relative", False)
         if drag_relative:
@@ -2695,7 +2758,7 @@ def _on_mouse_scroll_capture_locked(event):
             engine.add_action("scroll_up" if event.delta > 0 else "scroll_down", [stored], coord_space=space)
             if getattr(engine, "_recording_overlay", None):
                 engine._recording_overlay.add_marker(x, y, lbl)
-            broadcast_status(f"스크롤 추가됨: ({x}, {y}){' [창 기준]' if space == 'relative' else ''} — 계속 굴리거나 완료시 ESC")
+            broadcast_status(f"스크롤 추가됨: ({x}, {y}){' [창 기준]' if space == 'relative' else ''} — 계속 스크롤하거나, 완료했으면 ESC를 누르세요")
             broadcast_state_update()
 
 def _on_key_press_capture(event):
@@ -2784,7 +2847,7 @@ def _on_key_press_capture_locked(event):
             engine.action_order.append(aid)
             if not engine.should_place_new_action():
                 # '새 액션을 사이클에 넣기'를 끈 동안 - 액션 탭에만 만든다.
-                broadcast_status(f"키보드 액션을 만들었습니다(사이클에 넣지 않음): {label} — 계속 누르거나 완료시 ESC")
+                broadcast_status(f"키보드 액션을 만들었습니다(사이클에 추가하지 않음): {label} — 계속 누르거나 완료시 ESC")
                 broadcast_state_update()
                 return
             # **붙이지 못했으면 붙였다고 말하지 않는다.** 이 함수만 결과를 안 보고 있었다
@@ -2797,8 +2860,8 @@ def _on_key_press_capture_locked(event):
                 if aid in engine.action_order:
                     engine.action_order.remove(aid)
                 broadcast_status(
-                    "⚠️ 지금 선택된 사이클이 없어 키보드 액션을 넣지 못했습니다. "
-                    "왼쪽 '세부 편집'의 사이클 관리 탭에서 사이클을 하나 고른 뒤 다시 잡아주세요.")
+                    "⚠️ 지금 선택된 사이클이 없어 키보드 액션을 추가하지 못했습니다. "
+                    "왼쪽 '세부 편집'의 사이클 관리 탭에서 사이클을 하나 선택한 뒤 다시 지정해 주세요.")
                 return
 
             if getattr(engine, "_recording_overlay", None):
@@ -2880,6 +2943,8 @@ def _forget_recorded_combo(combo, handler):
         try:
             if engine is not None and getattr(engine, "is_recording", False):
                 engine.drop_recorded_hotkey(combo)
+            if agent_authoring is not None:
+                agent_authoring.drop_recorded_hotkey(combo)
         except Exception as exc:
             print(f"[Ornel] 녹화에서 단축키 '{combo}'를 걷어내지 못했습니다: {exc}")
         handler()
@@ -2986,7 +3051,7 @@ def _start_hotkey_macro(macro, combo=""):
                 or _ACTION_TEST_ACTIVE.is_set():
             conflict = "다른 매크로가 실행 중"     # 비켜 주는 감시면 start_run이 일시정지시킨다(D1)
         elif agent_runtime is not None and agent_runtime.has_active_run():
-            conflict = "AI·단축키 실행이 이미 돌고 있음"
+            conflict = "AI·단축키 실행이 이미 진행 중"
         elif _recording_active_or_starting():
             conflict = "녹화 중"
         elif hybrid_sessions is not None and hybrid_sessions.has_active_session():
@@ -3000,7 +3065,7 @@ def _start_hotkey_macro(macro, combo=""):
             broadcast_status(f"{label}: 시작하지 않았습니다 - {conflict}.")
             return
         elif _ai_changes_unseen(macro):
-            conflict = "AI가 바꾼 뒤 아직 확인하지 않은 매크로(앱에서 열어 ▶로 한 번 확인하세요)"
+            conflict = "AI가 변경한 뒤 아직 확인하지 않은 매크로(앱에서 열어 ▶로 한 번 확인하세요)"
         if conflict:
             broadcast_status(f"{label}: {conflict}이라 시작하지 않았습니다.")
             return
@@ -3038,7 +3103,7 @@ def _schedule_resume_shape_problem(data):
     seq = data.get("global_sequence") or []
     slot = _quick_schedule_slot(seq, data.get("conditions") or [])
     if slot is None or seq[slot].get("check_once"):
-        return "맨 앞이 '정해진 시각까지 기다리기'가 아닙니다(⏰ 정해진 시각마다 실행으로 맞춘 매크로만 다시 켭니다)"
+        return "맨 앞이 '지정한 시각까지 대기'가 아닙니다(⏰ 예약 실행으로 맞춘 매크로만 다시 켭니다)"
     if data.get("global_loop_mode") != "infinite":
         return "전체 반복이 '중지할 때까지'가 아닙니다"
     return None
@@ -3051,7 +3116,7 @@ def _schedule_resume_problem(macro):
     if not os.path.isfile(os.path.join(SAVES_DIR, macro)):
         return "그 파일이 저장 폴더에 없습니다"
     if _ai_changes_unseen(macro):
-        return "AI가 바꾼 뒤 아직 사람이 확인하지 않았습니다(앱에서 열어 ▶로 한 번 확인하세요)"
+        return "AI가 변경한 뒤 아직 사용자가 확인하지 않았습니다(앱에서 열어 ▶로 한 번 확인하세요)"
     if agent_runtime is None:
         return "RUNNIVE가 아직 준비되지 않았습니다"
     try:
@@ -3063,7 +3128,9 @@ def _schedule_resume_problem(macro):
     return _schedule_resume_shape_problem(data)
 
 
-def _schedule_resume_failed(macro, why):
+def _schedule_resume_failed(macro, why, *, preview=False):
+    if preview:
+        broadcast_ui_command("scene_schedule_blocked")
     name = os.path.splitext(macro or "")[0] or "예약"
     broadcast_status(f"⏰ '{name}' 예약을 다시 켜지 않았습니다 - {why}. 열어서 ▶ 매크로 시작으로 켜 두세요.")
     _show_desktop_notification("RUNNIVE ⏰ 예약을 다시 켜지 않았습니다", f"'{name}': {why}")
@@ -3078,7 +3145,7 @@ def _start_schedule_resume(macro):
         if getattr(engine, "is_running", False) or _ACTION_TEST_ACTIVE.is_set():
             conflict = "다른 매크로가 실행 중입니다"
         elif agent_runtime is not None and agent_runtime.has_active_run():
-            conflict = "AI·단축키 실행이 이미 돌고 있습니다"
+            conflict = "AI·단축키 실행이 이미 진행 중입니다"
         elif _recording_active_or_starting():
             conflict = "녹화 중입니다"
         elif hybrid_sessions is not None and hybrid_sessions.has_active_session():
@@ -3095,7 +3162,8 @@ def _start_schedule_resume(macro):
         try:
             _agent_runtime_or_error().start_run(macro, engine, initiator="schedule_resume")
         except AgentRuntimeError as exc:
-            _schedule_resume_failed(macro, f"시작하지 못했습니다 - {exc.message}")
+            _schedule_resume_failed(macro, f"시작하지 못했습니다 - {exc.message}",
+                                    preview=getattr(exc, "preview_blocked", False))
             return False
         except Exception as exc:
             _schedule_resume_failed(macro, f"시작하지 못했습니다 - {exc}")
@@ -3112,10 +3180,10 @@ def _schedule_resume_worker(macro, delay):
     name = os.path.splitext(macro)[0]
     _SCHEDULE_RESUME.update(macro=macro, at=time.time() + delay)
     broadcast_state_update()
-    broadcast_status(f"⏰ 로그인할 때 RUNNIVE가 켜졌습니다 — {delay:g}초 뒤 '{name}' 예약을 다시 켜 둡니다(정한 시각까지 기다리기만 "
+    broadcast_status(f"⏰ 로그인할 때 RUNNIVE가 켜졌습니다 — {delay:g}초 뒤 '{name}' 예약을 다시 켜 둡니다(지정한 시각까지 대기하기만 "
                      "합니다). 이번엔 켜지 않으려면 RUNNIVE 창의 [이번엔 켜지 않기]를 누르세요.")
     _show_desktop_notification("RUNNIVE ⏰ 예약을 다시 켜 둡니다",
-                               f"{delay:g}초 뒤 '{name}' 예약을 다시 켜 둡니다. 그만두려면 RUNNIVE 창에서 [이번엔 켜지 않기].")
+                               f"{delay:g}초 뒤 '{name}' 예약을 다시 켜 둡니다. 취소하려면 RUNNIVE 창에서 [이번엔 켜지 않기].")
     cancelled = cancel.wait(delay)
     _SCHEDULE_RESUME.update(macro=None, at=None)
     broadcast_state_update()
@@ -3125,7 +3193,7 @@ def _schedule_resume_worker(macro, delay):
     if _SESSION_ENDING.is_set():
         return
     if str(_load_app_settings().get("schedule_resume") or "") != macro:
-        broadcast_status(f"⏰ 기다리는 사이 '{name}' 다시 켜기를 껐습니다 - 켜지 않습니다.")
+        broadcast_status(f"⏰ 대기하는 사이 '{name}' 다시 켜기를 껐습니다 - 켜지 않습니다.")
         return
     _start_schedule_resume(macro)
 
@@ -3175,7 +3243,8 @@ def _start_input_watch():
         watchdog = input_watch.HookWatchdog(input_watch.rearm_keyboard_hook, report=_append_execution_log)
         keyboard.hook(watchdog.hook_saw_key)
         raw = input_watch.RawStopKeys(
-            lambda: _HOTKEY_HANDLERS["stop"](),
+            # 이 귀가 훅보다 먼저 녹화를 끝낼 수도 있다 - 여기서도 조합키를 걷어낸 뒤 끝낸다.
+            lambda: _forget_recorded_combo(_EXTRA_STOP_HOTKEY["combo"], _HOTKEY_HANDLERS["stop"])(),
             keys=["f10"] + ([_EXTRA_STOP_HOTKEY["combo"]] if _EXTRA_STOP_HOTKEY["combo"] else []),
             is_injected=hotkey_injected_recently, on_physical_key=watchdog.physical_key)
         _INPUT_WATCH.update(raw=raw, watchdog=watchdog)
@@ -3200,12 +3269,35 @@ def _start_input_watch():
         print(f"[Ornel] 마우스 훅 정리 준비 실패: {exc}")
 
 
+# 🆕 '실행 중 동작'(설정 › 실행)의 모든 매크로 기본값(학교 규칙). 매크로마다 다르게 한 칸은 파일의 run_overrides.
+RUN_BEHAVIOR_KEYS = _macro_core.RUN_BEHAVIOR_KEYS
+
+
+def _saved_macro_run_defaults(cfg=None):
+    """앱 설정에 저장한 기본값 중 알아듣는 칸(참·거짓)만. 파일이 망가졌거나 비었으면 빈 사전(= 처음 값)."""
+    raw = (cfg if cfg is not None else _load_app_settings()).get("macro_run_defaults")
+    if not isinstance(raw, dict):
+        return {}
+    return {key: raw[key] for key in RUN_BEHAVIOR_KEYS if isinstance(raw.get(key), bool)}
+
+
+def _install_macro_run_defaults(cfg=None):
+    """저장한 기본값을 엔진 쪽에 꽂는다 - 어느 엔진(AI 실행·예약·시험 포함)이 여는 매크로든 따른다."""
+    try:
+        return _macro_core.set_run_defaults(_saved_macro_run_defaults(cfg))
+    except Exception as exc:                         # 설정 파일을 못 읽으면 처음 값으로 돈다
+        print(f"[Ornel] 실행 중 동작 기본값을 읽지 못했습니다: {exc}")
+        return _macro_core.set_run_defaults({})
+
+
 def _apply_new_macro_defaults(target):
     """앱을 켜서 **새로 만드는** 매크로는 한 번만 돈다. 엔진 기본값(무한 반복)은 옛 파일 읽기와 시험이 기대는 값이라
     그대로 두고, 사람이 처음 보는 빈 매크로에만 건다 - 처음 만든 매크로가 멈추는 법을 모르는 사람 앞에서 끝없이
-    돌면, 마우스를 빼앗긴 채 F10을 찾아야 한다. 불러온 파일은 저장된 반복 설정을 그대로 쓴다."""
+    돌면, 마우스를 빼앗긴 채 F10을 찾아야 한다. 불러온 파일은 저장된 반복 설정을 그대로 쓴다.
+    실행 중 동작은 모두 '모든 매크로 기본값'을 따르게 둔다(불러온 파일은 run_overrides의 칸만 다르다)."""
     target.global_loop_mode = "count"
     target.global_loop_count = 1
+    target.apply_run_behavior({})                    # 실행 중 동작은 모두 모든 매크로 기본값을 따른다
     # 빈 새 매크로는 '사이클 1'이 실행 순서에 한 번 들어 있다(간단 모드가 스스로 채우는 것과 같은 항목). 예전엔 비어 있어,
     # 홈에서 액션을 넣고 ▶·단계별 실행을 누르면 '실행할 사이클이 없습니다'가 떴다 - 처음 쓰는 사람이 실제로 막혔다
     # (2026-11-08 실제 화면·사용자 실측). 사이클을 더 만들면 전체 실행 관리에서 순서를 정한다.
@@ -3224,7 +3316,14 @@ async def startup_event():
     _assert_edit_locked_paths_exist()
     _loop = asyncio.get_running_loop()
     outbound_log.configure(os.path.join(LOGS_DIR, "outbound_log.jsonl"))   # 📤 밖으로 보낸 기록(4차 점검 A7)
+    _install_macro_run_defaults()   # 엔진보다 먼저 - 빈 매크로·자동 저장 되살리기가 기본값을 따른다
     engine = MacroEngine(update_status_callback=broadcast_status)
+    engine._human_review = True
+    if os.path.isdir(os.path.join(DATA_DIR, "recording_video")):
+        try:
+            _scenes.ensure(DATA_DIR)
+        except Exception:
+            _scenes.failed = True
     # 🛒 업데이트 확인(4차 점검 A8). 안전 모드에선 업데이트를 받지 않는다(문제가 난 판을 고치러 켠 것이다).
     global STORE_UPDATER
     if not SAFE_MODE:
@@ -3276,8 +3375,9 @@ async def startup_event():
                                        stop_run=lambda: _stop_by("텔레그램 ⏹"))
     if not SAFE_MODE:
         remote_answerer.start()
-    engine.human_judgment_callback = judgment_desk.publisher(engine, source="사람 실행")
+    engine.human_judgment_callback = judgment_desk.publisher(engine, source="사용자 실행")
     engine.judgment_record_callback = judgment_history.record
+    engine.action_time_callback = action_times.note
     # 🧮 AI 질문 상한 - 사람 실행 엔진과 AI·단축키 실행 엔진 사본이 같은 하루 몫을 쓴다.
     engine.ai_call_limits = _ai_call_limits
     engine.ai_call_budget = _ai_call_daily
@@ -3299,9 +3399,11 @@ async def startup_event():
     agent_runtime.failure_callback = broadcast_execution_failure
     agent_runtime.yield_gate = _yield_watch
     agent_runtime.browser_session_gate = _browser_session_refusal
+    agent_runtime.preview_gate = recording_media.preview_open
     agent_runtime.scrub = scrub_secrets          # 먼저 - 가리기가 없으면 secret_resolver를 엔진에 주지 않는다
     agent_runtime.secret_resolver = credentials.resolve
     agent_runtime.desktop_notify = _show_desktop_notification   # 💻 AI·단축키 실행의 🔔 알림도 PC 화면에 뜬다
+    agent_runtime.action_time_note = action_times.note          # 단축키·예약·AI로 실행해도 소요 시간을 잰다
     agent_runtime.remote_alert = _send_notify_alert             # 📱 휴대폰 알림도 사람 ▶ 엔진과 같은 창구로
     agent_runtime.notify_config = _load_notify_config
     # 🪟 앱 안 브라우저. 여기서는 만들기만 하고, 실제 Edge는 처음 쓸 때 켜진다.
@@ -3323,11 +3425,12 @@ async def startup_event():
         SAVES_DIR, SCRIPT_ASSETS_DIR,
         catalog_path=os.path.join(DATA_DIR, "agent_workflows.json"),
     )
-    # AI가 워크플로를 고치기 직전에도 되돌릴 자리를 남긴다. 사용자가 저장할 때와
+    # AI가 매크로를 고치기 직전에도 되돌릴 자리를 남긴다. 사용자가 저장할 때와
     # 같은 기록에 쌓이므로, 버전 목록에서 둘이 시간순으로 나란히 보인다.
     workflow_store.before_write = lambda name: snapshot_version(
         name, author=edit_author(), note="변경 전")
     workflow_store.write_guard = _guard_agent_store_write
+    workflow_store.after_rewrite = lambda path, old, new, actions: _scenes.carry(DATA_DIR, path, old, new, actions)
     agent_runtime.workflow_input_names = workflow_store.runtime_input_names
     # 구성 점검은 자격증명의 **이름**만 본다(값은 풀지 않는다 - names()는 복호화하지 않는다).
     agent_runtime.secret_names = credentials.names
@@ -3342,6 +3445,7 @@ async def startup_event():
         workflow_store, SCRIPT_ASSETS_DIR, capture_module=_MaskedScreenCapture(),
         conflict_callback=_agent_authoring_input_conflict,
     )
+    agent_authoring.own_window_check = _own_main_window_at     # 본 엔진과 같이 - AI가 시작한 녹화에도 RUNNIVE 창 클릭은 안 넣는다
     hybrid_sessions = HybridSessionManager(
         TraceStore(os.path.join(DATA_DIR, "hybrid_traces")),
         redactor=scrub_secrets,
@@ -3419,7 +3523,7 @@ async def startup_event():
                 if hybrid_sessions is not None and hybrid_sessions.has_active_session():
                     try:
                         hybrid_sessions.stop_active()
-                        broadcast_status("🌐 AI 브라우저 작업을 끝냈습니다(F10).")
+                        broadcast_status("🌐 AI 브라우저 작업을 종료했습니다(F10).")
                     except Exception as e:
                         print(f"[Ornel] AI 브라우저 작업 정지 실패: {e}")
                 engine.stop_macro()
@@ -3567,6 +3671,7 @@ def _start_launch_health_timer():
 @app.on_event("shutdown")
 async def shutdown_event():
     global _capture_mouse_hook, _capture_keyboard_hook
+    _scenes.close()
     if crash_log is not None:
         crash_log.end_session()          # 정상 종료 - 다음에 켤 때 '제대로 안 닫힘'으로 보지 않는다
     launch_guard.mark_healthy(DATA_DIR)  # 정상으로 닫았다 - 켜자마자 꺼진 것으로 세지 않는다
@@ -3763,14 +3868,14 @@ def _set_engine_capture_state_locked(req: SetStateRequest):
 
     if new_state != "IDLE":
         if _any_macro_running():
-            reason, message = "macro_running", "매크로 또는 액션 시험 실행을 먼저 끝내세요."
+            reason, message = "macro_running", "매크로 또는 액션 시험 실행을 먼저 종료하세요."
             return JSONResponse(status_code=409, content={
                 "status": "error", "reason": reason, "message": message,
             })
         if _recording_active_or_starting():
             return JSONResponse(status_code=409, content={
                 "status": "error", "reason": "recording_active",
-                "message": "화면 녹화 준비 또는 녹화를 먼저 끝내세요.",
+                "message": "화면 녹화 준비 또는 녹화를 먼저 종료하세요.",
             })
         auxiliary_conflict = _auxiliary_input_conflict()
         if auxiliary_conflict:
@@ -3795,7 +3900,7 @@ def _set_engine_capture_state_locked(req: SetStateRequest):
             if coords:
                 save_snapshot()
                 # on_esc_pressed의 마무리와 같은 규칙: 이 캡처 세션이 창 기준이었으면 액션도
-                # 창 기준으로 - 여길 빼먹으면 상태 전환으로 마무리된 다중클릭만 절대 좌표가 된다.
+                # 창 기준으로 - 여길 빼먹으면 상태 전환으로 마무리된 다중 클릭만 절대 좌표가 된다.
                 engine.add_action(
                     "multi", coords,
                     coord_space=("relative" if getattr(
@@ -3827,13 +3932,13 @@ def _set_engine_capture_state_locked(req: SetStateRequest):
                 except: pass
 
     messages = {
-        "WAITING_SINGLE": "마우스를 원하는 위치로 이동한 후 F8을 누르세요 (단일 좌클릭)",
-        "WAITING_RIGHT_CLICK": "마우스를 원하는 위치로 이동한 후 F8을 누르세요 (단일 우클릭)",
-        "WAITING_MIDDLE_CLICK": "마우스를 원하는 위치로 이동한 후 F8을 누르세요 (휠 클릭)",
+        "WAITING_SINGLE": "클릭할 위치로 마우스를 이동한 후 F8을 누르세요 (좌클릭)",
+        "WAITING_RIGHT_CLICK": "클릭할 위치로 마우스를 이동한 후 F8을 누르세요 (우클릭)",
+        "WAITING_MIDDLE_CLICK": "클릭할 위치로 마우스를 이동한 후 F8을 누르세요 (휠 클릭)",
         "WAITING_SCROLL": "마우스 휠을 위아래로 스크롤하면 즉시 추가됩니다. (취소: ESC)",
         "WAITING_KEY": "키보드에서 원하는 키를 누르면 즉시 추가됩니다. (취소: ESC)",
-        "WAITING_MULTI": "마우스를 원하는 위치로 이동한 후 F8을 누르세요. 추가 완료시 ESC (다중 클릭)",
-        "WAITING_DRAG_START": "드래그 시작 위치로 이동한 후 F8을 누르세요",
+        "WAITING_MULTI": "클릭할 위치마다 F8을 누르세요. 모두 지정했으면 ESC를 누르세요 (다중 클릭)",
+        "WAITING_DRAG_START": "드래그를 시작할 위치로 마우스를 이동한 후 F8을 누르세요",
         "IDLE": "대기중",
     }
     
@@ -4006,12 +4111,12 @@ def prepare_for_session_end(reason="Windows 종료·업데이트"):
         macro = None
         if run_journal.started_at() is not None:
             macro = getattr(engine, "macro_name", "") or "매크로"
-            run_journal.end("interrupted", why=f"{reason}로 앱이 닫혀 멈췄습니다")
+            run_journal.end("interrupted", why=f"{reason}로 앱이 닫혀 정지했습니다")
         # ⌨ 단축키·⏰·🏢로 돌던 실행도(2026-11-26 디버깅) - 예전엔 뒤이은 닫기 정리가 멈춰 '직접 정지'로 남았다.
         # 이 실행들은 멈춘 자리를 남기지 않으니 다음에 켤 때 '▶로 이어 가기'는 권하지 않는다.
         # 따로 감싼다 - 여기서 실패해도 ▶ 실행의 '끝나지 못함' 안내(아래 note)는 남아야 한다.
         try:
-            copies = run_journal.interrupt_copies(f"{reason}로 앱이 닫혀 멈췄습니다")
+            copies = run_journal.interrupt_copies(f"{reason}로 앱이 닫혀 정지했습니다")
         except Exception:
             copies = []
         if macro is not None or copies:
@@ -4032,15 +4137,15 @@ def _announce_quiet_launch():
             note = json.load(handle)
         os.remove(SESSION_END_NOTE_PATH)
         when = time.strftime("%m-%d %H:%M", time.localtime(float(note.get("at") or time.time())))
-        tail = (" 그 매크로를 열고 ▶를 누르면 멈춘 자리부터 이어 갈 수 있습니다." if note.get("resumable", True)
-                else " 단축키로 돈 실행은 멈춘 자리를 남기지 않습니다 - 어디까지 했는지 화면을 보고 확인하세요.")
+        tail = (" 그 매크로를 열고 ▶를 누르면 정지한 위치부터 계속할 수 있습니다." if note.get("resumable", True)
+                else " 단축키로 시작한 실행은 정지한 위치를 저장하지 않습니다. 실행된 내용을 화면에서 확인하세요.")
         broadcast_status(f"⚠️ {when}에 {note.get('reason') or 'Windows 종료·업데이트'}로 RUNNIVE가 닫혀 "
-                         f"'{note.get('macro') or '매크로'}' 실행이 멈췄습니다.{tail}")
+                         f"'{note.get('macro') or '매크로'}' 실행이 정지했습니다.{tail}")
     except (OSError, ValueError):
         pass
     reason = os.environ.get("ORNEL_LAUNCH_REASON")
     if reason == "after-update":
-        broadcast_status(f"🔁 Windows 재시작 또는 업데이트 뒤 RUNNIVE({_app_version()})를 다시 켰습니다. 예약·단축키는 그대로 돕니다.")
+        broadcast_status(f"🔁 Windows 재시작 또는 업데이트 뒤 RUNNIVE({_app_version()})를 다시 켰습니다. 예약·단축키는 그대로 실행됩니다.")
     elif reason == "startup":
         broadcast_status("🔁 로그인할 때 켜기로 RUNNIVE를 켰습니다(작업 표시줄에 있습니다).")
 
@@ -4061,7 +4166,7 @@ def _yield_watch():
     if not engine.pause_macro():
         return False
     _WATCH_YIELD.update(active=True, macro=getattr(engine, "macro_name", "") or "감시")
-    broadcast_status(f"🕊 '{_WATCH_YIELD['macro']}' 감시가 다른 실행에 잠시 비켜 줍니다 - 그 실행이 끝나면 저절로 이어 갑니다.")
+    broadcast_status(f"🕊 '{_WATCH_YIELD['macro']}' 감시를 잠시 정지합니다 - 다른 실행이 끝나면 자동으로 계속합니다.")
 
     def _resume_if_nothing_started():
         # 비켜 준 뒤 그 실행이 시작도 못 했으면(입력 틀림·허락 기다림 등) 감시를 그대로 이어 간다 - 영영 쉬지 않게.
@@ -4078,7 +4183,7 @@ def _resume_yielded_watch():
     _WATCH_YIELD["active"] = False
     if engine is not None and getattr(engine, "is_running", False) and getattr(engine, "is_paused", False):
         engine.resume_macro()
-        broadcast_status(f"🕊 다른 실행이 끝나 '{_WATCH_YIELD['macro']}' 감시를 이어 갑니다.")
+        broadcast_status(f"🕊 다른 실행이 끝나 '{_WATCH_YIELD['macro']}' 감시를 계속합니다.")
 
 
 def _human_run_active():
@@ -4092,7 +4197,7 @@ class EngineStartRequest(BaseModel):
     step_mode: bool = False  # real execution, paused before each step - see _await_step_gate
     resume_from_stop: bool = False   # 중단 지점부터 이어서 시작 (engine.last_stop_point 사용)
     restore_variables: bool = False  # resume_from_stop일 때, 멈춘 시점의 변수 값도 복원할지
-    # resume_from_stop일 때 어디부터: row(멈춘 행 처음부터) / step(멈춘 단계부터) / next(다음 행부터)
+    # resume_from_stop일 때 어디부터: row(멈춘 행 처음부터) / step(멈춘 단계부터) / after(실행 도중에 멈춘 단계를 건너뛰고) / next(다음 행부터)
     resume_at: str = "row"
     start_cycle_index: Optional[int] = None  # 특정 사이클부터 시작 (전역 실행 시퀀스 기준)
     start_step_index: Optional[int] = None   # 그 사이클 안에서 몇 번째 액션(원본 actions[] 인덱스)부터
@@ -4104,13 +4209,16 @@ class EngineStartRequest(BaseModel):
 def start_engine(req: EngineStartRequest = EngineStartRequest(), request: Request = None):
     global webview_window
     with _RUN_START_LOCK:
+        if recording_media.preview_open():
+            return {"status": "error", "reason": "input_busy",
+                    "message": "장면 미리보기를 닫은 뒤 매크로를 실행하세요."}
         if agent_runtime is not None and agent_runtime.has_active_run():
             active = agent_runtime.get_active_run() or {}
             who = active.get("initiator")
             messages = {
-                "hotkey": f"🎹 단축키로 시작한 '{active.get('macro', '')}'이(가) 실행 중입니다. ■ 정지({_stop_keys_text()})로 멈춘 뒤 시작하세요.",
-                "schedule_resume": f"⏰ 로그인 뒤 다시 켜 둔 예약 '{active.get('macro', '')}'이(가) 정한 시각을 기다리는 중입니다. "
-                                   "■ 정지(F10)로 멈춘 뒤 시작하세요.",
+                "hotkey": f"🎹 단축키로 시작한 '{active.get('macro', '')}'이(가) 실행 중입니다. ■ 정지({_stop_keys_text()})로 정지한 뒤 시작하세요.",
+                "schedule_resume": f"⏰ 로그인 뒤 다시 켜 둔 예약 '{active.get('macro', '')}'이(가) 지정한 시각을 기다리는 중입니다. "
+                                   "■ 정지(F10)로 정지한 뒤 시작하세요.",
             }
             return JSONResponse(status_code=409, content={
                 "status": "error", "reason": "agent_run_active",
@@ -4130,7 +4238,7 @@ def start_engine(req: EngineStartRequest = EngineStartRequest(), request: Reques
         if _coordinate_capture_active():
             return JSONResponse(status_code=409, content={
                 "status": "error", "reason": "capture_active",
-                "message": "좌표·키 입력 캡처 중에는 매크로를 시작할 수 없습니다. ESC로 캡처를 끝내세요.",
+                "message": "좌표·키 입력 캡처 중에는 매크로를 시작할 수 없습니다. ESC로 캡처를 종료하세요.",
             })
         auxiliary_conflict = _auxiliary_input_conflict()
         if auxiliary_conflict:
@@ -4149,8 +4257,8 @@ def start_engine(req: EngineStartRequest = EngineStartRequest(), request: Reques
             if unseen and not req.ai_change_seen:
                 return JSONResponse(status_code=409, content={
                     "status": "error", "reason": "ai_change_unseen", "workflow": opened, "changes": unseen,
-                    "message": (f"'{opened}'은(는) AI가 묻지 않고 바꾼 뒤(⚙️ 설정 → AI 연결 → 오토) 아직 사람이 "
-                                "돌려 본 적이 없습니다. 바뀐 내용을 확인하세요(🕘 버전에서 바꾸기 전 모습도 볼 수 있습니다)."),
+                    "message": (f"'{opened}'은(는) AI가 질문하지 않고 변경한 뒤(⚙️ 설정 → AI 연결 → 오토) 아직 사용자가 "
+                                "실행해 본 적이 없습니다. 변경된 내용을 확인하세요(🕘 버전에서 변경하기 전 모습도 볼 수 있습니다)."),
                 })
             if unseen:
                 _mark_ai_change_seen(opened, _OPENED_FILE.get("sha"))
@@ -4237,6 +4345,8 @@ def step_toggle(req: StepModeToggleRequest):
 def pause_engine():
     """일시중지. 멈춘 동안 "시간 지정" 반복/트리거 타임아웃 타이머도 함께 멈추고,
     숨겨져 있던 플로팅 바가 떠서 지금 어디까지 진행됐는지 볼 수 있다."""
+    from .rehearsal_assets import pause_review
+    pause_review()
     if agent_runtime is not None and agent_runtime.has_active_run():
         ok = agent_runtime.pause_active()
         active = agent_runtime.get_active_run() or {}
@@ -4265,6 +4375,8 @@ def _toggle_pause_for_owner():
     주소가 같은 판단을 따로 적었고, 둘 다 AI가 요청한 녹화(따로 만든 녹화 엔진)를 몰라 Pause가 아무 일도 안 했다 -
     화면 위 안내는 사람 녹화와 같은 '녹화 중'이고 도움말은 'Pause = 기록만 잠깐 멈춤'이라, 멈춘 줄 알고 친 것이 그대로
     녹화됐다(2026-11-26 디버깅). AI 브라우저 작업(hybrid_sessions)은 일시정지가 없다 - F10·■로 멈춘다."""
+    from .rehearsal_assets import pause_review
+    pause_review()
     if agent_runtime is not None and agent_runtime.has_active_run():
         ok = agent_runtime.toggle_pause_active()
         active = agent_runtime.get_active_run() or {}
@@ -4278,8 +4390,8 @@ def _toggle_pause_for_owner():
             paused = None
         if paused is not None:
             # 녹화 엔진의 상태 글은 아무 데도 안 가므로(agent_authoring이 버린다) 여기서 알린다.
-            broadcast_status("⏸ AI가 요청한 녹화를 잠시 멈췄습니다. 지금 하는 동작은 기록되지 않습니다 — Pause로 이어서 녹화 / F8로 종료"
-                             if paused else "🔴 AI가 요청한 녹화를 다시 이어 갑니다.")
+            broadcast_status("⏸ AI가 요청한 녹화를 잠시 정지했습니다. 지금 하는 동작은 기록되지 않습니다 — Pause로 이어서 녹화 / F8로 종료"
+                             if paused else "🔴 AI가 요청한 녹화를 다시 계속합니다.")
             return True, paused
         return False, False
     ok = engine.toggle_pause()
@@ -4367,7 +4479,7 @@ def _something_to_stop():
 def _show_window_for_hotkey_question():
     """사용자가 F9를 눌렀고 Ornel이 물어야 한다 - 창을 되살리고 **앞으로** 가져온다(window_utils.bring_own_window_front).
     되살리기만 하면 다른 프로그램을 쓰던 중엔 질문이 그 창 뒤에 숨어 F9가 안 먹는 것처럼 보였다(2026-11-07 실제 화면)."""
-    if not _restore_user_window("단축키 질문 창 보이기"):
+    if not _restore_user_window("단축키 질문 창 표시"):
         return False
     hwnd = _main_window_hwnd()
     try:
@@ -4432,7 +4544,7 @@ def _restore_user_window(context="창 복원"):
         _WINDOW_WAS_MAXIMIZED = False
         return True
     except Exception as exc:
-        engine._log_and_notify(f"{context} 실패 (RUNNIVE 창이 숨은 채로 남았습니다)", exc,
+        engine._log_and_notify(f"{context} 실패 (RUNNIVE 창이 계속 숨겨져 있습니다)", exc,
                                once_key="restore_user_window")
         return False
 
@@ -4454,13 +4566,13 @@ def _hidden_instance_busy_reason(now=None):
         ("녹화·캡처 중", lambda: getattr(engine, "is_recording", False) or getattr(engine, "_record_starting", False)
          or str(getattr(engine, "state", "IDLE") or "IDLE") != "IDLE"),
         ("AI 녹화 중", _agent_authoring_input_active),
-        ("AI 녹화 허락·저장 대기", lambda: agent_authoring is not None and agent_authoring.has_open_session()),
+        ("AI 녹화 승인·저장 대기", lambda: agent_authoring is not None and agent_authoring.has_open_session()),
         ("승인 대기", app_notifier.notice_visible),
-        ("저장 허락 대기", lambda: agent_write_approvals.pending_count() > 0),
+        ("저장 승인 대기", lambda: agent_write_approvals.pending_count() > 0),
         ("판단 질문 대기", lambda: judgment_desk is not None and judgment_desk.pending() is not None),
-        ("실행 허락 대기", lambda: agent_run_approvals.pending() is not None),
+        ("실행 승인 대기", lambda: agent_run_approvals.pending() is not None),
         ("AI 이어가기 예약", lambda: bool(pending_prompt_schedules())),
-        ("닫기 전에 물을 것", lambda: closing_notice() is not None),
+        ("닫기 전 확인 사항", lambda: closing_notice() is not None),
     )
     for reason, busy in checks:
         try:
@@ -4469,7 +4581,7 @@ def _hidden_instance_busy_reason(now=None):
         except Exception:
             return reason
     if now - max(_LAST_AGENT_WORK_AT or 0.0, _PROCESS_STARTED_AT) < HIDDEN_IDLE_EXIT_SECONDS:
-        return "AI 연결이 최근에 썼습니다"
+        return "AI 연결이 최근에 사용했습니다"
     return None
 
 
@@ -4484,7 +4596,7 @@ def _hidden_idle_tick(state, now=None):
     window = webview_window
     if window is None:
         return False
-    _append_execution_log("🤖 AI가 켠 RUNNIVE가 10분 동안 할 일이 없어 스스로 꺼졌습니다. 다음에 AI가 부르면 다시 켜집니다.")
+    _append_execution_log("🤖 AI가 시작한 RUNNIVE가 10분 동안 작업이 없어 자동으로 종료됐습니다. 다음에 AI가 요청하면 다시 켜집니다.")
     print("[Ornel] 숨은 실행이 할 일이 없어 끕니다.")
     try:
         window.destroy()          # 보통 닫기와 같은 길(main_app.on_closing이 훅·떠 있는 창을 정리한다)
@@ -4506,7 +4618,7 @@ def _quit_from_tray():
 
 
 TRAY = tray_icon.TrayIcon(on_open=lambda: local_show_app_window(), on_quit=_quit_from_tray,
-                          tooltip="RUNNIVE - AI가 켜 둔 채 백그라운드에서 기다리는 중(눌러서 열기)")
+                          tooltip="RUNNIVE - AI가 켜 둔 채 백그라운드에서 대기하는 중(눌러서 열기)")
 
 
 def show_tray_while_hidden():
@@ -4515,7 +4627,7 @@ def show_tray_while_hidden():
         try:
             TRAY.show()
         except Exception as exc:
-            print(f"[Ornel] 트레이 아이콘을 띄우지 못했습니다: {exc}")
+            print(f"[Ornel] 트레이 아이콘을 표시하지 못했습니다: {exc}")
 
 
 def hide_tray():
@@ -4537,7 +4649,7 @@ def _show_desktop_notification(title, message):
     try:
         return NOTIFY_TRAY.balloon(scrub_secrets(str(title or "RUNNIVE")), scrub_secrets(str(message or "")))
     except Exception as exc:
-        print(f"[Ornel] PC 화면 알림을 띄우지 못했습니다: {exc}")
+        print(f"[Ornel] PC 화면 알림을 표시하지 못했습니다: {exc}")
         return False
 
 
@@ -4592,7 +4704,7 @@ def _begin_record_after_countdown(cancel_event=None):
         except Exception:
             secs = 3
         for remaining in range(secs, 0, -1):
-            broadcast_status(f"🔴 {remaining}초 후 녹화를 시작합니다... (지금 대상 창으로 이동하세요)")
+            broadcast_status(f"🔴 {remaining}초 후 녹화를 시작합니다. (지금 대상 창으로 이동하세요)")
             if cancel_event.wait(timeout=1.0):
                 return
         with _RUN_START_LOCK:
@@ -4605,6 +4717,9 @@ def _begin_record_after_countdown(cancel_event=None):
                 if not cancelled and started is not False:
                     engine._record_starting = False
                     engine._record_cancel_event = None
+                    if getattr(cancel_event, "scene_choice", None):
+                        with engine._record_event_lock:
+                            _start_scenes(cancel_event.scene_choice)
                     return
             if cancelled:
                 if getattr(engine, "is_recording", False):
@@ -4640,7 +4755,7 @@ def toggle_record():
         return _toggle_record_locked()
 
 
-def _toggle_record_locked():
+def _toggle_record_locked(scene_choice=None):
     """F8/녹화 버튼의 진입점. 녹화 중이 아니면 준비 시간을 센 뒤 시작하고, 녹화 중이면
     멈춰서 미리보기를 띄운다.
 
@@ -4662,11 +4777,11 @@ def _toggle_record_locked():
             broadcast_status(message)
             return {"status": "error", "reason": "macro_running", "message": message}
         if not is_rec and _agent_authoring_input_active():
-            message = "AI 녹화가 진행 중입니다. 먼저 녹화를 끝내거나 취소하세요."
+            message = "AI 녹화가 진행 중입니다. 먼저 녹화를 종료하거나 취소하세요."
             broadcast_status(message)
             return {"status": "error", "reason": "recording_active", "message": message}
         if not is_rec and _coordinate_capture_active():
-            message = "좌표·키 입력 캡처 중에는 화면 녹화를 시작할 수 없습니다. ESC로 캡처를 끝내세요."
+            message = "좌표·키 입력 캡처 중에는 화면 녹화를 시작할 수 없습니다. ESC로 캡처를 종료하세요."
             broadcast_status(message)
             return {"status": "error", "reason": "capture_active", "message": message}
         if not is_rec:
@@ -4681,6 +4796,7 @@ def _toggle_record_locked():
             return {"status": "starting"}
         if not is_rec:
             engine.state = "RECORDING"
+            _scenes.choice = None
             if webview_window:
                 try: _minimize_user_window()
                 except Exception as e: engine._log_and_notify("녹화 시작 중 창 최소화 실패", e)
@@ -4689,6 +4805,7 @@ def _toggle_record_locked():
             # 별도 스레드인 이유는 _begin_record_after_countdown의 주석 참고.
             import threading as _th
             cancel_event = _th.Event()
+            cancel_event.scene_choice = scene_choice
             with _RECORD_START_STATE_LOCK:
                 engine._record_cancel_event = cancel_event
                 engine._record_starting = True
@@ -4731,7 +4848,10 @@ def _record_review_document_change(*successful_statuses):
         @wraps(handler)
         def update(*args, **kwargs):
             with _RECORD_REVIEW_DOCUMENT_LOCK:
+                before = dict(getattr(engine, "actions", None) or {})
                 result = handler(*args, **kwargs)
+                if isinstance(result, dict) and result.get("status") in ("imported", "patched"):
+                    _scenes.follow(engine.actions, before, other_file=any(getattr(arg, "filename", None) for arg in (*args, *kwargs.values())))
                 if (isinstance(result, dict) and result.get("status") in successful_statuses
                         and getattr(engine, "_pending_record_review", None) is not None):
                     engine._pending_record_review = None
@@ -4766,13 +4886,165 @@ def _record_review_conflict(owner, review_id=None, *, committing=False):
         reason, message = _edit_lock_response()
     elif _recording_active_or_starting(include_agent_authoring=False):
         reason = "recording_active"
-        message = "녹화 준비 또는 녹화 중에는 녹화를 검토할 수 없습니다. 먼저 녹화를 끝내세요."
+        message = "녹화 준비 또는 녹화 중에는 녹화를 검토할 수 없습니다. 먼저 녹화를 종료하세요."
     elif review_id is not None and review_id != _pending_record_review_id(owner):
         reason = "record_review_changed"
-        message = "열린 매크로, 녹화 또는 액션을 넣을 곳이 바뀌었습니다. 새 검토를 확인하세요."
+        message = "열린 매크로, 녹화 또는 액션을 추가할 곳이 변경됐습니다. 새 검토를 확인하세요."
     else:
         return None
     return JSONResponse(status_code=409, content={"status": "error", "reason": reason, "message": message})
+
+
+def _visible_scene_window():
+    import ctypes
+    hwnd = _main_window_hwnd()
+    return (hwnd and ctypes.windll.user32.IsWindowVisible(ctypes.c_void_p(hwnd))
+            and not window_utils.is_minimized(hwnd) and window_utils.foreground_window() == hwnd)
+
+
+def _scene_session(request):
+    return (not app_closing and webview_window is not None and session_secret.enforced()
+            and session_secret.matches(request.headers.get(session_secret.HEADER))
+            and request.headers.get("origin") in LOCAL_ORIGINS
+            and request.headers.get("origin") == "http://" + request.headers.get("host", "")
+            and request.headers.get("sec-fetch-site", "same-origin") == "same-origin")
+
+
+@app.post("/api/record/scenes")
+def desktop_scenes(request: Request, body: dict):
+    headers = {"Cache-Control": "no-store, private", "X-Content-Type-Options": "nosniff",
+               "Cross-Origin-Resource-Policy": "same-origin"}
+    if not _scene_session(request):
+        return Response(status_code=403, headers=headers)
+    try:
+        from contextlib import nullcontext
+        event_lock = engine._record_event_lock if body.get("review") and body.get("op") in ("check", "read", "info") else nullcontext()
+        with _RECORD_REVIEW_DOCUMENT_LOCK, _RUN_START_LOCK, event_lock, _scenes.lock:
+            result = _scene_command(body)
+        if isinstance(result, bytes):
+            return Response(result, media_type="application/octet-stream", headers=headers)
+        return JSONResponse(result, headers=headers)
+    except Exception:
+        return JSONResponse({"status": "unavailable"}, headers=headers)
+
+
+def _scene_command(body):
+    op = body.get("op")
+    if op == "page":
+        return {"status": "ok", "page": recording_media.reset_viewers(fresh_page=True)}
+    if op == "close":
+        recording_media.viewer(body["ticket"], False)
+        return {"status": "closed"}
+    # Closing an existing preview must work even when editing has become locked.
+    if op == "cancel":
+        if _scenes.choice and _scenes.choice[0] == body.get("token"):
+            _scenes.choice = None
+        return {"status": "closed"}
+    if op in ("read", "check", "info", "linked") and _any_macro_running():
+        return {"status": "running"}
+    if _structural_edit_is_locked("/api/record/scenes"):
+        return {"status": "unavailable"}
+    if op in ("choose", "identify", "start"):
+        if (not _visible_scene_window() or engine.is_recording or getattr(engine, "_record_starting", False)
+                or _agent_authoring_input_active() or engine.is_running or _coordinate_capture_active()
+                or recording_media.preview_open()):
+            return {"status": "unavailable"}
+        layout = recording_media.displays()
+        if op == "choose":
+            nonce = recording_media.secrets.token_hex(24)
+            _scenes.choice = (nonce, _main_window_hwnd(), time.monotonic() + 60, layout)
+            return {"status": "ok", "token": nonce, "screens": [rect for _, _, rect in layout],
+                    "video": bool(recording_video.approved_worker())}
+        choice = _scenes.choice
+        if (not choice or choice[0] != body.get("token") or choice[1] != _main_window_hwnd()
+                or choice[2] < time.monotonic() or choice[3] != layout):
+            return {"status": "expired"}
+        if op == "identify":
+            recording_media.identify(layout)
+            return {"status": "identified"}
+        _scenes.choice = None
+        index = body["index"]
+        if (type(index) is not int or not 0 <= index < len(layout)
+                or body.get("kind") not in ("photo", "video") or body.get("confirm") is not True
+                or body["kind"] == "video" and not recording_video.approved_worker()):
+            return {"status": "unavailable"}
+        if not _scenes.ensure(DATA_DIR).has_room():
+            return {"status": "no_space"}
+        return _toggle_record_locked((layout, index, body["kind"], _scenes.generation))
+    if op == "list":
+        store = _scenes.ensure(DATA_DIR)
+        store.retry()
+        return {"status": "ok", "clips": store.list(), "used": store.usage(), "limit": recording_media.TOTAL}
+    if op == "delete":
+        store = _scenes.ensure(DATA_DIR)
+        keys = set(body["keys"])
+        if not keys or keys - {item["key"] for item in store.list()}:
+            raise ValueError
+        store.delete(keys)
+        if _scenes.pending and _scenes.pending[0] in keys:
+            _scenes.pending = None
+        _scenes.forget(keys)
+        return {"status": "pending" if any(row["key"] in keys for row in store.list()) else "deleted"}
+    if body.get("review"):
+        if body["review"] != _pending_record_review_id(engine):
+            return {"status": "expired"}
+        link = _scenes.pending
+    else:
+        if body.get("seq") != _OPENED_SEQ[0]:
+            return {"status": "expired"}
+        if op == "linked":
+            return {"status": "ok", "actions": [aid for aid in _scenes.links if aid in engine.actions],
+                    "failed": _scenes.failed}
+        aid = body.get("action")
+        link = _scenes.links.get(aid) if aid in engine.actions else None
+        if link and link[2] != recording_media.signature(engine.actions[aid]):
+            link = [link[0], [], link[2]]
+    if not link:
+        return {"status": "failed" if _scenes.failed else "empty"}
+    key, marks, _ = link
+    info = _scenes.store.read(key)
+    if op == "info":
+        return {"status": "ok", "key": key, "marks": marks, "geometry": info.get("geometry", {}),
+                **{k: info[k] for k in ("times", "breaks", "duration", "kind")}}
+    if body.get("key") != key:
+        return {"status": "expired"}
+    if op == "check":
+        if not body.get("page") or not recording_media.viewer(
+                body.get("ticket"), True, page=body["page"], renew=True):
+            return {"status": "expired"}
+        return {"status": "ok"}
+    if op == "read" and not engine.is_recording and not getattr(engine, "_record_starting", False):
+        index = body["index"]
+        if type(index) is not int or not 0 <= index < len(info["times"]):
+            raise ValueError
+        ticket = body["ticket"]
+        if not isinstance(ticket, str) or len(ticket) != 32:
+            raise ValueError
+        data = _scenes.store.read(key, index)
+        hwnd = _main_window_hwnd()
+        if not hwnd or not body.get("page") or not recording_media.viewer(
+                ticket, True, page=body["page"], hwnd=hwnd):
+            return {"status": "expired"}
+        return data
+    raise ValueError
+
+
+def _start_scenes(choice):
+    overlay = engine._recording_overlay
+    try:
+        layout, index, kind, generation = choice
+        with _scenes.lock:
+            if app_closing or not overlay or generation != _scenes.generation or recording_media.preview_open():
+                raise PermissionError
+            capture = recording_video.Video if kind == "video" else recording_media.Photos
+            current = capture(_scenes.store, layout, index, overlay)
+            current.secret_on_clipboard = engine._clipboard_holds_secret
+            engine._scene_capture = current
+            current.resume()
+    except Exception:
+        _scenes.failed = True
+        if overlay:
+            overlay.set_prompt(native_text.tr("장면을 저장하지 못했습니다 · 동작 녹화 중 · F8 / F10"))
 
 
 @app.get("/api/record/pending")
@@ -4794,7 +5066,7 @@ def get_pending_record():
                 for key, value in (extra.get(event.get("index")) or {}).items():
                     event.setdefault(key, value)
         except Exception as e:
-            engine._log_and_notify("녹화 검토용 위치·시간 정리 실패 (목록은 그대로 보여 줍니다)", e)
+            engine._log_and_notify("녹화 검토용 위치·시간 정리 실패 (목록은 그대로 표시합니다)", e)
         # 위치와 입력 정보는 같은 녹화의 대기 버퍼를 읽는 동안 함께 가져온다.
         countdown_sec = getattr(engine, "record_countdown_sec", 3)
         input_context = engine.get_pending_record_input_context()
@@ -4819,6 +5091,7 @@ class RecordReviewRequest(BaseModel):
 
 
 class RecordCommitRequest(RecordReviewRequest):
+    keep_scenes: bool = False
     drop_indices: Optional[List[int]] = None   # 미리보기에서 제외한 이벤트들
 
 
@@ -4830,7 +5103,10 @@ def commit_record(req: RecordCommitRequest = RecordCommitRequest()):
             if conflict is not None:
                 return conflict
             before = _capture_snapshot()
+            steps = engine._pending_record_steps
+            kept = engine._pending_record_steps_after_exclusion(req.drop_indices)
             aid = engine.commit_recording(req.drop_indices or [])
+            _scenes.commit(steps, kept, engine.actions, [aid] if aid else [], req.keep_scenes and req.review_id)
             if aid:
                 save_snapshot(before)
         # State publication settles undo against the same document that received the action.
@@ -4888,11 +5164,15 @@ def commit_simple_recording(req: RecordCommitRequest = RecordCommitRequest()):
             if conflict is not None:
                 return conflict
             before = _capture_snapshot()
-            result = simple_mode.commit_recording(engine, req.drop_indices or [])
+            steps = engine._pending_record_steps
+            kept = engine._pending_record_steps_after_exclusion(req.drop_indices)
+            ids = []
+            result = simple_mode.commit_recording(engine, req.drop_indices or [], committed_ids=ids)
             if result is None:
                 return JSONResponse(status_code=409, content={
                     "status": "incompatible", "message": "고급 실행 구조에는 간단 녹화를 추가할 수 없습니다.",
                 })
+            _scenes.commit(steps, kept, engine.actions, ids, req.keep_scenes and req.review_id)
             if result.get("action_id"):
                 save_snapshot(before)
         if result.get("action_id"):
@@ -4907,6 +5187,7 @@ def duplicate_simple_step(req: SimpleStepRequest):
     result = simple_mode.duplicate_step(engine, req.step_index)
     if result is None:
         return {"status": "error", "message": "복제할 동작을 찾지 못했거나 간단 모드에서 편집할 수 없습니다."}
+    _scenes.share(result["source_id"], result["action_id"], engine.actions[result["action_id"]])
     save_snapshot(before)
     broadcast_status("동작을 복제했습니다.")
     broadcast_state_update()
@@ -4930,7 +5211,7 @@ def move_simple_step(req: SimpleMoveRequest):
     before = _capture_snapshot()
     result = simple_mode.move_visible_step(engine, req.from_index, req.to_index)
     if result is None:
-        return {"status": "error", "message": "동작 순서를 바꾸지 못했습니다."}
+        return {"status": "error", "message": "동작 순서를 변경하지 못했습니다."}
     save_snapshot(before)
     broadcast_state_update()
     return {"status": "moved", **result}
@@ -4941,7 +5222,7 @@ def update_simple_step_wait(req: SimpleWaitRequest):
     before = _capture_snapshot()
     result = simple_mode.update_wait(engine, req.step_index, req.interval, req.interval_unit)
     if result is None:
-        return {"status": "error", "message": "대기 시간을 바꾸지 못했습니다."}
+        return {"status": "error", "message": "대기 시간을 변경하지 못했습니다."}
     save_snapshot(before)
     broadcast_state_update()
     return {"status": "updated", **result}
@@ -4983,6 +5264,7 @@ def discard_record(req: RecordReviewRequest = RecordReviewRequest()):
             if conflict is not None:
                 return conflict
             n = engine.discard_recording()
+            _scenes.commit([], [], {}, [], False)
         broadcast_state_update()
     return {"status": "discarded", "dropped": n}
 
@@ -5027,6 +5309,7 @@ def duplicate_action(req: ActionDuplicateRequest):
     existing = {a.get("name") for a in engine.actions.values()}
     new["name"] = make_copy_name(src.get("name") or "액션", existing)
     engine.actions[new_id] = new
+    _scenes.share(req.action_id, new_id, new)
     # 이름을 엔진의 캐시를 거치지 않고 직접 넣었으므로 캐시를 무효화한다
     # (액션 개수가 바뀌어 자동으로 self-heal 되지만 명시적으로 맞춰둔다).
     engine.invalidate_action_name_cache()
@@ -5120,7 +5403,8 @@ def new_macro():
     _apply_new_macro_defaults(engine)
     engine.invalidate_action_name_cache()
     engine.mark_saved()              # 빈 새 매크로에는 저장할 것이 없다
-    _OPENED_FILE.update(name=None, sha=None)
+    _remember_opened_file(None)
+    engine.last_failure = None       # 앞 매크로의 실패다(_drop_failure_of_other_macro는 이름이 둘 다 비면 같은 매크로로 본다)
     _count_opened()
     broadcast_status("📄 새 매크로를 열었습니다. 저장할 때 이름을 정합니다.")
     broadcast_state_update()
@@ -5142,7 +5426,7 @@ def clear_scope(req: ClearScopeRequest):
     if scope == "action":
         count = len(engine.actions)
         if not count:
-            return {"status": "empty", "message": "지울 액션이 없습니다."}
+            return {"status": "empty", "message": "삭제할 액션이 없습니다."}
         save_snapshot()
         for aid in list(engine.actions):
             _delete_action_everywhere(aid)
@@ -5151,19 +5435,19 @@ def clear_scope(req: ClearScopeRequest):
         count = len(engine.cycles)
         blank = _blank_cycle()
         if count == 1 and not engine.cycles[0].get("actions") and engine.cycles[0].get("name") == blank["name"]:
-            return {"status": "empty", "message": "지울 사이클 내용이 없습니다."}
+            return {"status": "empty", "message": "삭제할 사이클 내용이 없습니다."}
         save_snapshot()
         while len(engine.cycles) > 1:
             _delete_cycle_at(len(engine.cycles) - 1)
         # 마지막 하나는 지우지 않고 비운다 - 사이클이 0개면 캡처한 액션을 붙일 곳이 없다.
         engine.cycles[0] = blank
         engine.current_cycle_idx = 0
-        message = f"사이클 {count}개를 모두 지우고 빈 '사이클 1'만 남겼습니다"
+        message = f"사이클 {count}개를 모두 삭제하고 빈 '사이클 1'만 남겼습니다"
     elif scope == "condition":
         conditions = len(engine.conditions)
         variables = len(getattr(engine, "variables", {}) or {})
         if not conditions and not variables:
-            return {"status": "empty", "message": "지울 조건·변수가 없습니다."}
+            return {"status": "empty", "message": "삭제할 조건·변수가 없습니다."}
         save_snapshot()
         for index in range(len(engine.conditions) - 1, -1, -1):
             _delete_condition_at(index)
@@ -5209,7 +5493,11 @@ def _undo_or_redo(req, backwards):
         mover = undo_history.undo if backwards else undo_history.redo
         result = mover(scope, _capture_snapshot(), force=req.force)
         if result["status"] == "ok":
+            was, opened = engine.actions, _scenes.generation
+            _scenes.note(was)
             _restore_snapshot(result["state"])
+            # 다른 매크로가 열렸으면 연결이 모두 비었으니 모습이 그대로인 녹화도 다시 이어야 한다.
+            _scenes.sync_undo(engine.actions, backwards, was if opened == _scenes.generation else None)
     label = UNDO_SCOPE_LABELS.get(scope, scope)
     verb = "실행 취소" if backwards else "다시 실행"
     if result["status"] == "nothing":
@@ -5224,30 +5512,27 @@ def _undo_or_redo(req, backwards):
             return {"status": "conflict", "scope": scope,
                     "later_scopes": result["later_scopes"], "reason": "orphan",
                     "message": (
-                        f"{verb}하면 사라지는 액션을 사이클 안 {개수}곳에서 쓰고 있습니다"
-                        f"({where} 넣었습니다). 그래도 {verb}하면 그 자리는 가리킬 것이 "
-                        f"없는 채로 남아 실행할 때 건너뛰어집니다 — 왼쪽 '세부 편집'의 사이클 관리 탭에서 직접 "
-                        f"빼주셔야 합니다.")}
+                        f"{verb}하면 삭제되는 액션을 사이클 {개수}곳에서 사용하고 있습니다"
+                        f"({where} 추가했습니다). 계속하면 사이클에 '실행 안 됨'으로 표시되고 실행할 때 건너뜁니다. "
+                        f"왼쪽 '세부 편집'의 사이클 관리 탭에서 해당 액션을 제외하세요.")}
         if result.get("reason") == "condition_orphan":
             # 조건은 번호로 가리키므로 "사라지는 조건을 쓰는 곳"을 센다(트리거·성공 확인·감시).
             개수 = len(result.get("orphans") or [])
             return {"status": "conflict", "scope": scope,
                     "later_scopes": result["later_scopes"], "reason": "condition_orphan",
                     "message": (
-                        f"{verb}하면 사라지는 조건을 트리거·성공 확인·감시 {개수}곳이 쓰고 있습니다"
-                        f"({where} 넣었습니다). 그래도 {verb}하면 그곳들은 가리킬 조건이 없는 "
-                        f"채로 남습니다 — 먼저 그 트리거를 빼거나 다른 조건으로 바꿔 주세요.")}
+                        f"{verb}하면 삭제되는 조건을 트리거·성공 확인·감시 {개수}곳에서 사용하고 있습니다"
+                        f"({where} 추가했습니다). 먼저 트리거를 제외하거나 다른 조건으로 변경하세요.")}
         if result.get("reason") == "cycle_orphan":
             개수 = len(result.get("orphans") or [])
             return {"status": "conflict", "scope": scope,
                     "later_scopes": result["later_scopes"], "reason": "cycle_orphan",
                     "message": (
-                        f"{verb}하면 사라지는 사이클을 전체 실행 순서의 {개수}개 항목이 쓰고 있습니다"
-                        f"({where} 넣었습니다). 그래도 {verb}하면 그 항목은 없는 사이클을 가리킨 "
-                        f"채로 남습니다 — 왼쪽 '세부 편집'의 전체 실행 관리에서 먼저 빼 주세요.")}
+                        f"{verb}하면 삭제되는 사이클을 전체 실행 순서의 {개수}곳에서 사용하고 있습니다"
+                        f"({where} 추가했습니다). 먼저 왼쪽 '세부 편집'의 전체 실행 관리 탭에서 사이클을 제외하세요.")}
         return {"status": "conflict", "scope": scope, "later_scopes": result["later_scopes"],
-                "message": (f"이 편집 뒤에 {where} 같은 부분을 바꿨습니다. "
-                            f"그래도 {verb}하면 그 변경 중 겹치는 부분도 함께 되돌아갑니다.")}
+                "message": (f"이 편집 뒤에 {where} 같은 부분을 변경했습니다. "
+                            f"그래도 {verb}하면 그 변경 중 겹치는 부분도 함께 되돌립니다.")}
     if result["status"] != "ok":
         return result
     broadcast_status(f"{verb}됨 ({label})")
@@ -5266,9 +5551,14 @@ def redo_action(req: Optional[UndoRequest] = None):
 
 # --- Cycle Management ---
 
+class CycleAddRequest(BaseModel):
+    # 블록 모드에서 지운 사이클을 Ctrl+Z로 되살릴 때, cycle/delete가 돌려준 사이클('창 안에서'·반복 간 대기 등).
+    restore: Optional[Dict[str, Any]] = None
+
+
 @app.post("/api/cycle/add")
 @_record_review_document_change()
-def add_cycle():
+def add_cycle(req: Optional[CycleAddRequest] = None):
     save_snapshot()
     new_cycle = {
         "name": _next_cycle_name(),
@@ -5283,6 +5573,8 @@ def add_cycle():
                            "align_enabled": False, "align_x": 0, "align_y": 0,
                            "align_width": 1280, "align_height": 720}
     }
+    if req is not None and req.restore:
+        new_cycle = {**req.restore, "name": new_cycle["name"], "actions": []}
     engine.cycles.append(new_cycle)
     engine.current_cycle_idx = len(engine.cycles) - 1
     broadcast_status(f"새 사이클 추가됨: {new_cycle['name']}")
@@ -5409,17 +5701,18 @@ def delete_cycle(req: CycleIndexRequest):
         return {"status": "error", "message": "최소 1개의 사이클이 필요합니다"}
     if 0 <= req.cycle_index < len(engine.cycles):
         save_snapshot()
+        gone = {key: value for key, value in engine.cycles[req.cycle_index].items() if key != "actions"}
         name = _delete_cycle_at(req.cycle_index)
         broadcast_status(f"사이클 삭제됨: {name}")
         broadcast_state_update()
-        return {"status": "deleted"}
+        return {"status": "deleted", "cycle": gone}
     return {"status": "error", "message": "잘못된 인덱스"}
 
 
 def _delete_cycle_at(cycle_index):
     """사이클 하나를 지우고, 그 사이클을 번호로 가리키던 곳(전체 실행 순서·트리거)을 맞춘다.
     사이클 탭의 🗑 삭제와 🗑 전체 삭제가 같이 쓴다 - 둘이 따로 정리하면 언젠가 어긋난다."""
-    name = engine.cycles[cycle_index]["name"]
+    name = engine.cycles[cycle_index].get("name") or f"사이클 {cycle_index + 1}"
     engine.cycles.pop(cycle_index)
     if engine.current_cycle_idx > cycle_index:
         # Keep the same logical cycle selected when an earlier sibling is removed.
@@ -5607,20 +5900,20 @@ def _macro_uses_change_order():
 def _order_change_refusal(cycle_indexes):
     """나누기·합치기를 해도 **실제로 도는 순서가 그대로인지**. 아니면 까닭(사용자에게 그대로 보일 말)."""
     if _macro_uses_change_order():
-        return ("이 매크로는 '사이클 실행 순서 바꾸기'를 써서 사이클을 나누거나 합치면 바뀐 순서가 어긋납니다. "
-                "왼쪽 '세부 편집'의 사이클·전체 실행 관리 탭에서 고치세요.")
+        return ("이 매크로는 '사이클 실행 순서 변경'을 사용해서 사이클을 분리하거나 병합하면 변경된 순서가 어긋납니다. "
+                "왼쪽 '세부 편집'의 사이클·전체 실행 관리 탭에서 수정하세요.")
     for ci in cycle_indexes:
         cycle = engine.cycles[ci]
         if cycle.get("loop_mode", "once") != "once":
-            return ("되풀이하는 사이클은 나누거나 합치면 도는 순서가 바뀝니다(예: a b c a b c → a a b c). "
-                    "먼저 '반복·대기 고치기'에서 1회 실행으로 바꾼 뒤 나누고, 반복은 원하는 사이클에 다시 주세요.")
+            return ("반복하는 사이클은 분리하거나 병합하면 실행되는 순서가 변경됩니다(예: a b c a b c → a a b c). "
+                    "먼저 '반복·대기 수정'에서 1회 실행으로 변경한 뒤 분리하고, 반복은 원하는 사이클에 다시 설정하세요.")
         for place in _sequence_positions_of_cycle(ci):
             if engine.global_sequence[place].get("loop_mode", "once") != "once":
-                return ("되풀이하는 사이클은 나누거나 합치면 도는 순서가 바뀝니다(예: a b c a b c → a a b c). "
-                        "먼저 '반복·대기 고치기'에서 1회 실행으로 바꾼 뒤 나누고, 반복은 원하는 사이클에 다시 주세요.")
+                return ("반복하는 사이클은 분리하거나 병합하면 실행되는 순서가 변경됩니다(예: a b c a b c → a a b c). "
+                        "먼저 '반복·대기 수정'에서 1회 실행으로 변경한 뒤 분리하고, 반복은 원하는 사이클에 다시 설정하세요.")
         if _cycle_has_scoped_exit(cycle):
-            return ("이 사이클에는 '이 사이클 빠져나가기'·'지금 사이클을 마치고 정지'가 있어, 나누거나 합치면 건너뛰는 줄이 달라집니다. "
-                    "왼쪽 '세부 편집'의 사이클 관리 탭에서 고치세요.")
+            return ("이 사이클에는 '이 사이클 중단'·'현재 사이클을 마치고 정지'가 있어, 분리하거나 병합하면 건너뛰는 줄이 달라집니다. "
+                    "왼쪽 '세부 편집'의 사이클 관리 탭에서 수정하세요.")
     return None
 
 
@@ -5629,11 +5922,11 @@ def _split_refusal(cycle_index):
     if not (0 <= cycle_index < len(engine.cycles)):
         return "잘못된 사이클 인덱스"
     if not engine.global_sequence and getattr(engine, "global_cycles", []):
-        return "이 매크로는 옛 형식의 실행 순서를 써서 여기서 나눌 수 없습니다. 왼쪽 '세부 편집'의 전체 실행 관리 탭에서 사이클을 넣어 주세요."
+        return "이 매크로는 이전 형식의 실행 순서를 사용해서 여기서 분리할 수 없습니다. 왼쪽 '세부 편집'의 전체 실행 관리 탭에서 사이클을 추가해 주세요."
     if len(_sequence_positions_of_cycle(cycle_index)) > 1 or _cycle_is_called_by_trigger(cycle_index):
-        return "이 사이클은 두 군데 이상에서 쓰여 여기서 나눌 수 없습니다. 왼쪽 '세부 편집'의 사이클·전체 실행 관리 탭에서 고치세요."
+        return "이 사이클은 두 곳 이상에서 사용되어 여기서 분리할 수 없습니다. 왼쪽 '세부 편집'의 사이클·전체 실행 관리 탭에서 수정하세요."
     if str(engine.cycles[cycle_index].get("action_order_str") or "").strip():
-        return "이 사이클은 사용자 지정 순서로 실행돼 여기서 나눌 수 없습니다. 왼쪽 '세부 편집'의 사이클 관리 탭에서 순서 지정을 지운 뒤 나누세요."
+        return engine.CUSTOM_ORDER_REFUSAL
     return _order_change_refusal([cycle_index])
 
 
@@ -5684,18 +5977,18 @@ class CycleAddAfterRequest(BaseModel):
 @app.post("/api/cycle/add_after")
 @_record_review_document_change()
 def add_cycle_after(req: CycleAddAfterRequest):
-    """＋ 이 사이클 뒤에 새 사이클: 빈 사이클을 만들어 실행 흐름에서 그 사이클 **바로 뒤**에 놓고, 새 액션이 그리로 들어가게 한다.
+    """＋ 다음 사이클 추가: 빈 사이클을 만들어 실행 흐름에서 그 사이클 **바로 뒤**에 놓고, 새 액션이 그리로 들어가게 한다.
     되풀이 사이클 뒤에 줄을 넣을 길이 없어, 새 액션이 되풀이 안으로 들어가고 ✂ 나누기는 막혀 1회로 바꿨다 되돌려야 했다
     (2026-11-22 처음 쓰는 사람 시험 10차 b). 도는 순서는 그대로다(빈 사이클은 아무것도 안 한다)."""
     if not (0 <= req.cycle_index < len(engine.cycles)):
         return {"status": "error", "message": "잘못된 사이클 인덱스"}
     if not engine.global_sequence and getattr(engine, "global_cycles", []):
-        return {"status": "error", "message": "이 매크로는 옛 형식의 실행 순서를 써서 여기서 사이클을 넣을 수 없습니다. "
-                                              "왼쪽 '세부 편집'의 전체 실행 관리 탭에서 사이클을 넣어 주세요."}
+        return {"status": "error", "message": "이 매크로는 이전 형식의 실행 순서를 사용해서 여기서 사이클을 추가할 수 없습니다. "
+                                              "왼쪽 '세부 편집'의 전체 실행 관리 탭에서 사이클을 추가해 주세요."}
     places = _sequence_positions_of_cycle(req.cycle_index)
     if len(places) > 1:
-        return {"status": "error", "message": "이 사이클은 실행 순서의 두 군데 이상에 있어 어디 뒤에 넣을지 알 수 없습니다. "
-                                              "왼쪽 '세부 편집'의 전체 실행 관리 탭에서 넣어 주세요."}
+        return {"status": "error", "message": "이 사이클은 실행 순서의 두 곳 이상에 있어 추가할 위치를 정할 수 없습니다. "
+                                              "왼쪽 '세부 편집'의 전체 실행 관리 탭에서 추가해 주세요."}
     save_snapshot()
     cycle = engine.cycles[req.cycle_index]
     new = _blank_cycle()
@@ -5713,7 +6006,7 @@ def add_cycle_after(req: CycleAddAfterRequest):
     else:
         engine.global_sequence.append(item)
     engine.current_cycle_idx = new_index
-    broadcast_status(f"새 사이클 '{name}'을(를) '{cycle.get('name') or ''}' 뒤에 만들었습니다. 새 액션은 여기에 들어갑니다.")
+    broadcast_status(f"새 사이클 '{name}'을(를) '{cycle.get('name') or ''}' 뒤에 만들었습니다. 새 액션은 이 사이클에 추가됩니다.")
     broadcast_state_update()
     return {"status": "added", "index": new_index, "name": name}
 
@@ -5754,7 +6047,7 @@ def _quick_schedule_slot(seq, conditions=None):
 
 @app.post("/api/schedule/quick")
 def quick_schedule(req: QuickScheduleRequest):
-    """⏰ 정해진 시각마다 실행: '평일 9시마다'를 한 번에 맞춘다 - 매일(요일) 시간 조건 + 실행 흐름 맨 앞의 기다리기 +
+    """⏰ 예약 실행: '평일 9시마다'를 한 번에 맞춘다 - 매일(요일) 시간 조건 + 실행 흐름 맨 앞의 기다리기 +
     전체 반복 무한. 예전엔 설정 켜기 → 전체 실행 관리의 대기 트리거 → 무한 반복 → ▶ 시작, 네 군데를 알아야 했다
     (2026-11-22 처음 쓰는 사람 시험 10차 a, 9차 a). 맨 앞에 이미 '시각까지 기다리기'가 있으면 새로 넣지 않고 그 시각만 바꾼다."""
     raw = (req.time or "").strip()
@@ -5830,7 +6123,7 @@ def split_cycle(req: CycleSplitRequest):
     cycle = engine.cycles[req.cycle_index]
     visible = _visible_step_indices(cycle.get("actions", []))
     if req.step_index not in visible or req.step_index == visible[0]:
-        return {"status": "error", "message": "나눌 수 없는 자리입니다. 둘째 줄부터 나눌 수 있습니다."}
+        return {"status": "error", "message": "분리할 수 없는 위치입니다. 둘째 줄부터 분리할 수 있습니다."}
     save_snapshot()
     base = cycle.get("name") or f"사이클 {req.cycle_index + 1}"
     places = _sequence_positions_of_cycle(req.cycle_index)
@@ -5838,10 +6131,10 @@ def split_cycle(req: CycleSplitRequest):
     new_index = _split_cycle_at(req.cycle_index, req.step_index)
     new = engine.cycles[new_index]
     # 되풀이하는 사이클은 _split_refusal이 거절한다 - 여기 오는 것은 한 번 도는 사이클뿐이다. 실행 후 대기·변수 조작은 아래 사이클로 갔다.
-    note = " 실행 후 대기·변수 조작은 아래 사이클로 옮겨 원래처럼 다 돈 뒤에 합니다." if had_after else ""
+    note = " 실행 후 대기·변수 조작은 아래 사이클로 이동해 원래처럼 모두 실행한 뒤에 합니다." if had_after else ""
     if not places:
-        note += " 원래 사이클이 실행 순서에 없어 새 사이클도 실행 순서에 넣지 않았습니다."
-    broadcast_status(f"사이클을 나눴습니다: '{base}' / '{new['name']}'.{note}")
+        note += " 원래 사이클이 실행 순서에 없어 새 사이클도 실행 순서에 추가하지 않았습니다."
+    broadcast_status(f"사이클을 분리했습니다: '{base}' / '{new['name']}'.{note}")
     broadcast_state_update()
     return {"status": "split", "index": new_index, "name": new["name"], "note": note.strip()}
 
@@ -5870,7 +6163,7 @@ def _repeat_count_or_why(value):
     elif isinstance(value, str) and value.strip().isascii() and value.strip().isdigit():
         n = int(value.strip())
     if n is None or not 2 <= n <= _REPEAT_COUNT_MAX:
-        return None, f"되풀이 횟수는 2부터 {_REPEAT_COUNT_MAX} 사이의 정수로 넣어 주세요."
+        return None, f"반복 횟수는 2부터 {_REPEAT_COUNT_MAX} 사이의 정수로 입력해 주세요."
     return n, None
 
 
@@ -5896,11 +6189,11 @@ def isolate_cycle_step(req: CycleIsolateRequest):
     visible = _visible_step_indices(steps)
     end_step = req.step_index if req.end_step_index is None else req.end_step_index
     if req.step_index not in visible or end_step not in visible:
-        return {"status": "error", "message": "따로 떼어 낼 수 없는 줄입니다."}
+        return {"status": "error", "message": "따로 분리할 수 없는 줄입니다."}
     if end_step < req.step_index:
-        return {"status": "error", "message": "고른 줄의 처음과 끝이 거꾸로입니다."}
+        return {"status": "error", "message": "선택한 줄의 처음과 끝이 거꾸로입니다."}
     if not _sequence_positions_of_cycle(req.cycle_index):
-        return {"status": "error", "message": "이 사이클은 실행 순서에 없어 되풀이를 정할 수 없습니다. 먼저 왼쪽 '세부 편집'의 전체 실행 관리 탭에서 실행 순서에 넣으세요."}
+        return {"status": "error", "message": "이 사이클은 실행 순서에 없어 반복을 정할 수 없습니다. 먼저 왼쪽 '세부 편집'의 전체 실행 관리 탭에서 실행 순서에 추가하세요."}
     at, end = visible.index(req.step_index), visible.index(end_step)
     count = end - at + 1                                              # 떼어 낼 줄 수(구조 표시는 세지 않는다)
     original_name = engine.cycles[req.cycle_index].get("name") or f"사이클 {req.cycle_index + 1}"
@@ -5919,15 +6212,15 @@ def isolate_cycle_step(req: CycleIsolateRequest):
     changed = own != req.cycle_index or remainder is not None
     if loop_count is None:
         if changed:
-            what = "이 줄을" if count == 1 else f"고른 {count}줄을"
-            broadcast_status(f"{what} 따로 사이클로 나눴습니다. 되풀이 횟수를 정하세요.")
+            what = "이 줄을" if count == 1 else f"선택한 {count}줄을"
+            broadcast_status(f"{what} 따로 사이클로 분리했습니다. 반복 횟수를 정하세요.")
             broadcast_state_update()
         return {"status": "isolated", "cycle_index": own, "sequence_index": place, "changed": changed, "count": count}
     # ── 횟수까지 받은 경우: 이름을 붙이고 그 사이클의 실행 흐름 줄을 N번 되풀이로(위 save_snapshot 한 기록 안에서) ──
     if wanted_name:
         engine.cycles[own]["name"] = get_unique_cycle_name(wanted_name, own)
     elif changed:
-        engine.cycles[own]["name"] = get_unique_cycle_name(f"되풀이: {first_name or original_name}", own)
+        engine.cycles[own]["name"] = get_unique_cycle_name(f"반복: {first_name or original_name}", own)
     if remainder is not None:
         engine.cycles[remainder]["name"] = get_unique_cycle_name(f"{original_name} 이어서", remainder)
     item = engine.global_sequence[place]
@@ -5940,9 +6233,9 @@ def isolate_cycle_step(req: CycleIsolateRequest):
         after.append("변수 조작")
     item["loop_mode"] = "count"
     item["loop_count"] = loop_count
-    note = f"이 사이클의 {'·'.join(after)}도 되풀이할 때마다 합니다 — 바꾸려면 ‘자세히’." if after else ""
-    what = "이 줄을" if count == 1 else f"고른 {count}줄을"
-    broadcast_status(f"{what} {loop_count}번 되풀이합니다.")
+    note = f"이 사이클의 {'·'.join(after)}도 반복할 때마다 합니다 — 변경하려면 ‘자세히’." if after else ""
+    what = "이 줄을" if count == 1 else f"선택한 {count}줄을"
+    broadcast_status(f"{what} {loop_count}번 반복합니다.")
     broadcast_state_update()
     return {"status": "isolated", "cycle_index": own, "sequence_index": place, "changed": True, "count": count,
             "loop_count": loop_count, "name": engine.cycles[own].get("name"),
@@ -5959,7 +6252,7 @@ def _merge_target(cycle_index):
         return "잘못된 사이클 인덱스", None, None
     places = _sequence_positions_of_cycle(cycle_index)
     if len(places) != 1:
-        return "이 사이클은 실행 순서에 한 번만 놓여 있어야 합칠 수 있습니다.", None, None
+        return "이 사이클은 실행 순서에 한 번만 놓여 있어야 병합할 수 있습니다.", None, None
     at = places[0]
     above = at - 1
     while above >= 0 and isinstance(engine.global_sequence[above], dict) \
@@ -5967,20 +6260,20 @@ def _merge_target(cycle_index):
         above -= 1                                   # 백그라운드 감시는 실행 흐름의 줄이 아니다
     upper = engine.global_sequence[above] if above >= 0 else None
     if not isinstance(upper, dict) or upper.get("type", "cycle") != "cycle":
-        return "바로 위가 사이클이 아니라서(기다리기이거나 맨 위) 합칠 수 없습니다.", None, None
+        return "바로 위가 사이클이 아니라서(대기 항목이거나 맨 위) 병합할 수 없습니다.", None, None
     upper_index = upper.get("cycle_index", 0)
     if not (isinstance(upper_index, int) and 0 <= upper_index < len(engine.cycles)) or upper_index == cycle_index:
         return "바로 위 사이클을 찾을 수 없습니다.", None, None
     if len(_sequence_positions_of_cycle(upper_index)) != 1 or _cycle_is_called_by_trigger(upper_index) \
             or _cycle_is_called_by_trigger(cycle_index):
-        return "두 사이클 중 하나가 다른 곳에서도 쓰여 합칠 수 없습니다. 왼쪽 '세부 편집'의 사이클·전체 실행 관리 탭에서 고치세요.", None, None
+        return "두 사이클 중 하나가 다른 곳에서도 사용돼 병합할 수 없습니다. 왼쪽 '세부 편집'의 사이클·전체 실행 관리 탭에서 수정하세요.", None, None
     a, b = engine.cycles[upper_index], engine.cycles[cycle_index]
     if not (_plain_run_item(upper) and _plain_run_item(engine.global_sequence[at])
             and _cycle_runs_once_in_order(a) and _cycle_runs_once_in_order(b)):
-        return ("반복·대기가 있는 사이클은 합치면 도는 횟수가 달라져 합칠 수 없습니다. "
-                "먼저 두 사이클의 '반복·대기 고치기'에서 한 번 실행·대기 없음으로 바꾸세요."), None, None
+        return ("반복·대기가 있는 사이클은 병합하면 실행되는 횟수가 달라져 병합할 수 없습니다. "
+                "먼저 두 사이클의 '반복·대기 수정'에서 한 번 실행·대기 없음으로 변경하세요."), None, None
     if _binding_key(a) != _binding_key(b):
-        return "두 사이클의 '창 안에서' 설정이 달라 합칠 수 없습니다. 같은 창으로 맞추거나 둘 다 끄세요.", None, None
+        return "두 사이클의 '창 안에서' 설정이 달라 병합할 수 없습니다. 같은 창으로 맞추거나 둘 다 끄세요.", None, None
     why = _order_change_refusal([upper_index, cycle_index])
     if why:
         return why, None, None
@@ -6004,7 +6297,7 @@ def merge_cycle_into_above(req: CycleMergeRequest):
     merged_index = upper_index - 1 if upper_index > req.cycle_index else upper_index
     if was_current:
         engine.current_cycle_idx = merged_index      # 새 액션은 합쳐진 사이클 끝에 들어간다
-    broadcast_status(f"사이클을 합쳤습니다: '{b_name}'의 줄이 '{a.get('name', '')}' 끝으로 갔습니다.")
+    broadcast_status(f"사이클을 병합했습니다: '{b_name}'의 줄이 '{a.get('name', '')}' 끝으로 갔습니다.")
     broadcast_state_update()
     return {"status": "merged", "index": merged_index}
 
@@ -6025,10 +6318,10 @@ def transfer_cycle_step(req: CycleStepTransferRequest):
         return {"status": "error", "message": "잘못된 사이클 인덱스"}
     src = engine.cycles[req.cycle_index].get("actions", [])
     if not (0 <= req.step_index < len(src)) or _step_kind(src[req.step_index]) in _STEP_MARKERS:
-        return {"status": "error", "message": "옮길 수 없는 줄입니다."}
+        return {"status": "error", "message": "이동할 수 없는 줄입니다."}
     for ci in (req.cycle_index, req.to_cycle_index):
         if str(engine.cycles[ci].get("action_order_str") or "").strip():
-            return {"status": "error", "message": "사용자 지정 순서로 실행되는 사이클이라 여기서 옮길 수 없습니다. 왼쪽 '세부 편집'의 사이클 관리 탭에서 고치세요."}
+            return {"status": "error", "message": "사용자 지정 순서로 실행되는 사이클이라 여기서 이동할 수 없습니다. 스크립트 모드에서 그 사이클의 order=를 삭제한 뒤 이동하세요."}
     save_snapshot()
     moving = sorted(_trigger_pair_indices(src, req.step_index)) if _step_kind(src[req.step_index]) == "trigger" else [req.step_index]
     block = [src[i] for i in moving]
@@ -6170,7 +6463,7 @@ def edit_cycle(req: CycleEditRequest):
                           else cycle.get("for_each_var"))
                 if not (wanted or "").strip():
                     return {"status": "error",
-                            "message": "목록마다 반복하려면 돌 목록이 든 변수를 정해야 합니다."}
+                            "message": "목록마다 반복하려면 반복할 목록이 저장된 변수를 정해야 합니다."}
                 # **세 변수가 겹치면 조용히 엉뚱해진다.** 실행 중에 서로 덮어쓰기 때문이다.
                 def _정해질값(필드):
                     새것 = getattr(req, 필드, None)
@@ -6182,25 +6475,38 @@ def edit_cycle(req: CycleEditRequest):
                 if 항목 == 목록:
                     return {"status": "error",
                             "message": f"목록 변수와 항목 변수가 둘 다 '{목록}'입니다. "
-                                       f"한 바퀴 돌 때마다 항목이 목록을 덮어써서, "
-                                       f"이 사이클을 두 번째로 돌 때는 목록에 마지막 항목 "
-                                       f"하나만 남습니다. 항목 변수에 다른 이름을 쓰세요."}
+                                       f"실행하는 동안 항목이 목록을 덮어쓰므로, "
+                                       f"항목 변수에 다른 이름을 사용하세요."}
                 if 번호 and 번호 == 항목:
                     return {"status": "error",
                             "message": f"항목 변수와 번호 변수가 둘 다 '{번호}'입니다. "
                                        f"번호가 항목을 덮어써서 ${{{번호}}}에는 항상 숫자만 "
-                                       f"담깁니다. 둘 중 하나에 다른 이름을 쓰세요."}
+                                       f"저장됩니다. 둘 중 하나에 다른 이름을 사용하세요."}
                 if 번호 and 번호 == 목록:
                     return {"status": "error",
                             "message": f"목록 변수와 번호 변수가 둘 다 '{목록}'입니다. "
-                                       f"번호가 목록을 덮어써서 이 사이클을 두 번째로 돌 때 "
-                                       f"목록을 잃습니다. 번호 변수에 다른 이름을 쓰세요."}
+                                       f"번호가 목록을 덮어써서 이 사이클을 두 번째로 실행할 때 "
+                                       f"목록을 잃습니다. 번호 변수에 다른 이름을 사용하세요."}
+        if req.window_binding is not None:      # 바꾸기 전에 본다 - 거절한 요청의 이름·반복만 바뀌지 않게
+            # 켜둔 바인딩에 창 제목이 없으면 **실행 시점에 절대 풀리지 않는다.**
+            # window_utils.resolve_window는 빈 제목을 "아무 창이나"로 읽는 것이 위험해서
+            # 아예 거절하는데(그 함수 주석 참고), 저장은 그대로 받아줬다. 그러면 실행할 때
+            # "바인딩된 창을 찾을 수 없습니다: ''"만 뜬다 - 프로그램은 멀쩡히 열려 있는데
+            # 따옴표 안이 비어 있어서 무엇이 잘못됐는지 알 길이 없다.
+            # 프로그램 이름은 같은 제목이 여럿일 때 좁히는 용도라 그것만으로는 부족하다
+            # (도움말: "창 제목(과 선택한 프로세스명)으로 창을 찾아").
+            _wb = req.window_binding or {}
+            if _wb.get("enabled") and not str(_wb.get("title_pattern") or "").strip():
+                return {"status": "error", "code": "window_binding_needs_title",
+                        "message": "‘창 안에서’를 켜려면 창 제목이 필요합니다. "
+                                   "프로그램 이름만으로는 창을 정할 수 없습니다 "
+                                   "(같은 프로그램의 창이 여러 개일 수 있습니다)."}
         save_snapshot()
         if req.name is not None:
-            if req.name == "":
+            if not req.name.strip():
                 cycle.pop("name", None)
             else:
-                cycle["name"] = get_unique_cycle_name(req.name, req.cycle_index)
+                cycle["name"] = get_unique_cycle_name(req.name.strip(), req.cycle_index)
         if req.loop_mode is not None:
             cycle["loop_mode"] = req.loop_mode
         for _f in ("for_each_var", "for_each_item_var", "for_each_index_var"):
@@ -6211,7 +6517,7 @@ def edit_cycle(req: CycleEditRequest):
                 cycle[_f] = _v.strip()
             else:
                 cycle.pop(_f, None)
-        # 담을 변수를 미리 만들어 둔다 - 값 담기·글자 손질·명령 실행이 하는 것과 같다.
+        # 담을 변수를 미리 만들어 둔다 - 변수에 값 저장·텍스트 가공·명령 실행이 하는 것과 같다.
         # 안 만들어 두면 매크로를 한 번 돌리기 전까지 변수 관리 탭에 안 보여서,
         # `${항목}`을 액션에 적으려는 사용자가 그런 변수가 있는지 알 길이 없다.
         if cycle.get("loop_mode") == "for_each":
@@ -6226,19 +6532,6 @@ def edit_cycle(req: CycleEditRequest):
         if req.interval_type is not None: cycle["interval_type"] = req.interval_type
         if req.intervals is not None: cycle["intervals"] = req.intervals
         if req.window_binding is not None:
-            # 켜둔 바인딩에 창 제목이 없으면 **실행 시점에 절대 풀리지 않는다.**
-            # window_utils.resolve_window는 빈 제목을 "아무 창이나"로 읽는 것이 위험해서
-            # 아예 거절하는데(그 함수 주석 참고), 저장은 그대로 받아줬다. 그러면 실행할 때
-            # "바인딩된 창을 찾을 수 없습니다: ''"만 뜬다 - 프로그램은 멀쩡히 열려 있는데
-            # 따옴표 안이 비어 있어서 무엇이 잘못됐는지 알 길이 없다.
-            # 프로그램 이름은 같은 제목이 여럿일 때 좁히는 용도라 그것만으로는 부족하다
-            # (도움말: "창 제목(과 선택한 프로세스명)으로 창을 찾아").
-            _wb = req.window_binding or {}
-            if _wb.get("enabled") and not str(_wb.get("title_pattern") or "").strip():
-                return {"status": "error", "code": "window_binding_needs_title",
-                        "message": "‘창 안에서’를 켜려면 창 제목이 필요합니다. "
-                                   "프로그램 이름만으로는 창을 정할 수 없습니다 "
-                                   "(같은 프로그램의 창이 여럿일 수 있습니다)."}
             cycle["window_binding"] = req.window_binding
         for _f in ("repeat_interval_mode", "repeat_interval", "repeat_interval_unit",
                    "repeat_interval_min", "repeat_interval_min_unit",
@@ -6247,7 +6540,7 @@ def edit_cycle(req: CycleEditRequest):
             _v = getattr(req, _f, None)
             if _v is not None:
                 cycle[_f] = _v
-        broadcast_status(f"사이클 수정됨: {cycle['name']}")
+        broadcast_status(f"사이클 수정됨: {cycle.get('name') or f'사이클 {req.cycle_index + 1}'}")
         broadcast_state_update()
         return {"status": "updated"}
     return {"status": "error", "message": "잘못된 인덱스"}
@@ -6277,10 +6570,13 @@ def convert_cycle_to_relative(req: ConvertToRelativeRequest):
     # 계산해 **저장**한다. 엉뚱한 창을 기준으로 잡으면 그 사이클의 좌표가 전부 어긋난
     # 채로 굳고, 되돌릴 길은 실행 취소뿐이다. F8 캡처와 달리 사용자가 대상 창을 보며
     # 누르는 것도 아니라 "맨 앞 창"이라는 근거도 없다. 제목을 좁히면 바로 풀린다.
-    말 = _ambiguous_window_message(wb, 맞는창, "바꿀지")
+    말 = _ambiguous_window_message(wb, 맞는창, "변경할지")
     if 말:
         return {"status": "error", "message": 말}
     info = 맞는창[0] if 맞는창 else None
+    if info and window_utils.is_minimized(info["hwnd"]):       # 자리가 (-32000, -32000)로 나온다
+        return {"status": "error",
+                "message": f"'창 안에서' 창 '{wb.get('title_pattern', '')}'이(가) 최소화돼 있어 좌표를 변환할 수 없습니다. 창을 연 뒤 다시 변환하세요."}
     rect = window_utils.get_client_rect_on_screen(info["hwnd"]) if info else None
     if not rect:
         return {"status": "error",
@@ -6337,7 +6633,7 @@ def convert_cycle_to_relative(req: ConvertToRelativeRequest):
                     ]
                 snaps = act.get("click_snaps")
                 if snaps and not isinstance(snaps, dict):
-                    raise ValueError("클릭 확인 그림")
+                    raise ValueError("클릭 확인 이미지")
                 if snaps and not isinstance(act.get("click_snap_slots"), (list, tuple)):
                     shifted_snaps = {}
                     for key, picture in snaps.items():
@@ -6347,7 +6643,7 @@ def convert_cycle_to_relative(req: ConvertToRelativeRequest):
                             try:
                                 x, y = int(x_text), int(y_text)
                             except ValueError:
-                                raise ValueError("클릭 확인 그림") from None
+                                raise ValueError("클릭 확인 이미지") from None
                             if key == engine._click_snap_key(button, x, y):
                                 key = engine._click_snap_key(button, x - left, y - top)
                         shifted_snaps[key] = picture
@@ -6355,12 +6651,13 @@ def convert_cycle_to_relative(req: ConvertToRelativeRequest):
         except ValueError as exc:
             name = act.get("name") or "액션"
             return {"status": "error", "message": f"‘{name}’의 {exc}을(를) 확인한 뒤 다시 변환하세요."}
-        updates.append((act, changes))
+        updates.append((aid, act, changes))
 
     if updates:
         save_snapshot()
-        for act, changes in updates:
+        for aid, act, changes in updates:
             act.update(changes)
+            _scenes.edit(aid, act, None)
     converted = len(updates)
 
     broadcast_status(f"{converted}개 액션을 창 기준 좌표로 변환했습니다")
@@ -6448,7 +6745,7 @@ def inspect_point(x: Optional[int] = None, y: Optional[int] = None,
 
 @app.get("/api/ocr/languages")
 def ocr_languages():
-    """이 PC가 화면의 한글을 읽을 수 있는지. 조건·찾아 클릭·값 담기 창이 **만들 때**
+    """이 PC가 화면의 한글을 읽을 수 있는지. 조건·화면 인식 클릭·변수에 값 저장 창이 **만들 때**
     미리 경고하려고 부른다 - 실행해 보고 안 걸린 뒤에 알면 이미 헛수고를 한 뒤다.
     판단은 macro_core.ocr_language_status 한 곳에서 한다(실행 중 안내와 같은 답).
 
@@ -6481,7 +6778,7 @@ def pick_window(timeout: float = 15.0, request: Request = None):
     def _on_mouse(event):
         if isinstance(event, mouse.ButtonEvent) and event.button == mouse.LEFT and event.event_type == mouse.DOWN:
             try:
-                mx, my = mouse.get_position()
+                mx, my = mouse_event_point(event, mouse)
                 hwnd = window_utils.window_from_point(mx, my)
                 info = window_utils.get_window_info(hwnd) if hwnd else None
                 if info:
@@ -6583,7 +6880,7 @@ class CycleTriggerAddRequest(BaseModel):
     change_order_loop_val: Optional[int] = None
     sequence_tasks: Optional[List[Dict[str, Any]]] = None
     after_sequence: Optional[str] = None     # 액션 하나 실행 뒤: resume | break_cycle | stop
-    check_once: Optional[bool] = None        # 🔀 갈림길: 기다리지 않고 한 번만 확인(맞으면/아니면)
+    check_once: Optional[bool] = None        # 🔀 조건 분기: 기다리지 않고 한 번만 확인(맞으면/아니면)
     nd_sequence_tasks: Optional[List[Dict[str, Any]]] = None   # '아니면 → 액션 하나 실행'
     nd_after_sequence: Optional[str] = None
     remote_alert_on_trigger: Optional[bool] = None
@@ -6672,6 +6969,13 @@ def add_trigger_to_cycle(req: CycleTriggerAddRequest):
             if req.target_step_index != -1 and req.target_step_index != new_index:
                 if 0 <= req.target_step_index < new_index:
                     _move_trigger_pair(steps, new_index, req.target_step_index)
+                    # 꺼 둔 녹화를 자르고 그 사이에 넣었으면 대기도 끈다 - 대기만 켜져 있으면 꺼 둔 자리에서 그림을 기다린다.
+                    around = steps[max(req.target_step_index - 1, 0):req.target_step_index] \
+                        + steps[req.target_step_index + 2:req.target_step_index + 3]
+                    if len(around) == 2 and all(
+                            isinstance(near, dict) and not _macro_core.step_is_enabled(near)
+                            and (engine.actions.get(near.get("action_id")) or {}).get("type") == "record" for near in around):
+                        step["enabled"] = False
             broadcast_status("사이클에 트리거 조립됨")
             broadcast_state_update()
             return {"status": "added"}
@@ -6698,9 +7002,9 @@ class CycleVarStepRequest(BaseModel):
 def _build_var_step(req: CycleVarStepRequest):
     name = (req.var_edit_name or "").strip()
     if not name:
-        return None, "바꿀 변수 이름을 적어 주세요."
+        return None, "변경할 변수 이름을 입력해 주세요."
     if any(ch.isspace() for ch in name):
-        return None, "변수 이름에는 띄어쓰기를 넣을 수 없습니다."
+        return None, "변수 이름에는 공백을 사용할 수 없습니다."
     op = req.var_edit_operator
     if op not in VAR_STEP_OPERATORS:
         return None, f"알 수 없는 변수 연산입니다: {op}"
@@ -6708,7 +7012,7 @@ def _build_var_step(req: CycleVarStepRequest):
     if op == "expr":
         expression = (req.var_edit_expression or "").strip()
         if not expression:
-            return None, "수식을 적어 주세요. 예: ${횟수} + 1"
+            return None, "수식을 입력해 주세요. 예: ${횟수} + 1"
         try:
             validate_variable_expression(expression)
         except VariableExpressionError as exc:
@@ -6731,7 +7035,7 @@ def add_var_step_to_cycle(req: CycleVarStepRequest):
         return {"status": "error", "message": error}
     save_snapshot()
     engine.cycles[req.cycle_index].setdefault("actions", []).append(step)
-    broadcast_status("사이클에 변수 조작 액션을 넣었습니다.")
+    broadcast_status("사이클에 변수 조작 액션을 추가했습니다.")
     broadcast_state_update()
     return {"status": "added"}
 
@@ -6755,7 +7059,7 @@ def edit_var_step_in_cycle(req: CycleVarStepRequest):
             step[key] = old[key]
     save_snapshot()
     steps[req.step_index] = step
-    broadcast_status("변수 조작 액션을 고쳤습니다.")
+    broadcast_status("변수 조작 액션을 수정했습니다.")
     broadcast_state_update()
     return {"status": "edited"}
 
@@ -6795,13 +7099,13 @@ def set_cycle_step_enabled(req: CycleStepEnabledRequest):
         if 0 <= req.step_index < len(steps):
             step = steps[req.step_index]
             if not isinstance(step, dict):
-                return {"status": "error", "message": "이 액션은 켜고 끌 수 없는 옛 형식입니다."}
+                return {"status": "error", "message": "이 액션은 켜고 끌 수 없는 이전 형식입니다."}
             save_snapshot()
             if req.enabled:
                 step.pop("enabled", None)
             else:
                 step["enabled"] = False
-            broadcast_status("액션을 다시 켰습니다." if req.enabled else "액션을 꺼두었습니다(삭제되지 않음).")
+            broadcast_status("액션을 다시 켰습니다." if req.enabled else "액션을 껐습니다(삭제되지 않음).")
             broadcast_state_update()
             return {"status": "ok", "enabled": req.enabled}
     return {"status": "error"}
@@ -6867,6 +7171,19 @@ def replace_cycle_steps(req: CycleStepsReplaceRequest):
 class ActionSplitRecordingRequest(BaseModel):
     cycle_index: int
     step_index: int
+    # 보냈을 때만 견준다 - 누르는 사이 줄이 밀렸거나 다른 매크로가 열렸으면 자리 번호가 다른 녹화를 가리킨다.
+    action_id: Optional[str] = None
+    opened_seq: Optional[StrictInt] = None
+
+
+def _split_row_changed(req):
+    """나누려던 그 녹화가 그 자리에 없으면 사용자에게 보일 답, 맞으면 None."""
+    steps = engine.cycles[req.cycle_index].get("actions", []) if 0 <= req.cycle_index < len(engine.cycles) else []
+    step = steps[req.step_index] if 0 <= req.step_index < len(steps) else None
+    there = step.get("action_id") if isinstance(step, dict) else step
+    if (req.opened_seq in (None, _OPENED_SEQ[0])) and req.action_id in (None, there):
+        return None
+    return {"status": "error", "message": "분리하려던 녹화의 위치가 변경됐습니다. 목록을 확인하고 다시 분리하세요."}
 
 @app.post("/api/action/split_recording")
 @_record_review_document_change()
@@ -6876,6 +7193,10 @@ def split_recording(req: ActionSplitRecordingRequest):
     MacroEngine.split_record_action. Opt-in (a button next to the step, not automatic on
     recording stop) so it never changes existing recording behavior unless the user asks for it;
     undo/redo (save_snapshot) covers reversibility."""
+    if changed := _split_row_changed(req):
+        return changed
+    if engine._runs_in_custom_order(req.cycle_index):
+        return {"status": "error", "message": engine.CUSTOM_ORDER_REFUSAL}
     before = _capture_snapshot()
     result = engine.split_record_action(req.cycle_index, req.step_index)
     if not result:
@@ -6886,11 +7207,37 @@ def split_recording(req: ActionSplitRecordingRequest):
     # 보고도 원인을 이 버튼과 잇지 못한다.
     꼬리 = ""
     if result.get("carried"):
-        꼬리 += f" ({', '.join(result['carried'])}은(는) 그대로 옮겼습니다)"
+        꼬리 += f" ({', '.join(result['carried'])}은(는) 그대로 이동했습니다)"
     if result.get("dropped"):
-        꼬리 += f" — {', '.join(result['dropped'])}은(는) 옮길 자리가 없어 빠졌습니다"
+        꼬리 += f" — {', '.join(result['dropped'])}은(는) 이동할 위치가 없어 빠졌습니다"
     broadcast_status(
         f"화면 녹화가 {result['group_count']}개 동작으로 분할됨: {result['label']}{꼬리}")
+    broadcast_state_update()
+    return {"status": "split", **result}
+
+class ActionSplitRecordingAtRequest(ActionSplitRecordingRequest):
+    at: int
+
+
+@app.post("/api/action/split_recording_at")
+@_record_review_document_change()
+def split_recording_at(req: ActionSplitRecordingAtRequest):
+    """녹화 편집기의 '지운 자리'에서 녹화를 앞뒤 둘로 나눈다(MacroEngine.split_record_action_at).
+    사용자가 그 사이에 기다리기·AI 판단을 넣을 수 있게 하는 것이 목적이다. 되돌리기(save_snapshot)로 돌아간다."""
+    if changed := _split_row_changed(req):
+        return changed
+    before = _capture_snapshot()
+    result, refusal = engine.split_record_action_at(req.cycle_index, req.step_index, req.at)
+    if not result:
+        return {"status": "error", "message": refusal or "녹화를 분리하지 못했습니다."}
+    # 장면 사진도 앞뒤 녹화에 나눠 잇는다(2026-12-22). 빠져 있어서 자르기만 하면 뒤 녹화의 장면이 사라졌다.
+    aid = result["source_id"]
+    _scenes.split_wait_links(aid, before["actions"][aid], result, req.at, engine.actions)
+    save_snapshot(before)
+    if result["retry_moved"]:
+        broadcast_status(f"녹화를 분리함: '{result['head_name']}' / '{result['tail_name']}' (성공 확인은 뒤 녹화에 남겼습니다)")
+    else:
+        broadcast_status(f"녹화를 분리함: '{result['head_name']}' / '{result['tail_name']}'")
     broadcast_state_update()
     return {"status": "split", **result}
 
@@ -6908,6 +7255,9 @@ def test_run_action(req: ActionTestRunRequest):
     """액션 하나만 1회 실행. 실제 입력이 나가므로 별도 스레드에서 돌린다 - 화면 녹화처럼
     긴 액션이면 HTTP 요청이 그 시간만큼 붙잡히기 때문. 결과는 상태 메시지로 알린다."""
     with _RUN_START_LOCK:
+        if recording_media.preview_open():
+            return {"status": "error", "reason": "input_busy",
+                    "message": "장면 미리보기를 닫은 뒤 매크로를 실행하세요."}
         if _any_macro_running():
             return {"status": "error", "reason": "input_busy",
                     "message": "매크로 또는 다른 액션 테스트가 실행 중입니다."}
@@ -6916,7 +7266,7 @@ def test_run_action(req: ActionTestRunRequest):
                     "message": "녹화 준비 또는 녹화 중에는 테스트할 수 없습니다."}
         if _coordinate_capture_active():
             return {"status": "error", "reason": "capture_active",
-                    "message": "좌표·키 입력 캡처 중에는 액션을 테스트할 수 없습니다. ESC로 캡처를 끝내세요."}
+                    "message": "좌표·키 입력 캡처 중에는 액션을 테스트할 수 없습니다. ESC로 캡처를 종료하세요."}
         auxiliary_conflict = _auxiliary_input_conflict()
         if auxiliary_conflict:
             reason, message = auxiliary_conflict
@@ -6992,7 +7342,7 @@ class ActionCreateRequest(BaseModel):
     use_fixed_position: Optional[bool] = None
     buttons: Optional[list] = None  # per-point button for a "multi" action (block mode's BTN field)
     input_mode: Optional[str] = None  # "background" = 창에 직접 메시지 전송 (기능 #2)
-    # "찾아 클릭"(find_click): 실행 시점에 화면에서 이미지/텍스트를 찾아 그 위치를 클릭.
+    # "화면 인식 클릭"(find_click): 실행 시점에 화면에서 이미지/텍스트를 찾아 그 위치를 클릭.
     target_type: Optional[str] = None       # "image" | "text"
     images: Optional[List[str]] = None      # base64 PNG 목록(조건과 동일 형식)
     texts: Optional[List[str]] = None
@@ -7036,6 +7386,21 @@ def _validated_request_coords(raw_coords):
             return None
         result.append((x, y))
     return result
+
+
+def _coords_from_text(points):
+    """글자로 적힌 숫자 좌표("10")를 숫자로 바꾼다. 옛 파일의 그런 좌표도 재생은 하는데 편집한 뒤 저장이 늘 거절됐다."""
+    result = []
+    for point in points:
+        written = isinstance(point, (list, tuple)) and any(isinstance(n, str) for n in point)
+        pair = MacroEngine._saved_coordinate_pair(point) if written else None
+        result.append([int(n) if n.is_integer() else n for n in pair] if pair else point)
+    return result
+
+
+def _bad_input_number(values, validate):
+    """validate가 거절한 목록에서 처음 틀린 것이 몇 번째 입력인지. 입력이 하나뿐이면 0(자리를 말하지 않는다)."""
+    return next((i for i, value in enumerate(values, 1) if validate([value]) is None), 0) if len(values) > 1 else 0
 
 
 def _validated_request_paths(raw_paths):
@@ -7097,7 +7462,7 @@ FIND_CLICK_OPTIONS = {
     "target_type": (("image", "text"), "대상 종류"),
     "click_mode": (("best", "all"), "클릭 방식"),
     "click_button": (("left", "right", "middle"), "마우스 버튼"),
-    "not_found_action": (("skip", "stop"), "못 찾았을 때 동작"),
+    "not_found_action": (("skip", "stop"), "찾지 못했을 때 동작"),
     "repeat_mode": (("once", "duration"), "반복 방식"),
 }
 
@@ -7152,8 +7517,8 @@ def _retry_settings_error(req):
             and (engine.conditions[cond_index] or {}).get("cond_type") == "agent"):
         # 재시도는 조건을 되풀이해 살펴본다. AI 판단은 그렇게 쓸 수 없어 늘 '못 찾음'이 되고,
         # 그러면 액션을 최대 횟수만큼 되풀이한다(보내기·결제라면 사고다).
-        return ("AI 판단 조건은 재시도의 성공 확인에 쓸 수 없습니다 - 화면에서 확인할 수 있는 "
-                "이미지·글자·변수 조건을 고르세요.")
+        return ("AI 판단 조건은 재시도의 성공 확인에 사용할 수 없습니다 - 화면에서 확인할 수 있는 "
+                "이미지·텍스트·변수 조건을 선택하세요.")
     retry_expect = getattr(req, "retry_expect", None)
     if retry_expect is not None and retry_expect not in RETRY_EXPECT_VALUES:
         return f"알 수 없는 성공 확인 방식입니다: {retry_expect}"
@@ -7183,10 +7548,10 @@ def _key_input_error(req):
       반대 방향으로 굴렀다."""
     if req.modifiers is not None:
         if not isinstance(req.modifiers, list) or not all(isinstance(m, str) for m in req.modifiers):
-            return "보조키는 글자 목록이어야 합니다(예: [\"ctrl\", \"shift\"])."
+            return "보조키는 텍스트 목록이어야 합니다(예: [\"ctrl\", \"shift\"])."
         bad = [m for m in req.modifiers if m.strip().lower() not in KEY_MODIFIERS]
         if bad:
-            return f"보조키는 ctrl/shift/alt만 쓸 수 있습니다: {', '.join(bad)}"
+            return f"보조키는 ctrl/shift/alt만 사용할 수 있습니다: {', '.join(bad)}"
     if req.scroll_amount is not None and req.scroll_amount < 1:
         return f"스크롤 양은 1 이상이어야 합니다(방향은 위/아래로 정합니다): {req.scroll_amount}"
     return None
@@ -7247,7 +7612,7 @@ class NewActionRequest(BaseModel):
 
 
 class FindClickCreateRequest(NewActionRequest):
-    """"찾아 클릭" 액션을 사이클에 만든다. attach_trigger가 True면, 같은 대상을 감시하는
+    """"화면 인식 클릭" 액션을 사이클에 만든다. attach_trigger가 True면, 같은 대상을 감시하는
     조건+트리거 스텝을 액션 바로 앞에 함께 만들어 "화면에 뜰 때까지 대기 → 클릭"이 기본으로
     동작하게 한다(사용자 설계). 트리거의 대상과 클릭의 대상은 별개 필드라, 나중에 '다른 게
     뜨면 → 이걸 클릭'처럼 분리해 쓸 수도 있다."""
@@ -7327,8 +7692,8 @@ class ActionPlacementRequest(BaseModel):
 def set_action_placement(req: ActionPlacementRequest):
     """새 액션을 지금 사이클에 넣을지(기본 넣음). 저장 파일에 남지 않는 이번 실행만의 설정이다."""
     engine.place_new_actions = bool(req.place)
-    broadcast_status("새 액션을 지금 사이클 끝에 넣습니다" if req.place
-                     else "새 액션은 사이클에 넣지 않고 액션 탭에만 만듭니다")
+    broadcast_status("새 액션을 현재 사이클 끝에 추가합니다" if req.place
+                     else "새 액션은 사이클에 추가하지 않고 액션 탭에만 만듭니다")
     broadcast_state_update()
     return {"status": "ok", "place": engine.place_new_actions}
 
@@ -7351,13 +7716,13 @@ def parse_key_text(text):
     raw = " ".join(str(text or "").split()).lower().replace(" + ", "+")
     parts = [_KEY_WORD_ALIASES.get(p.strip(), p.strip()) for p in raw.split("+") if p.strip()]
     if not parts:
-        return None, None, "누를 키를 적어 주세요. 예: ctrl+s, enter, f5"
+        return None, None, "누를 키를 입력해 주세요. 예: ctrl+s, enter, f5"
     *mods, key = parts
     bad = [m for m in mods if m not in KEY_MODIFIERS]
     if bad:
-        return None, None, f"함께 누르는 키는 ctrl·shift·alt만 쓸 수 있습니다: {', '.join(bad)}"
+        return None, None, f"함께 누르는 키는 ctrl·shift·alt만 사용할 수 있습니다: {', '.join(bad)}"
     if key in KEY_MODIFIERS:
-        return None, None, "ctrl·shift·alt만 적었습니다 - 함께 누를 키도 적어 주세요(예: ctrl+s)."
+        return None, None, "ctrl·shift·alt만 적었습니다 - 함께 누를 키도 입력해 주세요(예: ctrl+s)."
     key = normalize_key_name(key)
     try:
         import keyboard
@@ -7380,7 +7745,7 @@ def create_key(req: KeyCreateRequest):
     action["key"] = key
     if mods:
         action["modifiers"] = mods
-    # 이름을 비우면 '키보드키'가 아니라 누르는 키 그대로("Ctrl+S") - 목록에서 무슨 키인지 보이게.
+    # 이름을 비우면 '키보드'가 아니라 누르는 키 그대로("Ctrl+S") - 목록에서 무슨 키인지 보이게.
     label = "+".join([m.capitalize() for m in mods] + [key.upper() if len(key) == 1 else key.capitalize()])
     action["name"] = get_unique_action_name(req.name or label, aid)
     engine.invalidate_action_name_cache()
@@ -7410,7 +7775,7 @@ def create_paste(req: PasteCreateRequest):
     if req.source == "file" and not path:
         return {"status": "error", "message": "붙여넣을 파일 경로가 필요합니다."}
     if req.source == "text" and not text:
-        return {"status": "error", "message": "붙여넣을 글자가 필요합니다."}
+        return {"status": "error", "message": "붙여넣을 텍스트가 필요합니다."}
     encoding = (req.encoding or "utf-8-sig").strip()
     if encoding not in PASTE_ENCODINGS:
         return {"status": "error",
@@ -7520,13 +7885,13 @@ def _ui_element_fields(req: UiElementRequest):
     if req.op not in UI_ELEMENT_OPS:
         return None, f"알 수 없는 동작입니다: {req.op}"
     if not role:
-        return None, "요소 종류(예: 단추, 편집)를 적어 주세요."
+        return None, "요소 종류(예: 단추, 편집)를 입력해 주세요."
     if not name and not element_id:
-        return None, "요소 이름을 적어 주세요. 이름이 없는 요소만 ID로 찾을 수 있습니다."
+        return None, "요소 이름을 입력해 주세요. 이름이 없는 요소만 ID로 찾을 수 있습니다."
     if req.not_found_action not in UI_ELEMENT_NOT_FOUND:
-        return None, f"알 수 없는 '못 찾으면' 설정입니다: {req.not_found_action}"
+        return None, f"알 수 없는 '찾지 못하면' 설정입니다: {req.not_found_action}"
     if not (0 < req.timeout <= 120):
-        return None, "기다릴 시간은 0초보다 크고 120초 이하여야 합니다."
+        return None, "대기 시간은 0초보다 크고 120초 이하여야 합니다."
     fields = {"op": req.op, "element_role": role, "element_name": name, "element_id": element_id,
               "timeout": float(req.timeout), "timeout_unit": "s", "not_found_action": req.not_found_action,
               "value": (req.value or "") if req.op == "set_value" else None}
@@ -7571,7 +7936,7 @@ def create_ui_element(req: UiElementRequest):
 def edit_ui_element(req: UiElementRequest):
     action = engine.actions.get(req.action_id or "")
     if not action or action.get("type") != "ui_element":
-        return {"status": "error", "message": "고칠 앱 요소 액션을 찾지 못했습니다."}
+        return {"status": "error", "message": "수정할 앱 요소 액션을 찾지 못했습니다."}
     fields, error = _ui_element_fields(req)
     if error:
         return {"status": "error", "message": error}
@@ -7600,9 +7965,9 @@ class CaptureValueCreateRequest(NewActionRequest):
     format: Optional[str] = None                      # source=timestamp
     search_regions: Optional[List[List[int]]] = None  # screen_text / qr / barcode
     on_multiple: Optional[str] = None                 # qr / barcode: first | all
-    # 못 읽으면: stop(새 값 담기의 기본 - 앞 행 값으로 입력하지 않게, 4차 점검 A5) | continue | ask
+    # 못 읽으면: stop(새 변수에 값 저장의 기본 - 앞 행 값으로 입력하지 않게, 4차 점검 A5) | continue | ask
     on_error: Optional[str] = None
-    # 화면 글자의 줄: lines(새 값 담기의 기본) | joined(한 줄로) | table(칸은 탭) - 4차 점검 D2
+    # 화면 글자의 줄: lines(새 변수에 값 저장의 기본) | joined(한 줄로) | table(칸은 탭) - 4차 점검 D2
     ocr_layout: Optional[str] = None
 
 
@@ -7612,7 +7977,7 @@ def create_capture_value(req: CaptureValueCreateRequest):
         return {"status": "error", "message": "잘못된 사이클 인덱스"}
     var_name = (req.var_name or "").strip()
     if not var_name:
-        return {"status": "error", "message": "값을 담을 변수 이름이 필요합니다."}
+        return {"status": "error", "message": "값을 저장할 변수 이름이 필요합니다."}
     if req.source not in CAPTURE_SOURCES:
         return {"status": "error",
                 "message": f"알 수 없는 값 출처입니다: {req.source}"}
@@ -7667,7 +8032,7 @@ class LaunchCreateRequest(NewActionRequest):
     path: str
     args: Optional[str] = None
     name: Optional[str] = None
-    # 🪟 창이 뜰 때까지 기다리기(초, 0·없음 = 기다리지 않음), 기다릴 창 제목에 든 글(비우면 새로 뜬 창), 안 뜨면
+    # 🪟 창 표시 대기(초, 0·없음 = 기다리지 않음), 기다릴 창 제목에 든 글(비우면 새로 뜬 창), 안 뜨면
     wait_window: Optional[float] = None
     wait_title: Optional[str] = None
     on_error: Optional[str] = None
@@ -7680,7 +8045,7 @@ def _launch_wait_error(req):
     """프로그램 실행의 창 기다리기 값 검사 - 만들기와 수정이 함께 쓴다."""
     wait = getattr(req, "wait_window", None)
     if wait is not None and not (0 <= wait <= LAUNCH_WAIT_MAX_SECONDS):
-        return f"창을 기다릴 시간은 0~{LAUNCH_WAIT_MAX_SECONDS:g}초로 적어 주세요: {wait:g}"
+        return f"창을 기다릴 시간은 0~{LAUNCH_WAIT_MAX_SECONDS:g}초로 입력해 주세요: {wait:g}"
     return None
 
 
@@ -7757,11 +8122,11 @@ def _managed_browser_target_error(op, kind, value, role):
     if op not in BROWSER_OPS_NEED_SELECTOR:
         return None
     if kind not in MANAGED_TARGET_KINDS:
-        return "대상을 찾는 방법을 골라 주세요."
+        return "대상을 찾는 방법을 선택해 주세요."
     if not str(value or "").strip() and not managed_name_optional(op, kind):
-        return "찾을 대상(버튼 이름·글자 등)을 적어 주세요."
+        return "찾을 대상(버튼 이름·텍스트 등)을 입력해 주세요."
     if kind == "role" and not str(role or "").strip():
-        return "무엇인지(버튼·링크·입력칸 등)를 골라 주세요."
+        return "무엇인지(버튼·링크·입력란 등)를 선택해 주세요."
     return None
 
 
@@ -7801,7 +8166,7 @@ def _validate_browser(req):
         return f"알 수 없는 브라우저 방식입니다: {backend}"
     if backend in SEMANTIC_BROWSER_BACKENDS:
         if req.op not in MANAGED_BROWSER_OPS:
-            return "RUNNIVE가 여는 브라우저에서는 자바스크립트 실행을 쓸 수 없습니다."
+            return "RUNNIVE가 여는 브라우저에서는 자바스크립트 실행을 사용할 수 없습니다."
         problem = _managed_browser_target_error(req.op, req.target_kind, req.target_value, req.target_role)
         if problem:
             return problem
@@ -7812,7 +8177,7 @@ def _validate_browser(req):
     if req.op == "eval" and not (req.script or "").strip():
         return "실행할 스크립트가 필요합니다."
     if req.op in ("read", "exists", "eval") and not (req.var_name or "").strip():
-        return "결과를 담을 변수 이름이 필요합니다."
+        return "결과를 저장할 변수 이름이 필요합니다."
     if req.port is not None and not (1 <= req.port <= 65535):
         return f"디버깅 포트가 올바르지 않습니다: {req.port}"
     if req.timeout is not None and req.timeout <= 0:
@@ -7876,7 +8241,7 @@ def create_browser(req: BrowserCreateRequest):
 
 # 창 동작 목록은 엔진의 것 하나를 쓴다(.ams 해석기도 같다) - 예전엔 세 곳에 따로 적혀 있었다.
 WINDOW_OPS = MacroEngine.WINDOW_OPS
-# ⏳ 창이 뜰 때까지 기다리기의 제한 시간(초) - 프로그램 실행의 창 기다리기와 같은 끝(600초).
+# ⏳ 창 표시 대기의 제한 시간(초) - 프로그램 실행의 창 기다리기와 같은 끝(600초).
 WINDOW_WAIT_DEFAULT_SECONDS = MacroEngine.WINDOW_WAIT_DEFAULT_SECONDS
 PROCESS_OPS = ("running", "wait_exit", "kill")
 # 결과를 변수에 담는 동작. 강제 종료는 담을 것이 없다.
@@ -7895,7 +8260,7 @@ class WindowCtlCreateRequest(NewActionRequest):
     y: Optional[int] = None
     width: Optional[int] = None
     height: Optional[int] = None
-    # ⏳ op=wait(창이 뜰 때까지 기다리기): 제한 시간(초, 기본 10·최대 600)과 끝내 안 뜨면 어떻게 할지.
+    # ⏳ op=wait(창 표시 대기): 제한 시간(초, 기본 10·최대 600)과 끝내 안 뜨면 어떻게 할지.
     timeout: Optional[float] = None
     on_error: Optional[str] = None
 
@@ -7903,7 +8268,7 @@ class WindowCtlCreateRequest(NewActionRequest):
 def _window_wait_error(timeout):
     """창 기다리기 제한 시간 검사 - 만들기와 고치기가 같은 말을 쓴다."""
     if timeout is not None and not (0 < timeout <= LAUNCH_WAIT_MAX_SECONDS):
-        return f"창을 기다릴 시간은 0보다 크고 {LAUNCH_WAIT_MAX_SECONDS:g}초 이하로 적어 주세요: {timeout:g}"
+        return f"창을 기다릴 시간은 0보다 크고 {LAUNCH_WAIT_MAX_SECONDS:g}초 이하로 입력해 주세요: {timeout:g}"
     return None
 
 
@@ -7920,7 +8285,7 @@ def create_window_ctl(req: WindowCtlCreateRequest):
     if req.op == "wait":
         if req.target != "match":
             return {"status": "error",
-                    "message": "창이 뜰 때까지 기다리기는 창 제목이나 프로그램 이름으로 찾습니다."}
+                    "message": "창 표시 대기는 창 제목이나 프로그램 이름으로 찾습니다."}
         if not title and not process:
             return {"status": "error",
                     "message": "기다릴 창의 제목이나 프로그램 이름 중 하나는 필요합니다."}
@@ -7940,7 +8305,7 @@ def create_window_ctl(req: WindowCtlCreateRequest):
     action["target"] = req.target
     if req.name or req.op == "wait":
         # 기다리기는 '창 크기·위치 조절 3'이 아니라 하는 일을 이름으로 단다(목록·실행 기록에 보이는 이름).
-        action["name"] = get_unique_action_name(req.name or "창 뜨기 기다리기", aid)
+        action["name"] = get_unique_action_name(req.name or "창 표시 대기", aid)
         engine.invalidate_action_name_cache()
     if req.op == "wait":
         action["timeout"] = float(req.timeout) if req.timeout is not None else WINDOW_WAIT_DEFAULT_SECONDS
@@ -7991,7 +8356,7 @@ def create_process_ctl(req: ProcessCtlCreateRequest):
     if not (req.process_name or "").strip():
         return {"status": "error", "message": "프로그램 이름이 필요합니다 (예: notepad.exe)."}
     if req.op == "running" and not (req.var_name or "").strip():
-        return {"status": "error", "message": "결과를 담을 변수 이름이 필요합니다."}
+        return {"status": "error", "message": "결과를 저장할 변수 이름이 필요합니다."}
     if req.timeout is not None and req.timeout <= 0:
         return {"status": "error", "message": "제한 시간은 0보다 커야 합니다."}
     if req.on_error and req.on_error not in COMMAND_ON_ERROR:
@@ -8101,7 +8466,7 @@ def create_notify(req: NotifyCreateRequest):
     if not (0 <= req.cycle_index < len(engine.cycles)):
         return {"status": "error", "message": "잘못된 사이클 인덱스"}
     if not (req.message or "").strip():
-        return {"status": "error", "message": "보낼 문구가 필요합니다."}
+        return {"status": "error", "message": "전송할 문구가 필요합니다."}
     save_snapshot()
 
     aid = engine._create_action_entry("notify", [])
@@ -8128,7 +8493,7 @@ def create_notify(req: NotifyCreateRequest):
 
 
 FILE_OPS = ("exists", "copy", "move", "delete", "mkdir", "read", "write",
-            "append", "append_row", "list", "size")
+            "append", "append_row", "replace", "list", "size")
 FILE_LIST_KINDS = ("files", "folders", "both", "newest")
 FILE_ON_ERROR = ("continue", "stop", "ask")
 # 목적지가 있어야 뜻이 통하는 작업. 없이 만들면 실행할 때에야 실패한다.
@@ -8145,7 +8510,7 @@ class FileOpCreateRequest(NewActionRequest):
     op: str
     path: str
     name: Optional[str] = None
-    # 목적지는 `dest`다. `target`(창 닫기의 대상 종류)이나 `pattern`(글자 손질의
+    # 목적지는 `dest`다. `target`(창 닫기의 대상 종류)이나 `pattern`(텍스트 가공의
     # 정규식)과 칸을 나눠 쓰면 액션을 고칠 때 한쪽 검사가 다른 쪽에 걸린다.
     dest: Optional[str] = None
     var_name: Optional[str] = None
@@ -8159,6 +8524,8 @@ class FileOpCreateRequest(NewActionRequest):
     full_path: Optional[bool] = None
     on_error: Optional[str] = None
     csv_header: Optional[str] = None      # 표에 한 줄 더하기: 파일이 없을 때 먼저 쓸 머리글(한 줄에 한 칸) - 4차 점검 D3
+    find: Optional[str] = None            # 글자 바꾸기: 찾을 글자(새 글자는 content)
+    replace_all: Optional[bool] = None
 
 
 def _validate_file_op(req):
@@ -8171,21 +8538,23 @@ def _validate_file_op(req):
     if req.op in FILE_OPS_NEED_TARGET and not (req.dest or "").strip():
         return "복사·이동에는 목적지 경로가 필요합니다."
     if req.op in FILE_OPS_RETURN_VALUE and not (req.var_name or "").strip():
-        return "결과를 담을 변수 이름이 필요합니다."
+        return "결과를 저장할 변수 이름이 필요합니다."
     if req.encoding and req.encoding not in MacroEngine.FILE_ENCODINGS:
         return f"알 수 없는 인코딩입니다: {req.encoding}"
     if req.list_kind and req.list_kind not in FILE_LIST_KINDS:
         return f"알 수 없는 목록 종류입니다: {req.list_kind}"
     if req.on_error and req.on_error not in FILE_ON_ERROR:
         return f"알 수 없는 실패 시 동작입니다: {req.on_error}"
+    if req.op == "replace" and not req.find:
+        return "파일에서 찾을 텍스트가 필요합니다."
     if req.op == "append_row" and not (req.content or "").strip():
-        return "더할 칸을 적어 주세요(한 줄에 한 칸)."
+        return "추가할 열을 입력해 주세요(한 줄에 한 열)."
     # 전체 경로가 아니면 실행할 때 엉뚱한 폴더 기준이 된다 - 만들 때 알린다(${변수}가 든 경로는 실행 때 본다).
     for value, what in ((req.path, "대상"), (req.dest, "목적지")):
         text = (value or "").strip()
         if text and "${" not in text and not os.path.isabs(MacroEngine.resolve_user_path(text)):
             return (f"{what} 경로 '{text}'는 전체 경로가 아닙니다. '바탕화면\\보고서'처럼 바탕화면·문서·다운로드로 "
-                    f"시작하거나 'C:\\작업\\보고서.xlsx'처럼 드라이브부터 적으세요.")
+                    f"시작하거나 'C:\\작업\\보고서.xlsx'처럼 드라이브부터 입력하세요.")
     return None
 
 
@@ -8206,7 +8575,8 @@ def create_file_op(req: FileOpCreateRequest):
         action["name"] = get_unique_action_name(req.name, aid)
         engine.invalidate_action_name_cache()
     for field in ("dest", "content", "encoding", "overwrite", "permanent",
-                  "recursive", "name_pattern", "list_kind", "full_path", "on_error", "csv_header"):
+                  "recursive", "name_pattern", "list_kind", "full_path", "on_error", "csv_header",
+                  "find", "replace_all"):
         value = getattr(req, field)
         if value not in (None, ""):
             action[field] = value
@@ -8232,7 +8602,7 @@ def create_file_op(req: FileOpCreateRequest):
     return {"status": "created", "action_id": aid}
 
 
-COMMAND_SHELLS = ("powershell", "cmd")
+COMMAND_SHELLS = MacroEngine.COMMAND_SHELLS
 COMMAND_ON_ERROR = ("continue", "stop", "ask")
 
 
@@ -8314,7 +8684,7 @@ TEXT_EDIT_NO_MATCH = ("keep", "empty", "stop")
 class TextEditCreateRequest(NewActionRequest):
     """✂️ 이미 가진 글자를 손봐서 변수에 담는 액션.
 
-    값 담기(CaptureValueCreateRequest)와 나란한 짝이라 모양도 같게 두었다 - 그쪽은
+    변수에 값 저장(CaptureValueCreateRequest)과 나란한 짝이라 모양도 같게 두었다 - 그쪽은
     바깥에서 가져오고 이쪽은 가진 것을 손본다. 연산을 액션 종류로 쪼개지 않고 op로
     고르게 한 이유도 같다(macro_core._capture_value 주석 참고)."""
     cycle_index: int
@@ -8342,16 +8712,16 @@ def create_text_edit(req: TextEditCreateRequest):
         return {"status": "error", "message": "잘못된 사이클 인덱스"}
     var_name = (req.var_name or "").strip()
     if not var_name:
-        return {"status": "error", "message": "결과를 담을 변수 이름이 필요합니다."}
+        return {"status": "error", "message": "결과를 저장할 변수 이름이 필요합니다."}
     if req.op not in TEXT_EDIT_OPS:
-        return {"status": "error", "message": f"알 수 없는 글자 연산입니다: {req.op}"}
+        return {"status": "error", "message": f"알 수 없는 텍스트 연산입니다: {req.op}"}
     if req.on_no_match and req.on_no_match not in TEXT_EDIT_NO_MATCH:
         return {"status": "error",
-                "message": f"알 수 없는 '못 찾았을 때' 동작입니다: {req.on_no_match}"}
+                "message": f"알 수 없는 '찾지 못했을 때' 동작입니다: {req.on_no_match}"}
     if req.op in ("replace", "count") and not (req.find or "").strip():
-        return {"status": "error", "message": "찾을 글자가 필요합니다."}
+        return {"status": "error", "message": "찾을 텍스트가 필요합니다."}
     if req.op == "extract" and not (req.pattern or "").strip():
-        return {"status": "error", "message": "뽑아낼 정규식이 필요합니다."}
+        return {"status": "error", "message": "추출할 정규식이 필요합니다."}
     if req.op == "split" and req.index and str(req.index).lower() != "all":
         try:
             int(req.index)
@@ -8386,7 +8756,7 @@ def create_text_edit(req: TextEditCreateRequest):
         if value is not None:
             action[field] = value
 
-    # 담을 변수가 아직 없으면 만들어 둔다(값 담기와 같은 이유 - 변수 탭에서 안 보이면
+    # 담을 변수가 아직 없으면 만들어 둔다(변수에 값 저장과 같은 이유 - 변수 탭에서 안 보이면
     # "값이 어디 갔지"가 된다).
     if var_name not in engine.variables:
         engine.variables[var_name] = ""
@@ -8418,12 +8788,12 @@ def create_find_click(req: FindClickCreateRequest):
 
     has_target = bool(req.images) if req.target_type == "image" else bool(req.texts)
     if not has_target:
-        # 대상 없는 "찾아 클릭"은 만들 수 있어도 쓸모가 없고, **내보냈다 다시 읽을 수도
+        # 대상 없는 "화면 인식 클릭"은 만들 수 있어도 쓸모가 없고, **내보냈다 다시 읽을 수도
         # 없다**: .ams 파서가 "찾을 이미지 파일 이름이 필요합니다"로 거절해 그 매크로
         # 파일 전체가 안 열린다. 여기서 has_target을 이미 계산해 트리거를 건너뛰면서도
         # 액션은 그대로 만들고 있었다 - 없다는 것을 알면서 만든 셈이다.
         return {"status": "error", "code": "missing_target",
-                "message": "찾을 이미지 또는 글자를 하나 이상 지정하세요."}
+                "message": "찾을 이미지 또는 텍스트를 하나 이상 지정하세요."}
     save_snapshot()
     cyc = engine.cycles[req.cycle_index]
     cyc.setdefault("actions", [])
@@ -8485,8 +8855,8 @@ def create_find_click(req: FindClickCreateRequest):
         "loop_mode": "count", "loop_count": 1, "loop_duration": 60.0, "loop_duration_unit": "s",
     }, place=req.place)
 
-    broadcast_status("찾아 클릭 액션 생성됨" + ("  (등장 대기 트리거 포함)" if cond_index is not None else "")
-                     + ("" if placing else "  (사이클에 넣지 않음)"))
+    broadcast_status("화면 인식 클릭 액션 생성됨" + ("  (등장 대기 트리거 포함)" if cond_index is not None else "")
+                     + ("" if placing else "  (사이클에 추가하지 않음)"))
     broadcast_state_update()
     return {"status": "created", "action_id": aid, "cond_index": cond_index}
 
@@ -8495,8 +8865,44 @@ class RecordEditContext(BaseModel):
     macro_fingerprint: str
 
 
+class CycleOccurrenceEdit(RecordEditContext):
+    cycle_index: StrictInt = Field(ge=0)
+    step_index: StrictInt = Field(ge=0)
+    destination: StrictInt = Field(ge=0)
+    wait_ms: float = Field(ge=0, le=86_400_000, allow_inf_nan=False)
+
+
+@app.post("/api/cycle/step/occurrence")
+@_record_review_document_change()
+def edit_cycle_occurrence(req: CycleOccurrenceEdit):
+    """Change just this use of an action. Never cross a condition or group boundary."""
+    if (req.opened_seq != _OPENED_SEQ[0] or req.macro_fingerprint != engine.macro_fingerprint()
+            or req.cycle_index >= len(engine.cycles)):
+        return {"status": "changed"}
+    cycle = engine.cycles[req.cycle_index]
+    steps = cycle.get("actions", [])
+    lo, hi = sorted((req.step_index, req.destination))
+    if (hi >= len(steps) or cycle.get("action_order_str")
+            or any(not isinstance(item, dict) or not item.get("action_id")
+                   or _step_kind(item) not in (None, "", "action") for item in steps[lo:hi+1])):
+        return {"status": "error"}
+    step = steps[req.step_index]
+    if step.get("interval_mode", "fixed") != "fixed" or step.get("interval_expression") or step.get("interval_expr"):
+        return {"status": "error"}
+    save_snapshot()
+    step.update(interval=req.wait_ms, interval_unit="ms")
+    steps.insert(req.destination, steps.pop(req.step_index))
+    broadcast_state_update()
+    return {"status": "updated"}
+
+
+# 칸이 같아 종류만 바꿀 수 있는 짝(블록 모드의 좌클릭/우클릭, 위로/아래로).
+ACTION_TYPE_SWAPS = (frozenset(("single", "right")), frozenset(("scroll_up", "scroll_down")))
+
+
 class ActionEditRequest(BaseModel):
     action_id: str
+    action_type: Optional[str] = None
     record_edit_context: Optional[RecordEditContext] = None
     name: Optional[str] = None
     # 사람이 남기는 메모. 실행에는 아무 영향이 없고, **왜 이 액션이 여기 있는지**를
@@ -8505,7 +8911,7 @@ class ActionEditRequest(BaseModel):
     memo: Optional[str] = None
     # 되돌릴 수 없는 액션인가: auto(이름으로 짐작) | yes | no. AI가 길을 정한 실행에서 이 액션 앞에서 사람에게 묻는다.
     irreversible: Optional[str] = None
-    # 📥 값 담기 / 🪟 창 닫기의 편집용 필드. 없으면 ✏️로 열어도 이름과 메모만 고칠 수 있고,
+    # 📥 변수에 값 저장 / 🪟 창 닫기의 편집용 필드. 없으면 ✏️로 열어도 이름과 메모만 고칠 수 있고,
     # 정작 바꾸고 싶은 것(어느 변수에, 어느 창을)은 손댈 수 없다.
     var_name: Optional[str] = None
     source: Optional[str] = None
@@ -8523,6 +8929,8 @@ class ActionEditRequest(BaseModel):
     durations: Optional[list] = None
     paths: Optional[list] = None
     click_snap_slots: Optional[List[Optional[StrictStr]]] = None
+    original_slots: Optional[List[Optional[StrictInt]]] = None
+    ime_hangul: Optional[StrictBool] = None     # 녹화 앞의 한/영을 지워 시작 상태가 바뀌었을 때만 온다
     key: Optional[str] = None
     modifiers: Optional[list] = None
     drag_duration: Optional[float] = None
@@ -8530,7 +8938,7 @@ class ActionEditRequest(BaseModel):
     scroll_amount: Optional[int] = None
     use_fixed_position: Optional[bool] = None
     input_mode: Optional[str] = None
-    # "찾아 클릭"(find_click) 필드 - _apply_find_click_fields로 반영
+    # "화면 인식 클릭"(find_click) 필드 - _apply_find_click_fields로 반영
     target_type: Optional[str] = None
     images: Optional[List[str]] = None
     texts: Optional[List[str]] = None
@@ -8546,7 +8954,7 @@ class ActionEditRequest(BaseModel):
     # ▶️ 프로그램 실행 액션(type="launch")과 📋 붙여넣기의 파일 모드가 함께 쓴다.
     path: Optional[str] = None
     args: Optional[str] = None
-    wait_window: Optional[float] = None          # ▶️ 프로그램 실행: 창이 뜰 때까지 기다리기(초)
+    wait_window: Optional[float] = None          # ▶️ 프로그램 실행: 창 표시 대기(초)
     wait_title: Optional[str] = None
     # 📋 붙여넣기(type="paste"). source는 위 capture_value와 같은 칸을 쓰되,
     # 허용값이 다르므로 액션 종류를 보고 가른다(아래 적용부 참고).
@@ -8579,7 +8987,7 @@ class ActionEditRequest(BaseModel):
     sound: Optional[bool] = None
     desktop: Optional[bool] = None
     # 📁 파일·폴더 작업(type="file_op"). 만들기(create_file_op)와 같은 칸들이다.
-    # op는 글자 손질과 칸을 나눠 쓰므로 **액션 종류를 보고 허용값을 가른다**(아래 적용부).
+    # op는 텍스트 가공과 칸을 나눠 쓰므로 **액션 종류를 보고 허용값을 가른다**(아래 적용부).
     dest: Optional[str] = None
     content: Optional[str] = None
     name_pattern: Optional[str] = None
@@ -8589,6 +8997,7 @@ class ActionEditRequest(BaseModel):
     list_kind: Optional[str] = None
     full_path: Optional[bool] = None
     csv_header: Optional[str] = None
+    replace_all: Optional[bool] = None      # 📁 글자 바꾸기(찾을 글자는 텍스트 가공과 같은 find 칸)
     # 🖥 명령 실행(type="run_command"). 만들기(create_run_command)와 같은 칸들이다.
     command: Optional[str] = None
     shell: Optional[str] = None
@@ -8599,7 +9008,11 @@ class ActionEditRequest(BaseModel):
     output_var: Optional[str] = None
     exit_code_var: Optional[str] = None
     on_error: Optional[str] = None
-    # ✂️ 글자 손질(type="text_edit"). 만들기(create_text_edit)와 같은 칸들이다.
+    # 🤖 AI에게 일 시키기(type="ai_task"). 폴더·제한 시간·답 변수는 위 명령 실행 칸을 같이 쓴다.
+    provider: Optional[str] = None
+    prompt: Optional[str] = None
+    allow_edits: Optional[bool] = None
+    # ✂️ 텍스트 가공(type="text_edit"). 만들기(create_text_edit)와 같은 칸들이다.
     op: Optional[str] = None
     source_text: Optional[str] = None
     on_no_match: Optional[str] = None
@@ -8651,6 +9064,7 @@ _RESULT_VAR_OPS = {
     "screenshot": (None, ()),
     "capture_value": (None, ()),
     "run_command": (None, ()),
+    "ai_task": (None, ()),
 }
 
 
@@ -8684,6 +9098,74 @@ def _ensure_result_variable(action, field):
     engine.variable_initial.setdefault(name, initial)
 
 
+def _fit_multi_rows(action, points, sent_buttons):
+    """여러 곳 클릭의 나란한 목록을 새 좌표에 맞춘다 - 블록 모드는 좌표와 단추만 보낸다.
+
+    뒤를 자르기만 하면 가운데 점을 지웠을 때 다른 점의 간격·확인 그림이 붙는다. 옛 점과 새 점을 견주어 값이
+    그 점을 따라가게 하고, 자리가 바뀌었거나 어느 점이었는지 애매하면 확인 그림은 뗀다(옮긴 클릭은 옮긴 자리를 누른다)."""
+    rows = {field: action[field] for field in engine.RECORD_PARALLEL_FIELDS
+            if isinstance(action.get(field), (list, tuple))}
+    was = [engine._saved_coordinate_pair(point) for point in rows.get("coords", ())]
+    now = [engine._saved_coordinate_pair(point) for point in points]
+    old, new = was, now
+    if sent_buttons is not None:
+        old, new = ([(spot, names[i] if i < len(names) else "left") for i, spot in enumerate(spots)]
+                    for spots, names in ((was, rows.get("buttons", ())), (now, sent_buttons)))
+    regions = _changed_regions(old, new)
+    if regions is None:                    # 견줄 것이 너무 많다 - 아래에서 같은 자리끼리 차례대로 잇는다
+        regions = [(0, len(old), 0, len(new))]
+    source, i, j = [None] * len(new), 0, 0     # 새 점마다 옛 점의 번호
+    for a, b, c, d in [*regions, (len(old), len(old), len(new), len(new))]:
+        source[j:c] = range(i, a)
+        i, j = b, d
+    left = dict.fromkeys(i for a, b, _c, _d in regions for i in range(a, b))
+    for before, after in ((old, new), (was, now)):             # 차례를 옮긴 점, 단추만 바꾼 점
+        waiting = {}
+        for i in left:
+            waiting.setdefault(before[i], []).append(i)
+        for j, spot in enumerate(after):
+            if source[j] is None and waiting.get(spot):
+                source[j] = waiting[spot].pop(0)
+                del left[source[j]]
+    for a, b, c, d in regions:                                 # 제자리에서 좌표만 바뀐 점
+        for j, i in zip([j for j in range(c, d) if source[j] is None], [i for i in range(a, b) if i in left]):
+            source[j] = i
+
+    if source != list(range(len(old))):
+        defaults = {"buttons": "left", "intervals": engine.interval, "interval_units": "s", "keys": "",
+                    "durations": 100.0, "paths": None, "click_snap_slots": None}
+        for field, default in defaults.items():
+            if field in rows:
+                action[field] = [rows[field][i] if i is not None and i < len(rows[field]) else default for i in source]
+    if "click_snap_slots" in rows:
+        pictures = [rows["click_snap_slots"][i] if i < len(rows["click_snap_slots"]) else None for i in range(len(was))]
+        same_spot, now_spot = {}, {}
+        for i, spot in enumerate(was):
+            same_spot.setdefault(spot, []).append(i)
+        for spot, i in zip(now, source):
+            now_spot.setdefault(spot, []).append(i)
+        kept = [i for i in source if i is not None]
+        in_order = kept == sorted(kept)                        # 차례가 바뀌었으면 같은 자리 중 어느 것인지 모른다
+        action["click_snap_slots"] = [
+            pictures[i] if i is not None and spot == was[i]
+            and (in_order and now_spot[spot] == same_spot[spot] or len({pictures[k] for k in same_spot[spot]}) == 1) else None
+            for spot, i in zip(now, source)]
+
+
+def _recording_rows_error(action):
+    """녹화·다중 클릭의 나란한 목록이 말이 되는지 본다. 좌표보다 짧은 목록은 옛 녹화에 있어 막지 않는다."""
+    if action.get("type") not in ("record", "multi"):
+        return None
+    unknown = engine.unknown_recording_input(action)
+    if unknown is not None:
+        return f"{unknown + 1}번째 입력의 종류를 알 수 없습니다. 클릭·키·스크롤·드래그 중에서 선택해 주세요."
+    count = len(action.get("coords") or [])
+    if any(isinstance(action.get(field), list) and len(action[field]) > count
+           for field in engine.RECORD_PARALLEL_FIELDS):
+        return "녹화의 입력 수와 좌표 수가 맞지 않습니다. 편집 창을 다시 열어 주세요."
+    return None
+
+
 def _action_settings_error(action):
     """액션 **한 벌 전체**가 말이 되는지 본다.
 
@@ -8707,7 +9189,7 @@ def _action_settings_error(action):
             return f"알 수 없는 브라우저 방식입니다: {backend}"
         if backend in SEMANTIC_BROWSER_BACKENDS:
             if op not in MANAGED_BROWSER_OPS:
-                return "RUNNIVE가 여는 브라우저에서는 자바스크립트 실행을 쓸 수 없습니다."
+                return "RUNNIVE가 여는 브라우저에서는 자바스크립트 실행을 사용할 수 없습니다."
             problem = _managed_browser_target_error(
                 op, action.get("target_kind"), action.get("target_value"), action.get("target_role"))
             if problem:
@@ -8719,29 +9201,40 @@ def _action_settings_error(action):
         if op == "eval" and 빈칸("script"):
             return "실행할 스크립트가 필요합니다."
         if op in BROWSER_OPS_RETURN_VALUE and 빈칸("var_name"):
-            return "결과를 담을 변수 이름이 필요합니다."
+            return "결과를 저장할 변수 이름이 필요합니다."
     elif atype == "file_op":
         if 빈칸("path"):
             return "대상 경로가 필요합니다."
+        if op == "replace" and not action.get("find"):
+            return "파일에서 찾을 텍스트가 필요합니다."
         if op in FILE_OPS_NEED_TARGET and 빈칸("dest"):
             return "복사·이동에는 목적지 경로가 필요합니다."
         if op in FILE_OPS_RETURN_VALUE and 빈칸("var_name"):
-            return "결과를 담을 변수 이름이 필요합니다."
+            return "결과를 저장할 변수 이름이 필요합니다."
         encoding = action.get("encoding")
         if encoding and encoding not in MacroEngine.FILE_ENCODINGS:
             return f"알 수 없는 인코딩입니다: {encoding}"
     elif atype == "run_command":
         if 빈칸("command"):
             return "실행할 명령이 필요합니다."
+    elif atype == "ai_task":
+        if action.get("provider") not in MacroEngine.AI_TASK_PROVIDERS:
+            return "작업을 요청할 AI는 Claude Code 또는 Codex입니다."
+        if 빈칸("prompt"):
+            return "AI에게 전송할 프롬프트가 필요합니다."
+        if re.search(r"\$\{\s*비밀\s*:", str(action.get("prompt") or "")):
+            return "저장한 보안 키는 AI에게 전송하지 않습니다. 글에서 ${비밀:…}을 제외하세요."
+        if 빈칸("working_dir"):
+            return "AI가 일할 폴더가 필요합니다."
     elif atype == "process_ctl":
         if 빈칸("process_name"):
             return "프로그램 이름이 필요합니다 (예: notepad.exe)."
         if op == "running" and 빈칸("var_name"):
-            return "결과를 담을 변수 이름이 필요합니다."
+            return "결과를 저장할 변수 이름이 필요합니다."
     elif atype in ("window_ctl", "close_window"):
         if atype == "window_ctl" and op == "wait":
             if (action.get("target") or "match") != "match":
-                return "창이 뜰 때까지 기다리기는 창 제목이나 프로그램 이름으로 찾습니다."
+                return "창 표시 대기는 창 제목이나 프로그램 이름으로 찾습니다."
             if 빈칸("title_pattern") and 빈칸("process_name"):
                 return "기다릴 창의 제목이나 프로그램 이름 중 하나는 필요합니다."
             if action.get("timeout") is not None:
@@ -8762,14 +9255,14 @@ def _action_settings_error(action):
             return "저장할 영역을 지정해 주세요."
     elif atype == "notify":
         if 빈칸("message"):
-            return "보낼 문구가 필요합니다."
+            return "전송할 문구가 필요합니다."
     elif atype == "text_edit":
         if 빈칸("var_name"):
-            return "결과를 담을 변수 이름이 필요합니다."
+            return "결과를 저장할 변수 이름이 필요합니다."
         if op in ("replace", "count") and 빈칸("find"):
-            return "찾을 글자가 필요합니다."
+            return "찾을 텍스트가 필요합니다."
         if op == "extract" and 빈칸("pattern"):
-            return "뽑아낼 정규식이 필요합니다."
+            return "추출할 정규식이 필요합니다."
         index = action.get("index")
         if op == "split" and index not in (None, "") and str(index).lower() != "all":
             try:
@@ -8790,7 +9283,7 @@ def edit_action(req: ActionEditRequest):
         return JSONResponse(status_code=409, content={
             "status": "error",
             "reason": "record_edit_changed",
-            "message": "편집하는 동안 매크로가 바뀌었습니다. 녹화 편집 창을 다시 열어 최신 입력을 확인하세요.",
+            "message": "편집하는 동안 매크로가 변경됐습니다. 녹화 편집 창을 다시 열어 최신 입력을 확인하세요.",
         })
     if req.action_id in engine.actions:
         action = engine.actions[req.action_id]
@@ -8799,6 +9292,9 @@ def edit_action(req: ActionEditRequest):
         key_error = _key_input_error(req)
         if key_error:
             return {"status": "error", "message": key_error}
+        if (req.action_type is not None and req.action_type != action.get("type")
+                and frozenset((req.action_type, action.get("type"))) not in ACTION_TYPE_SWAPS):
+            return {"status": "error", "message": "액션의 종류는 변경할 수 없습니다. 새 액션을 만드세요."}
         if req.shell is not None and req.shell not in COMMAND_SHELLS:
             return {"status": "error", "message": f"알 수 없는 셸입니다: {req.shell}"}
         _launch_problem = _launch_wait_error(req)
@@ -8829,14 +9325,20 @@ def edit_action(req: ActionEditRequest):
                 return {"status": "error", "message": f"{label}은 0 이상의 유한한 숫자여야 합니다."}
         validated_coords = None
         if req.coords is not None:
-            validated_coords = _validated_request_coords(req.coords)
+            coords = _coords_from_text(req.coords)
+            validated_coords = _validated_request_coords(coords)
             if validated_coords is None:
-                return {"status": "error", "message": "좌표는 유한한 숫자 [x, y] 목록이어야 합니다."}
+                n = _bad_input_number(coords, _validated_request_coords)
+                return {"status": "error", "message": f"{n}번째 입력의 좌표는 유한한 숫자 [x, y] 목록이어야 합니다."
+                        if n else "좌표는 유한한 숫자 [x, y] 목록이어야 합니다."}
         validated_paths = None
         if req.paths is not None:
-            validated_paths = _validated_request_paths(req.paths)
+            paths = [_coords_from_text(path) if isinstance(path, list) else path for path in req.paths]
+            validated_paths = _validated_request_paths(paths)
             if validated_paths is None:
-                return {"status": "error", "message": "드래그 경로는 유한한 숫자 [x, y] 목록이어야 합니다."}
+                n = _bad_input_number(paths, _validated_request_paths)
+                return {"status": "error", "message": f"{n}번째 입력의 드래그 경로는 유한한 숫자 [x, y] 목록이어야 합니다."
+                        if n else "드래그 경로는 유한한 숫자 [x, y] 목록이어야 합니다."}
         if req.click_snap_slots is not None:
             coords = validated_coords if validated_coords is not None else action.get("coords")
             pictures = action.get("click_snaps") or {}
@@ -8844,7 +9346,7 @@ def edit_action(req: ActionEditRequest):
                     or len(req.click_snap_slots) != len(coords)
                     or not isinstance(pictures, dict)
                     or any(key is not None and key not in pictures for key in req.click_snap_slots)):
-                return {"status": "error", "message": "녹화의 클릭 확인 그림이 바뀌었습니다. 편집 창을 다시 열어 주세요."}
+                return {"status": "error", "message": "녹화의 클릭 확인 이미지가 변경됐습니다. 편집 창을 다시 열어 주세요."}
         ops_by_type = {
             "file_op": (FILE_OPS, "파일 작업"),
             "window_ctl": (WINDOW_OPS, "창 동작"),
@@ -8853,13 +9355,13 @@ def edit_action(req: ActionEditRequest):
         }
         if req.op is not None:
             allowed_ops, what = ops_by_type.get(
-                action.get("type"), (TEXT_EDIT_OPS, "글자 연산"))
+                action.get("type"), (TEXT_EDIT_OPS, "텍스트 연산"))
             if req.op not in allowed_ops:
                 return {"status": "error",
                         "message": f"알 수 없는 {what}입니다: {req.op}"}
         if req.on_no_match is not None and req.on_no_match not in TEXT_EDIT_NO_MATCH:
             return {"status": "error",
-                    "message": f"알 수 없는 '못 찾았을 때' 동작입니다: {req.on_no_match}"}
+                    "message": f"알 수 없는 '찾지 못했을 때' 동작입니다: {req.on_no_match}"}
         if req.pattern is not None or (req.find is not None and req.use_regex):
             try:
                 engine._compile_user_pattern(
@@ -8888,6 +9390,12 @@ def edit_action(req: ActionEditRequest):
             # Renaming here doesn't change len(engine.actions), so _get_unique_action_name's
             # size-based self-heal check wouldn't otherwise notice this name changed.
             engine.invalidate_action_name_cache()
+        if req.action_type is not None:
+            before, action["type"] = action.get("type"), req.action_type
+            if req.action_type != before and req.name is None and re.fullmatch(
+                    re.escape(DEFAULT_ACTION_NAMES[before]) + r"( ?\d+)?", str(action.get("name") or "")):
+                action["name"] = get_unique_action_name(DEFAULT_ACTION_NAMES[req.action_type], req.action_id)
+                engine.invalidate_action_name_cache()
         if req.memo is not None:
             _apply_action_memo(action, req.memo)
         if req.irreversible is not None:
@@ -8898,7 +9406,7 @@ def edit_action(req: ActionEditRequest):
 
         if req.var_name is not None and req.var_name.strip():
             action["var_name"] = req.var_name.strip()
-        # source는 값 담기와 붙여넣기가 같은 칸을 쓰지만 허용값이 다르다. 액션 종류를
+        # source는 변수에 값 저장과 붙여넣기가 같은 칸을 쓰지만 허용값이 다르다. 액션 종류를
         # 보지 않고 한쪽 목록으로만 검사하면 다른 쪽 편집이 조용히 무시된다.
         if req.source is not None:
             allowed = PASTE_SOURCES if action.get("type") == "paste" else CAPTURE_SOURCES
@@ -8940,6 +9448,12 @@ def edit_action(req: ActionEditRequest):
             value = getattr(req, field)
             if value is not None:
                 action[field] = value
+        # 🤖 AI에게 일 시키기(그 액션에만 - provider·prompt는 다른 요청에서 다른 뜻으로 쓰일 수 있다).
+        if action.get("type") == "ai_task":
+            for field in ("provider", "prompt", "allow_edits"):
+                value = getattr(req, field)
+                if value is not None:
+                    action[field] = value
         # 📸 화면 저장 / 🔔 알림.
         if req.area is not None: action["area"] = req.area
         for field in ("message", "remote", "screenshot", "sound", "desktop"):
@@ -8948,7 +9462,7 @@ def edit_action(req: ActionEditRequest):
                 action[field] = value
         # 📁 파일·폴더 작업.
         for field in ("dest", "content", "name_pattern", "overwrite", "permanent",
-                      "recursive", "full_path", "csv_header"):
+                      "recursive", "full_path", "csv_header", "replace_all"):
             value = getattr(req, field)
             if value is not None:
                 action[field] = value
@@ -8982,7 +9496,7 @@ def edit_action(req: ActionEditRequest):
             if value is not None:
                 action[field] = value
         # `op` 칸은 네 액션이 나눠 쓰되 허용값이 다르므로 **액션 종류를 보고 가른다**
-        # (source 칸을 값 담기와 붙여넣기가 나눠 쓰는 것과 같다). 잘못된 연산을 여기서
+        # (source 칸을 변수에 값 저장과 붙여넣기가 나눠 쓰는 것과 같다). 잘못된 연산을 여기서
         # 막는다 - 통과시키면 실행 중에야 알게 되고, 그때는 왜 안 되는지 찾기 어렵다.
         if req.op is not None: action["op"] = req.op
         if req.on_no_match is not None: action["on_no_match"] = req.on_no_match
@@ -8992,9 +9506,13 @@ def edit_action(req: ActionEditRequest):
             value = getattr(req, field)
             if value is not None:
                 action[field] = value
-        if req.coords is not None: action["coords"] = validated_coords
+        if req.coords is not None:
+            if action.get("type") == "multi":
+                _fit_multi_rows(action, validated_coords, req.buttons)
+            action["coords"] = validated_coords
         if req.buttons is not None: action["buttons"] = req.buttons
         if req.keys is not None: action["keys"] = [normalize_key_name(k) for k in req.keys]
+        if req.ime_hangul is not None and isinstance(action.get("ime_hangul"), bool): action["ime_hangul"] = req.ime_hangul
         if req.intervals is not None: action["intervals"] = req.intervals
         if req.interval_units is not None: action["interval_units"] = req.interval_units
         if req.durations is not None: action["durations"] = req.durations
@@ -9008,6 +9526,8 @@ def edit_action(req: ActionEditRequest):
             pictures = action.get("click_snaps") or {}
             action["click_snap_slots"] = references
             action["click_snaps"] = {key: pictures[key] for key in references if key is not None}
+        elif req.coords is not None and action.get("type") == "multi":
+            engine._prune_record_click_pictures(action)
         if req.key is not None: action["key"] = normalize_key_name(req.key)
         if req.modifiers is not None: action["modifiers"] = _clean_modifiers(req.modifiers)
         if req.drag_duration is not None: action["drag_duration"] = req.drag_duration
@@ -9021,13 +9541,15 @@ def edit_action(req: ActionEditRequest):
         # **이미 망가져 있던 액션은 막지 않는다.** 예전 파일에서 읽어 온 액션이 이 검사에
         # 걸리면, 메모 한 줄 고치려던 사용자가 아무것도 저장 못 하게 된다. 막는 것은
         # "멀쩡하던 것을 망가뜨리는 편집"뿐이다.
-        문제 = _action_settings_error(action)
-        if 문제 and not _action_settings_error(살아있는_액션):
-            return {"status": "error", "message": 문제}
+        for 검사 in (_action_settings_error, _recording_rows_error):
+            문제 = 검사(action)
+            if 문제 and not 검사(살아있는_액션):
+                return {"status": "error", "message": 문제}
 
         살아있는_액션.clear()
         살아있는_액션.update(action)
         action = 살아있는_액션
+        _scenes.edit(req.action_id, action, req.original_slots if context else None)
         # 담을 변수는 **op를 반영한 뒤에** 만든다 - 같은 편집에서 연산까지 바뀌면
         # 처음 값이 숫자여야 하는지 글자여야 하는지가 그 연산에 달려 있다.
         for _var_field in ("var_name", "output_var", "exit_code_var"):
@@ -9055,7 +9577,7 @@ def test_background_input(req: BackgroundInputTestRequest):
     cyc = engine.cycles[idx] if 0 <= idx < len(engine.cycles) else {}
     wb = cyc.get("window_binding") or {}
     if not wb.get("enabled"):
-        return {"status": "error", "message": "먼저 이 사이클의 ‘창 안에서’를 켜고 창을 지정하세요. (배경 입력은 어느 창에 보낼지가 필요합니다)"}
+        return {"status": "error", "message": "먼저 이 사이클의 ‘창 안에서’를 켜고 창을 지정하세요. (배경 입력은 어느 창에 전송할지가 필요합니다)"}
     info = window_utils.resolve_window(wb.get("title_pattern", ""), wb.get("process_name") or None)
     rect = window_utils.get_client_rect_on_screen(info["hwnd"]) if info else None
     if not rect:
@@ -9099,8 +9621,8 @@ def test_background_input(req: BackgroundInputTestRequest):
                     키 = "+".join(list(action.get("modifiers") or [])
                                  + [str(action.get("key") or "")])
                     return {"status": "error", "reason": "unknown_key",
-                            "message": f"배경 입력이 모르는 키 이름이라 아무것도 보내지 "
-                                       f"않았습니다: '{키}'. 키를 다시 골라 주세요 "
+                            "message": f"배경 입력이 모르는 키 이름이라 아무것도 전송하지 "
+                                       f"않았습니다: '{키}'. 키를 다시 선택해 주세요 "
                                        f"(이 창이 배경 입력을 받는지와는 별개 문제입니다)."}
             elif atype == "drag" and len(coords) >= 2:
                 e = coords[1]
@@ -9197,34 +9719,34 @@ _STEP_MARKER_TYPES = ("trigger_end", "record_group_start", "record_group_end")
 
 @app.post("/api/cycle/step/add_wait")
 def add_wait_after_last_step(req: CycleStepAddWaitRequest):
-    """⏳ N초 기다리기 - 새 줄을 만들지 않고 그 사이클 **마지막 줄의 '그다음 대기'에 더한다.** AI 간단 단계의 wait
+    """⏳ 대기 시간 설정 - 새 줄을 만들지 않고 그 사이클 **마지막 줄의 '그다음 대기'에 더한다.** AI 간단 단계의 wait
     (backend/simple_workflows.py)와 간단 모드의 기다리기와 같은 규칙이다 - 대기는 앞 줄에 붙어 있어 줄을 옮기면
     함께 옮겨진다. 저장 모양은 그대로다(새 액션 종류가 없다). 마지막 줄이 없거나 동작이 아니면 거절한다."""
     if not (0 <= req.cycle_index < len(engine.cycles)):
         return {"status": "error", "message": "잘못된 사이클 인덱스"}
     if not _is_nonnegative_finite_number(req.seconds) or float(req.seconds) <= 0:
-        return {"status": "error", "message": "기다릴 시간은 0보다 큰 숫자(초)로 적어 주세요."}
+        return {"status": "error", "message": "대기 시간은 0보다 큰 숫자(초)로 입력해 주세요."}
     if req.after_repeat:
         places = _sequence_positions_of_cycle(req.cycle_index)
         if len(places) != 1:
-            return {"status": "error", "message": ("이 사이클은 실행 순서에 없어 '되풀이가 끝난 뒤'를 정할 수 없습니다." if not places else
-                                                   "이 사이클은 실행 순서의 두 군데 이상에 있어 어느 쪽 뒤인지 알 수 없습니다. 전체 실행 관리 탭에서 정하세요.")}
+            return {"status": "error", "message": ("이 사이클은 실행 순서에 없어 '반복이 끝난 뒤'를 정할 수 없습니다." if not places else
+                                                   "이 사이클은 실행 순서의 두 곳 이상에 있어 추가할 위치를 정할 수 없습니다. 전체 실행 관리 탭에서 정하세요.")}
         save_snapshot()
         item = engine.global_sequence[places[0]]
         item["after_loop_wait"] = round(float(req.seconds), 6)
         name = engine.cycles[req.cycle_index].get("name") or ""
-        broadcast_status(f"'{name}' 되풀이가 다 끝난 뒤 {float(req.seconds):g}초 기다립니다.")
+        broadcast_status(f"'{name}' 반복이 다 끝난 뒤 {float(req.seconds):g}초 대기합니다.")
         broadcast_state_update()
         return {"status": "updated", "after_repeat": True, "seconds": item["after_loop_wait"], "cycle_name": name}
     steps = engine.cycles[req.cycle_index].get("actions") or []
     index = next((i for i in range(len(steps) - 1, -1, -1)
                   if not (isinstance(steps[i], dict) and steps[i].get("type") in _STEP_MARKER_TYPES)), None)
     if index is None:
-        return {"status": "error", "message": "아직 줄이 없습니다. 기다리기는 바로 앞 줄 뒤에 붙으니 먼저 동작을 하나 넣으세요."}
+        return {"status": "error", "message": "아직 줄이 없습니다. 대기는 바로 앞 줄 뒤에 붙으니 먼저 동작을 하나 추가하세요."}
     step = steps[index]
     if not isinstance(step, dict) or not step.get("action_id"):
         return {"status": "error",
-                "message": "마지막 줄이 동작이 아니라(⏳ 기다리기·🔀 갈림길·🔢 변수 줄) 시간을 붙일 수 없습니다. 동작 줄 뒤에만 붙습니다."}
+                "message": "마지막 줄이 동작이 아니라(⏳ 조건 대기·🔀 조건 분기·🔢 변수 줄) 시간을 붙일 수 없습니다. 동작 줄 뒤에만 붙습니다."}
     # 더하지 않고 **그 시간으로 정한다** - 줄마다 숨은 기본 1초에 더해져 2를 넣었더니 3초가 됐다(2026-11-22 10차 b).
     # 무작위·수열·수식 대기였어도 고정 N초로 바꾼다(사용자가 이 줄 뒤에 N초라고 분명히 말했다).
     unit = step.get("interval_unit") or "s"
@@ -9239,7 +9761,7 @@ def add_wait_after_last_step(req: CycleStepAddWaitRequest):
     step["interval_unit"] = unit
     total = step["interval"] * multiplier
     action = engine.actions.get(step.get("action_id")) or {}
-    broadcast_status(f"'{action.get('name') or '마지막 줄'}' 뒤에 {total:g}초 기다립니다.")
+    broadcast_status(f"'{action.get('name') or '마지막 줄'}' 뒤에 {total:g}초 대기합니다.")
     broadcast_state_update()
     return {"status": "updated", "step_index": index, "seconds": total, "action_name": action.get("name") or "",
             "previous_seconds": previous}
@@ -9298,7 +9820,7 @@ class CycleTriggerEditRequest(BaseModel):
     change_order_loop_val: Optional[int] = None
     sequence_tasks: Optional[List[Dict[str, Any]]] = None
     after_sequence: Optional[str] = None     # 액션 하나 실행 뒤: resume | break_cycle | stop
-    check_once: Optional[bool] = None        # 🔀 갈림길: 기다리지 않고 한 번만 확인(맞으면/아니면)
+    check_once: Optional[bool] = None        # 🔀 조건 분기: 기다리지 않고 한 번만 확인(맞으면/아니면)
     nd_sequence_tasks: Optional[List[Dict[str, Any]]] = None   # '아니면 → 액션 하나 실행'
     nd_after_sequence: Optional[str] = None
     remote_alert_on_trigger: Optional[bool] = None
@@ -9312,7 +9834,7 @@ def _cycle_trigger_condition_error(condition_index):
         return None
     if (isinstance(condition_index, bool) or not isinstance(condition_index, int)
             or not 0 <= condition_index < len(engine.conditions)):
-        return f"트리거가 가리킬 조건이 없습니다: {condition_index}"
+        return f"트리거에 연결된 조건이 없습니다: {condition_index}"
     return None
 
 
@@ -9584,20 +10106,20 @@ def try_condition_now(req: ConditionTryRequest, request: Request = None):
             "status": "error", "code": "condition_not_found", "message": "조건을 찾을 수 없습니다."})
     if engine.is_running:
         return JSONResponse(status_code=409, content={
-            "status": "error", "code": "run_active", "message": "매크로가 도는 동안에는 찾아볼 수 없습니다."})
+            "status": "error", "code": "run_active", "message": "매크로가 실행되는 동안에는 찾아볼 수 없습니다."})
     cond = conditions[req.condition_index]
     ctype = cond.get("cond_type")
     if ctype not in TRYABLE_CONDITION_TYPES:
         return JSONResponse(status_code=400, content={
             "status": "error", "code": "condition_not_tryable",
-            "message": "그림·글자 조건만 지금 화면에서 찾아볼 수 있습니다."})
+            "message": "이미지·텍스트 조건만 현재 화면에서 찾아볼 수 있습니다."})
 
     def probe():
         started = time.monotonic()
         needs_ocr_full = condition_needs_full_ocr(cond)
         shot, text_full, origin = engine._capture_for_conditions(True, needs_ocr_full)
         if shot is None:
-            raise RuntimeError("화면을 찍지 못했습니다")
+            raise RuntimeError("화면을 캡처하지 못했습니다")
         detected = bool(engine._evaluate_single_condition(cond, shot, text_full, origin))
         looks = [] if detected or ctype != "image" else engine._look_hints(cond)
         return {"detected": detected, "elapsed_seconds": round(time.monotonic() - started, 2), "look_hints": looks}
@@ -9609,7 +10131,7 @@ def try_condition_now(req: ConditionTryRequest, request: Request = None):
     if error is not None or result is None:
         return JSONResponse(status_code=500, content={
             "status": "error", "code": "condition_try_failed",
-            "message": f"지금 화면에서 찾아보지 못했습니다: {error}" if error else "지금 화면에서 찾아보지 못했습니다."})
+            "message": f"현재 화면에서 찾아보지 못했습니다: {error}" if error else "현재 화면에서 찾아보지 못했습니다."})
     return {"status": "ok", "name": cond.get("name") or "", "type": ctype, **result}
 
 
@@ -9672,7 +10194,16 @@ def edit_global_monitors(req: GlobalMonitorsUpdateRequest):
     broadcast_status(f"글로벌 백그라운드 트리거 업데이트 됨")
     broadcast_state_update()
 
+# transient destination, never part of a saved condition.
+class RecordingWaitTarget(RecordEditContext):
+    action_id: str
+    cycle_index: StrictInt = Field(ge=0)
+    step_index: StrictInt = Field(ge=0)
+    at: StrictInt = Field(ge=0)
+
+
 class ConditionAddRequest(BaseModel):
+    record_wait: Optional[RecordingWaitTarget] = None
 
     cond_type: str  # "image" | "text" | "variable" | "time" | "signal"
     # 📨 프로그램 신호 조건 - 다른 프로그램이 /api/signal로 알려온 것을 기다린다.
@@ -9740,7 +10271,7 @@ def _condition_type_error(cond_type):
     if cond_type in allowed:
         return None
     return (f"알 수 없는 조건 종류입니다: {cond_type}"
-            f" (쓸 수 있는 값: {', '.join(allowed)})")
+            f" (사용할 수 있는 값: {', '.join(allowed)})")
 
 
 # 🤖 AI 판단(agent)은 엔진이 **되풀이해 판정하는** 종류(CONDITION_TYPES)가 아니다 - 트리거가
@@ -9756,7 +10287,7 @@ def _agent_condition_fields(prompt, choices, output=None, executors=None):
     import judgment
     prompt = (prompt or "").strip()
     if not prompt:
-        return None, "AI에게 물을 질문이 필요합니다."
+        return None, "AI에게 할 질문이 필요합니다."
     choices = [str(value).strip() for value in (choices or ["예", "아니오"])]
     if len(choices) != 2 or not all(choices) or choices[0] == choices[1]:
         return None, "AI 판단의 답은 서로 다른 두 가지여야 합니다."
@@ -9834,7 +10365,7 @@ def _saved_screen_condition_target_error(condition, *, default_type=None):
     elif cond_type == "text":
         # A placeholder such as `${검색어}` can receive a value when the macro runs.
         multiple, scalar = "texts", "text_target"
-        message = "텍스트 조건에는 찾을 글자가 하나 이상 필요합니다."
+        message = "텍스트 조건에는 찾을 텍스트가 하나 이상 필요합니다."
     else:
         return None
     targets = condition.get(multiple) or [condition.get(scalar)]
@@ -9844,7 +10375,7 @@ def _saved_screen_condition_target_error(condition, *, default_type=None):
 
 CONDITION_TRIGGER_MODES = ("always", "appear", "disappear")
 CONDITION_MATCH_MODES = ("any", "all")
-# 글자 조건의 맞추는 방식(macro_core.text_appears). 칸이 없는 옛 조건은 contains로 돈다.
+# 글자 조건의 비교 방식(macro_core.text_appears). 칸이 없는 옛 조건은 contains로 돈다.
 CONDITION_TEXT_MATCH = ("contains", "word")
 CONDITION_VAR_OPERATORS = ("==", "!=", ">=", "<=", ">", "<", "contains", "empty", "not_empty")
 
@@ -9857,7 +10388,7 @@ def _condition_choice_error(cond_type, req):
     if getattr(req, "match_mode", None) is not None and req.match_mode not in CONDITION_MATCH_MODES:
         return f"여러 대상 판정은 any/all 중 하나여야 합니다: {req.match_mode}"
     if getattr(req, "text_match", None) is not None and req.text_match not in CONDITION_TEXT_MATCH:
-        return f"글자 맞추는 방식은 word/contains 중 하나여야 합니다: {req.text_match}"
+        return f"텍스트 비교 방식은 word/contains 중 하나여야 합니다: {req.text_match}"
     if (cond_type == "variable" and getattr(req, "var_operator", None) is not None
             and req.var_operator not in CONDITION_VAR_OPERATORS):
         return f"변수 비교 연산자는 {', '.join(CONDITION_VAR_OPERATORS)} 중 하나여야 합니다: {req.var_operator}"
@@ -9887,7 +10418,8 @@ def add_condition(req: ConditionAddRequest):
             weekdays = parse_weekdays(req.weekdays)
         except ValueError as exc:
             return {"status": "error", "message": f"요일: {exc}"}
-    save_snapshot()
+    if req.record_wait is None:
+        save_snapshot()
     # Built as a sparse, cond_type-appropriate dict (like create_action) rather than a blind
     # req.dict() dump: most of ConditionAddRequest's fields (target_type/cycle_index/action_index/
     # after_trigger/new_order/change_order_loop_mode/sequence_tasks/after_sequence) actually belong
@@ -9947,10 +10479,53 @@ def add_condition(req: ConditionAddRequest):
         cond.pop("poll_interval_unit", None)
         cond["agent_checkpoint_id"] = _unique_agent_checkpoint_id(req.name, engine.conditions)
     _apply_search_window(cond, req.search_window)
+    if req.record_wait is not None:
+        return _insert_recording_wait(req.record_wait, cond)
     engine.conditions.append(cond)
     broadcast_status(f"조건 추가됨 ({req.cond_type})")
     broadcast_state_update()
     return {"status": "added", "index": len(engine.conditions) - 1}
+
+@_record_review_document_change()
+def _insert_recording_wait(target, cond):
+    """Commit a validated image condition and its trigger pair in one undo step."""
+    # split_record_action_at acquires the non-reentrant engine lock itself.
+    ci, si, aid, at = target.cycle_index, target.step_index, target.action_id, target.at
+    changed = {"status": "error", "message": "녹화가 변경됐습니다. 편집 창을 다시 열어 주세요."}
+    if (cond.get("cond_type") != "image" or not cond.get("images")
+            or target.opened_seq != _OPENED_SEQ[0] or ci >= len(engine.cycles)
+            or target.macro_fingerprint != engine.macro_fingerprint()):
+        return changed
+    steps = engine.cycles[ci].get("actions", [])
+    action = engine.actions.get(aid, {})
+    if (si >= len(steps) or action.get("type") != "record"
+            or at >= len(action.get("coords") or [])):
+        return changed
+    step = steps[si]
+    if (step.get("action_id") if isinstance(step, dict) else step) != aid:
+        return changed
+    if engine._runs_in_custom_order(ci):       # 녹화 앞에 넣기만 해도(at=0) 줄 번호가 밀린다
+        return {"status": "error", "message": engine.CUSTOM_ORDER_REFUSAL}
+    if isinstance(step, dict) and engine._step_repeats(step):       # 대기는 줄 앞에 한 번뿐이라 첫 바퀴만 기다린다
+        return {"status": "error", "message": engine.REPEAT_REFUSAL}
+    before = _capture_snapshot()
+    if at:
+        result, refusal = engine.split_record_action_at(ci, si, at)
+        if not result:
+            return {"status": "error", "message": refusal}
+        _scenes.split_wait_links(aid, before["actions"][aid], result, at, engine.actions)
+        si = result["step_index"] + 1
+    index = len(engine.conditions)
+    engine.conditions.append(cond)
+    wait = {"type": "trigger", "cond_index": index, "after_trigger": "resume",
+            "timeout": 0, "timeout_unit": "s"}
+    if not _macro_core.step_is_enabled(step):       # 꺼 둔 녹화의 대기만 켜져 있으면 그림을 끝없이 기다린다
+        wait["enabled"] = False
+    steps[si:si] = [wait, {"type": "trigger_end"}]
+    save_snapshot(before)
+    broadcast_state_update()
+    return {"status": "added", "index": index}
+
 
 def _apply_search_window(cond, raw):
     """🪟 '이 창 안에서만 찾기'를 조건에 적는다. 그림·글자 조건만 - 화면을 안 보는 조건(변수·시간·신호·AI 판단)에는
@@ -10049,7 +10624,7 @@ def edit_condition(req: ConditionEditRequest):
                 isinstance(item, dict) and item.get("type") == "trigger" and item.get("is_background")
                 and item.get("condition_index") == req.index for item in (engine.global_sequence or [])):
             return {"status": "error",
-                    "message": "이 조건은 백그라운드 감시에 쓰이고 있어 AI 판단으로 바꿀 수 없습니다 - "
+                    "message": "이 조건은 백그라운드 감시에 사용되고 있어 AI 판단으로 변경할 수 없습니다 - "
                                "AI 판단 조건은 백그라운드 감시에 사용할 수 없습니다."}
         save_snapshot()
         if becomes_agent:
@@ -10136,7 +10711,7 @@ def set_all_agent_executors(req: ConditionExecutorsRequest, request: Request):
     except judgment.JudgmentSpecError as exc:
         return {"status": "error", "message": str(exc)}
     if executors == ["human"]:
-        return {"status": "error", "message": "AI에게 맡길 때만 쓰는 기능입니다."}
+        return {"status": "error", "message": "AI에게 요청할 때만 사용하는 기능입니다."}
     agent = [c for c in engine.conditions if isinstance(c, dict) and c.get("cond_type") == "agent"]
     human_only = [c for c in agent if judgment.executors_of(c) == ["human"]]
     targets = [c for c in agent if judgment.executors_of(c) != ["human"] and judgment.executors_of(c) != executors]
@@ -10144,7 +10719,7 @@ def set_all_agent_executors(req: ConditionExecutorsRequest, request: Request):
         save_snapshot()
         for cond in targets:
             cond["agent_executors"] = list(executors)
-        broadcast_status(f"🤖 AI 판단 {len(targets)}개의 묻는 곳을 바꿨습니다.")
+        broadcast_status(f"🤖 AI 판단 {len(targets)}개의 질문 위치를 변경했습니다.")
         broadcast_state_update()
     return {"status": "updated", "changed": len(targets), "human_only": len(human_only)}
 
@@ -10252,7 +10827,7 @@ def delete_condition(req: ConditionDeleteRequest):
             따라감.append(f"액션 재시도 {지운_재시도}개")
         broadcast_status(
             f"조건 삭제됨: {name}"
-            + (f" (이 조건을 쓰던 {', '.join(따라감)}도 함께 정리했습니다)" if 따라감 else ""))
+            + (f" (이 조건을 사용하던 {', '.join(따라감)}도 함께 정리했습니다)" if 따라감 else ""))
         broadcast_state_update()
         return {"status": "deleted", "removed_triggers": 지운_트리거,
                 "disabled_retries": 지운_재시도}
@@ -10266,7 +10841,7 @@ class GlobalSequenceRequest(BaseModel):
 def _global_trigger_combo_error(item):
     """전체 실행 트리거에서 **새로 만들 수 없는** 조합이면 사용자에게 할 말, 아니면 None.
 
-    - 포그라운드(대기) + "현재 사이클 중단": 그 자리에는 돌고 있는 사이클이 없다. 예전에는 이 효과가
+    - 포그라운드(대기) + "이 사이클 중단": 그 자리에는 돌고 있는 사이클이 없다. 예전에는 이 효과가
       매크로 전체 정지로 바뀌어 버렸다(엔진은 이제 건너뛰고 로그를 남긴다).
     - 백그라운드 + AI 판단 조건: AI 판단은 한 번 묻고 답을 기다리는 길이라 배경 감시로는 돌 수 없다.
 
@@ -10282,8 +10857,8 @@ def _global_trigger_combo_error(item):
             if item.get(field) == "break_cycle" and not 옛것에도_있다(
                     lambda old: (not old.get("is_background") and old.get("condition_index") == ci
                                  and old.get(field) == "break_cycle")):
-                return ("'현재 사이클 중단'은 전체 실행의 대기(포그라운드) 트리거에서 쓸 수 없습니다 - "
-                        "그 자리에는 돌고 있는 사이클이 없습니다. 다른 동작을 골라 주세요.")
+                return ("'이 사이클 중단'은 전체 실행의 대기(포그라운드) 트리거에서 사용할 수 없습니다 - "
+                        "대기 트리거의 위치에는 실행 중인 사이클이 없습니다. 다른 동작을 선택해 주세요.")
     elif (engine.conditions[ci].get("cond_type") == "agent"
           and not 옛것에도_있다(lambda old: old.get("is_background") and old.get("condition_index") == ci)):
         return "AI 판단 조건은 백그라운드 감시에 사용할 수 없습니다."
@@ -10306,7 +10881,7 @@ def update_global_sequence(req: GlobalSequenceRequest):
                         "message": f"전체 실행 항목의 사이클 번호가 올바르지 않습니다: {cycle_index}"}
             if "after_loop_wait" in item and not _is_nonnegative_finite_number(item.get("after_loop_wait") or 0):
                 return {"status": "error",
-                        "message": f"되풀이가 끝난 뒤 기다릴 시간이 올바르지 않습니다: {item.get('after_loop_wait')}"}
+                        "message": f"반복이 끝난 뒤 대기 시간이 올바르지 않습니다: {item.get('after_loop_wait')}"}
         else:
             condition_index = item.get("condition_index")
             if (isinstance(condition_index, bool) or not isinstance(condition_index, int)
@@ -10354,7 +10929,7 @@ def update_global_sequence(req: GlobalSequenceRequest):
     save_snapshot()
     engine.global_sequence = _fix_loop_counts(req.sequence)
     # '저장했습니다'는 파일에 저장된 줄로 읽혔다(2026-11-17 처음 쓰는 사람 시험 7차 #13) - 편집기 안에서 바뀐 것뿐이다.
-    broadcast_status("실행 순서를 바꿨습니다 (파일에 남기려면 💾 매크로 저장)")
+    broadcast_status("실행 순서를 변경했습니다 (파일에 저장하려면 💾 매크로 저장)")
     broadcast_state_update()
     return {"status": "updated"}
 
@@ -10403,16 +10978,12 @@ def update_global_settings(req: GlobalSettingsRequest):
     if req.loop_duration is not None:
         engine.global_loop_duration = _loop_duration_or_default(req.loop_duration)
     if req.loop_duration_unit is not None: engine.global_loop_duration_unit = req.loop_duration_unit
-    if req.hide_overlay is not None: engine.hide_overlay = req.hide_overlay
-    if req.use_antiban is not None: engine.use_antiban = req.use_antiban
-    if req.stop_on_user_input is not None:
-        engine.stop_on_user_input = req.stop_on_user_input
-    if req.takeover_pause is not None:
-        engine.takeover_pause = bool(req.takeover_pause)
-    if req.yield_to_others is not None:
-        engine.yield_to_others = bool(req.yield_to_others)
-    if req.skip_run_options_prompt is not None:
-        engine.skip_run_options_prompt = req.skip_run_options_prompt
+    # 실행 중 동작(▶ 시작 창 등에서 바꿈)은 '이 매크로만'. 값이 그대로인 칸은 건드리지 않는다 - 시작 창은 여섯 칸을 다 보내는데,
+    # 그대로인 칸까지 이 매크로만으로 묶으면 모든 매크로 기본값을 바꿔도 따라오지 않는다.
+    for key in RUN_BEHAVIOR_KEYS:
+        value = getattr(req, key, None)
+        if value is not None and bool(value) != bool(getattr(engine, key, False)):
+            engine.set_run_override(key, bool(value))
     broadcast_status("실행 설정을 저장했습니다")
     broadcast_state_update()
     return {"status": "success"}
@@ -10544,7 +11115,7 @@ class VariableRequest(BaseModel):
 @app.post("/api/variables/add")
 def add_variable(req: VariableRequest):
     if req.text is None and req.value is None:
-        return {"status": "error", "message": "value=(숫자) 또는 text=(글자)가 필요합니다."}
+        return {"status": "error", "message": "value=(숫자) 또는 text=(텍스트)가 필요합니다."}
     persisted_variables = (
         engine._variables_for_persistence()
         if hasattr(engine, "_variables_for_persistence")
@@ -10622,7 +11193,7 @@ def delete_variable(req: VariableDeleteRequest):
     engine.per_pc_variables = [n for n in (getattr(engine, "per_pc_variables", None) or []) if n != req.name]
     broadcast_status(
         f"변수 삭제됨: {req.name}"
-        + (f" (아직 {len(쓰는곳)}곳에서 쓰고 있습니다: {', '.join(쓰는곳[:3])})"
+        + (f" (아직 {len(쓰는곳)}곳에서 사용하고 있습니다: {', '.join(쓰는곳[:3])})"
            if 쓰는곳 else ""))
     broadcast_state_update()
     return {"status": "success", "used_by": 쓰는곳}
@@ -10651,7 +11222,10 @@ def add_recent_file(filename):
     recent = [item for item in get_recent_files()
               if item != filename and os.path.isfile(os.path.join(SAVES_DIR, item))]
     recent.insert(0, filename)
-    _atomic_write_json(RECENT_FILES_PATH, recent)
+    try:
+        _atomic_write_json(RECENT_FILES_PATH, recent)
+    except OSError as exc:            # 매크로는 이미 저장했다 - 순서를 못 적었다고 저장·열기를 실패로 알리지 않는다
+        print(f"[Ornel] 최근 매크로 순서 저장 실패: {exc}")
 
 
 _WINDOWS_RESERVED_FILENAMES = {
@@ -10693,19 +11267,22 @@ def _safe_saved_filename(filename, extension):
 
 
 def _new_saved_name_problem(filename):
-    """**새로 만들** 저장 이름이 너무 길면 안내 문구, 아니면 None. 이미 있는 파일(예전에 긴 이름으로 저장해 둔 것)은
+    """**새로 만들** 저장 이름이 너무 길거나 앱이 쓰는 파일 이름이면 안내 문구, 아니면 None. 이미 있는 파일(예전에 긴 이름으로 저장해 둔 것)은
     그대로 열고 다시 저장할 수 있어야 하므로 묻지 않는다 - 그래서 _safe_saved_filename(열기에도 쓴다)과 따로 둔다."""
     stem = os.path.splitext(filename)[0]
+    # 저장 폴더에 함께 있는 앱 파일(설정·자동 저장본 등). 덮어쓰면 설정이 사라지고, 매크로는 목록에 안 보인 채 지워진다.
+    if filename.lower() in _NON_MACRO_SAVES or filename.startswith(_TRANSIENT_SAVE_PREFIXES):
+        return f"'{stem}'은(는) RUNNIVE가 사용하는 파일 이름입니다. 다른 이름을 입력하세요."
     if len(stem) <= SAVED_NAME_MAX_CHARS or os.path.isfile(os.path.join(SAVES_DIR, filename)):
         return None
     return f"파일 이름이 너무 깁니다({len(stem)}자). {SAVED_NAME_MAX_CHARS}자 이하로 줄여 주세요."
 
-# 사용자가 만든 매크로는 .json, AI가 만든 워크플로는 .ams로 저장된다. 하지만 사용자에게는
+# 사용자가 만든 매크로는 .json, AI가 만든 매크로는 .ams로 저장된다. 하지만 사용자에게는
 # 둘 다 그냥 "내 매크로"다 - 목록에서 고를 때 형식을 알아야 할 이유가 없다.
 MACRO_FILE_EXTENSIONS = (".json", ".ams")
 # saves 폴더에 있지만 매크로가 아닌 것들. 목록에 섞이면 사용자가 열려다 실패한다.
 _NON_MACRO_SAVES = {
-    "recent_files.json", "_autosave.json", "app_settings.json",
+    "recent_files.json", "_autosave.json", "_autosave_previous.json", "app_settings.json",
     "notify_config.json", "_agent_workflows.json",
 }
 # saves 폴더에 잠깐 생겼다 지워지는 일 파일(AI 실행 스냅샷·글 형식 가져오기·고치기). 목록과 폴더 지켜보기에서 뺀다.
@@ -10815,6 +11392,7 @@ _OPENED_SEQ = [0]
 
 def _count_opened():
     _OPENED_SEQ[0] += 1
+    _scenes.reset()
 
 
 def _file_sha(path):
@@ -10826,7 +11404,11 @@ def _file_sha(path):
 
 
 def _remember_opened_file(filename):
-    _OPENED_FILE.update(name=filename, sha=_file_sha(os.path.join(SAVES_DIR, filename)))
+    """열린 파일과 매크로 이름은 여기서 **함께** 바뀐다(None = 아직 파일이 없는 매크로). 자리마다 따로 적던 때는 📄 새 매크로·
+    자동 저장본 복구·.ams 저장이 이름을 잊어, 새 매크로의 실행 기록·알림·내보낸 파일에 앞 매크로 이름이 들어갔다(2026-12-31)."""
+    _OPENED_FILE.update(name=filename or None,
+                        sha=_file_sha(os.path.join(SAVES_DIR, filename)) if filename else None)
+    engine.macro_name = os.path.splitext(filename)[0] if filename else ""
 
 
 def _changed_on_disk(filename, force=False):
@@ -10836,8 +11418,8 @@ def _changed_on_disk(filename, force=False):
     if current is None or _OPENED_FILE.get("sha") in (None, current):
         return None
     return {"status": "error", "code": "changed_on_disk", "filename": filename,
-            "message": f"'{filename}'은(는) 연 뒤에 다른 곳(AI 수정안·말로 고치기 등)에서 바뀌었습니다. "
-                       "지금 편집기 내용으로 저장하면 그 변경이 사라집니다(🕘 버전 기록에는 남습니다)."}
+            "message": f"'{filename}'은(는) 연 뒤에 다른 곳(AI 수정안·말로 수정 등)에서 변경됐습니다. "
+                       "지금 편집기 내용으로 저장하면 그 변경이 사라집니다(🕘 버전 기록에는 저장됩니다)."}
 
 
 # 🤖 오토 모드에서 AI가 바꾼 매크로 - 사람이 처음 ▶할 때 무엇이 바뀌었는지 한 번 보여 준다(4차 점검 A1).
@@ -10873,7 +11455,7 @@ def _ai_change_lines(summary):
                 name = item if isinstance(item, str) else (item or {}).get("이름", "")
                 lines.append(f"{label}: {kind} '{name}'")
     if diff.get("실행순서") == "바뀜":
-        lines.append("🔁 실행 순서가 바뀜")
+        lines.append("🔁 실행 순서가 변경됨")
     lines += [f"⚙️ {line}" for line in diff.get("전역설정") or []]
     labels = summary.get("risk_labels") or {}
     for field, risky in (summary.get("new_risks") or {}).items():
@@ -10881,9 +11463,9 @@ def _ai_change_lines(summary):
             lines.append(f"⚠ 새로 생긴 {labels.get(field, field)}: {line}")
     if not lines:
         after = summary.get("after") or {}
-        lines.append(("새로 만듦" if not summary.get("exists") else "내용이 바뀜")
+        lines.append(("새로 만듦" if not summary.get("exists") else "내용이 변경됨")
                      + f" - 사이클 {after.get('cycle_count', 0)}개 · 액션 {after.get('action_count', 0)}개")
-    return lines[:30]
+    return lines
 
 
 def _note_ai_change_unseen(summary, connection):
@@ -10935,6 +11517,7 @@ def _mark_ai_change_seen(filename, upto_sha=None):
         _save_ai_unseen(data)
 
 @app.post("/api/engine/save")
+@_record_review_document_change()
 def save_macro(req: SaveRequest):
     try:
         filename = _saved_macro_filename(req.filename)
@@ -10944,7 +11527,7 @@ def save_macro(req: SaveRequest):
     if too_long:
         return {"status": "error", "message": too_long}
     # .ams를 열어 고쳤으면 .ams로 되돌려준다. 여기서 .json으로 바꿔 저장하면 AI가 보던
-    # 워크플로는 옛날 내용에 멈춰 있고, 사용자는 자기가 고친 것이 반영된 줄 안다.
+    # 매크로는 옛날 내용에 멈춰 있고, 사용자는 자기가 고친 것이 반영된 줄 안다.
     if filename.lower().endswith(".ams"):
         return export_script_to_file(ScriptExportToFileRequest(filename=filename, force=req.force))
     conflict = _changed_on_disk(filename, req.force)
@@ -10955,13 +11538,14 @@ def save_macro(req: SaveRequest):
     # 이미 사라진 뒤라 되돌릴 것이 없다.
     snapshot_version(filename, author=edit_author(), note="저장 전")
     try:
-        engine.save_to_file(filepath)
+        saved = engine.save_to_file(filepath)
+        if saved:
+            _scenes.document(DATA_DIR, filepath, *saved, saving=True)
     except OSError as exc:
         # 디스크가 찼거나, 백신·동기화 프로그램이 붙잡았거나, 경로가 너무 길다. 처리하지 못한 오류로 두면 화면에는
         # '서버 응답을 읽지 못했습니다'만 떠서 무엇이 잘못됐는지 알 수 없다. 원래 파일은 그대로다(임시 파일에 쓴 뒤 바꾼다).
         return {"status": "error", "message": f"저장하지 못했습니다(원래 파일은 그대로입니다): {exc}"}
     add_recent_file(filename)
-    engine.macro_name = os.path.splitext(filename)[0]
     _remember_opened_file(filename)
     _mark_ai_change_seen(filename)
     # 저장했으니 그 전의 자동 저장본은 옛것이다 - 남기면 다음 비정상 종료 때 방금 저장한 것보다 옛 내용을 복구하라고 권한다.
@@ -10989,8 +11573,8 @@ def _ai_contract_warning(filename):
     if not problem:
         return None
     message = (f"⚠️ '{filename}'은(는) AI 작업으로 등록돼 있는데, 저장한 내용이 AI가 기대하는 것과 맞지 않습니다 — "
-               f"{problem}. 이대로면 AI 실행은 끝까지 돈 뒤 실패로 끝나고, AI가 다시 돌려 같은 일을 두 번 할 수 있습니다. "
-               f"이름을 되돌리거나 AI에게 작업 정보(성공 조건·결과)를 고쳐 달라고 하세요.")
+               f"{problem}. 이대로면 AI 실행은 끝까지 돈 뒤 실패로 끝나고, AI가 다시 실행해 같은 일을 두 번 할 수 있습니다. "
+               f"이름을 복원하거나 AI에게 작업 정보(성공 조건·결과)를 수정해 달라고 하세요.")
     broadcast_status(message)
     return message
 
@@ -11159,21 +11743,21 @@ def bundle_export(request: Request, save_dialog: bool = False):
             pass
         info["masked"] = bool(info["masked"] or typed_masked)
     except Exception as exc:
-        return JSONResponse(status_code=400, content={"status": "error", "message": f"꾸러미를 만들지 못했습니다: {exc}"})
+        return JSONResponse(status_code=400, content={"status": "error", "message": f"패키지를 만들지 못했습니다: {exc}"})
     from urllib.parse import quote
     filename = f"{name}{workflow_bundle.EXT}"
     if save_dialog:
-        saved = _save_bytes_via_dialog(blob, filename, (f"RUNNIVE 꾸러미 (*{workflow_bundle.EXT})",))
+        saved = _save_bytes_via_dialog(blob, filename, (f"RUNNIVE 패키지 (*{workflow_bundle.EXT})",))
         if saved["status"] == "saved":
             saved["masked"] = bool(info["masked"])
-            broadcast_status(f"📦 꾸러미를 저장했습니다: {saved['filename']}"
-                             + (" (비밀 값과 같은 글자는 가렸습니다)" if info["masked"] else ""))
+            broadcast_status(f"📦 패키지를 저장했습니다: {saved['filename']}"
+                             + (" (저장한 보안 키와 같은 텍스트는 가렸습니다)" if info["masked"] else ""))
         return saved
     headers = {"Content-Disposition": f"attachment; filename=\"bundle{workflow_bundle.EXT}\"; "
                                       f"filename*=UTF-8''{quote(filename)}",
                "X-Ornel-Masked": "1" if info["masked"] else "0"}
-    broadcast_status(f"📦 꾸러미를 만들었습니다: {filename}"
-                     + (" (비밀 값과 같은 글자는 가렸습니다)" if info["masked"] else ""))
+    broadcast_status(f"📦 패키지를 만들었습니다: {filename}"
+                     + (" (저장한 보안 키와 같은 텍스트는 가렸습니다)" if info["masked"] else ""))
     return Response(content=blob, media_type="application/octet-stream", headers=headers)
 
 
@@ -11240,7 +11824,7 @@ def bundle_import(req: BundleImportRequest, request: Request):
         return denied
     item = _BUNDLE_PENDING.get(req.token)
     if not item:
-        return {"status": "error", "code": "bundle_expired", "message": "살펴본 꾸러미가 없습니다. 파일을 다시 골라 주세요."}
+        return {"status": "error", "code": "bundle_expired", "message": "확인한 패키지가 없습니다. 파일을 다시 선택해 주세요."}
     try:
         filename = _safe_saved_filename(req.name, ".ams")
     except ValueError as exc:
@@ -11257,9 +11841,9 @@ def bundle_import(req: BundleImportRequest, request: Request):
         mine = registry["imported"].get(filename) or {}
         same_work = bool(item.get("bundle_id")) and mine.get("id") == item.get("bundle_id")
         if not (req.replace and same_work):
-            return {"status": "error", "code": "exists", "message": f"'{filename}'이(가) 이미 있습니다. 다른 이름을 적어 주세요."}
+            return {"status": "error", "code": "exists", "message": f"'{filename}'이(가) 이미 있습니다. 다른 이름을 입력해 주세요."}
         if getattr(engine, "is_running", False):
-            return {"status": "error", "code": "running", "message": "매크로가 실행 중입니다. 끝난 뒤 바꿔 주세요."}
+            return {"status": "error", "code": "running", "message": "매크로가 실행 중입니다. 끝난 뒤 변경해 주세요."}
         try:
             with open(path, encoding="utf-8-sig") as handle:
                 old_data = script_format.parse_script(handle.read(), assets_dir=SCRIPT_ASSETS_DIR)
@@ -11268,7 +11852,7 @@ def bundle_import(req: BundleImportRequest, request: Request):
         data = copy.deepcopy(data)
         kept = _keep_per_pc_values(data, old_data)
         replaced = True
-        snapshot_version(filename, note=f"꾸러미 {item.get('bundle_version') or '새'}판으로 바꾸기 전")
+        snapshot_version(filename, note=f"패키지 버전 {item.get('bundle_version') or '새'}(으)로 변경하기 전")
     try:
         os.makedirs(SCRIPT_ASSETS_DIR, exist_ok=True)
         text = script_format.generate_script(data, assets_dir=SCRIPT_ASSETS_DIR)
@@ -11277,6 +11861,7 @@ def bundle_import(req: BundleImportRequest, request: Request):
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
+        _scenes.invalidate(DATA_DIR, path)
         window_utils.retry_locked(os.replace, tmp_out, path)
     except Exception as exc:
         return {"status": "error", "message": f"저장하지 못했습니다: {exc}"}
@@ -11290,10 +11875,10 @@ def bundle_import(req: BundleImportRequest, request: Request):
                 _save_bundle_registry(registry)
         except OSError:
             pass
-    note = (f" 📍 이 PC 값을 지킨 변수: {', '.join(kept)}." if kept else "")
+    note = (f" 📍 이 PC 값을 유지한 변수: {', '.join(kept)}." if kept else "")
     version = int(item.get("bundle_version") or 0)
-    broadcast_status((f"📥 '{filename}'을(를) 꾸러미의 {f'{version}판' if version else '판'}으로 바꿨습니다(이전 것은 🕘 버전에)." if replaced else
-                      f"📥 꾸러미를 '{filename}'(으)로 저장했습니다.") + note + " 실행하기 전에 열어서 확인하세요.")
+    broadcast_status((f"📥 '{filename}'을(를) 패키지의 {f'버전 {version}' if version else '버전'}(으)로 변경했습니다. 변경 전 매크로는 🕘 버전에서 복원할 수 있습니다." if replaced else
+                      f"📥 패키지를 '{filename}'(으)로 저장했습니다.") + note + " 실행하기 전에 열어서 확인하세요.")
     if replaced:
         return {"status": "imported", "filename": filename, "replaced": True, "kept_per_pc": kept, "version": version}
     return {"status": "imported", "filename": filename}
@@ -11310,6 +11895,9 @@ def save_exists(filename: str):
         name = _saved_macro_filename(filename)
     except ValueError as e:
         return {"exists": False, "valid": False, "message": str(e)}
+    problem = _new_saved_name_problem(name)
+    if problem:
+        return {"exists": False, "valid": False, "message": problem}
     return {"exists": os.path.isfile(os.path.join(SAVES_DIR, name)), "filename": name}
 
 def _drop_failure_of_other_macro():
@@ -11336,7 +11924,6 @@ def load_macro(req: SaveRequest):
         if isinstance(result, dict) and result.get("status") == "imported":
             engine.mark_saved()          # 파일을 연 것이다 - 스크립트 적용과 달리 디스크와 같은 내용이다
             add_recent_file(filename)
-            engine.macro_name = os.path.splitext(filename)[0]
             _remember_opened_file(filename)
             _count_opened()
             _drop_failure_of_other_macro()
@@ -11357,9 +11944,9 @@ def load_macro(req: SaveRequest):
     if loaded:
         save_snapshot(before)
         add_recent_file(filename)
-        engine.macro_name = os.path.splitext(filename)[0]
         _remember_opened_file(filename)
         _count_opened()
+        _scenes.document(DATA_DIR, filepath, getattr(engine, "_loaded_file_digest", None), engine.actions, False)
         _drop_failure_of_other_macro()
         input_note = _adopt_legacy_catalog_inputs(filename)
         broadcast_status(f"불러오기 완료: {filename}")
@@ -11369,7 +11956,7 @@ def load_macro(req: SaveRequest):
 
 
 def _adopt_legacy_catalog_inputs(filename):
-    """옛 카탈로그 전용 워크플로를 앱에서 열었을 때(4.0b): 파일에 input 선언이 없고 카탈로그
+    """옛 카탈로그 전용 매크로를 앱에서 열었을 때(4.0b): 파일에 input 선언이 없고 카탈로그
     input_schema만 있으면, 손실 없이 옮길 수 있을 때만 **메모리에** 선언으로 싣는다.
 
     - 파일에 선언이 있으면 그것이 정답이다(아무것도 안 한다).
@@ -11420,7 +12007,7 @@ def save_execution_log(request: Request = None):
     if not entries:
         return {"status": "error", "code": "empty", "message": "저장할 실행 로그가 없습니다."}
     try:
-        path = _pick_path("save", save_filename=f"Ornel-실행로그-{time.strftime('%Y%m%d-%H%M%S')}.txt",
+        path = _pick_path("save", save_filename=f"RUNNIVE-실행로그-{time.strftime('%Y%m%d-%H%M%S')}.txt",
                           file_types=("텍스트 파일 (*.txt)",))
     except Exception as exc:
         return {"status": "error", "code": "dialog_failed", "message": str(exc)}
@@ -11509,6 +12096,7 @@ def list_macro_versions(filename: str):
 
 def _macro_data_from_text(name, text):
     """저장 파일 글 → 매크로 데이터(.ams는 스크립트 읽기, 나머지는 JSON)."""
+    text = text.removeprefix("\ufeff")          # 예전에 BOM째 남긴 버전
     if name.lower().endswith(".ams"):
         return script_format.parse_script(text, assets_dir=SCRIPT_ASSETS_DIR)
     return json.loads(text)
@@ -11524,9 +12112,9 @@ def preview_macro_version(filename: str, version_id: str):
     except VersionError as exc:
         return _version_error(exc)
     except Exception as exc:
-        return {"status": "error", "message": f"이 판을 읽지 못했습니다: {exc}"}
+        return {"status": "error", "message": f"이 버전을 읽지 못했습니다: {exc}"}
     try:
-        with open(os.path.join(SAVES_DIR, name), encoding="utf-8") as handle:
+        with open(os.path.join(SAVES_DIR, name), encoding="utf-8-sig") as handle:
             now = _macro_data_from_text(name, handle.read())
     except Exception:
         now = {}
@@ -11596,24 +12184,35 @@ def restore_macro_version(req: VersionRestoreRequest):
             pass
         except script_format.ScriptExportError as exc:
             return {"status": "error", "code": "restore_unwritable",
-                    "message": f"되돌릴 판을 v2 글로 옮기지 못해 되돌리지 않았습니다: {exc}"}
+                    "message": f"복원할 버전을 v2 형식으로 변환하지 못해 되돌리지 않았습니다: {exc}"}
 
     had_original = os.path.isfile(path)
+    if had_original and not name.lower().endswith(".ams"):
+        _scenes.note(engine.actions)
+        _scenes.remember(DATA_DIR, path)
     original_text = None
     if had_original:
         try:
             with open(path, "r", encoding="utf-8") as handle:
                 original_text = handle.read()
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
             return {"status": "error", "code": "restore_source_unreadable",
                     "message": f"현재 매크로를 안전하게 보관할 수 없어 되돌리지 않았습니다: {exc}"}
     before = _capture_snapshot()
     snapshot_version(name, author=edit_author(), note="복원 전")
     try:
+        # 장면 연결은 파일 지문으로 묶여 있어 글이 바뀌는 순간 저절로 끊긴다. 여기서 미리 지우면, 아래에서 되돌리기에
+        # 실패해 원래 글로 돌아갔을 때도 사진이 사라진다.
         _atomic_write_text(path, text)
     except OSError as exc:
         return {"status": "error", "code": "restore_write_failed",
                 "message": f"되돌리지 못했습니다: {exc}"}
+    undo_to = before
+    if _OPENED_FILE.get("name") == name:
+        # 파일을 바꾼 것은 우리다 - 실행 취소로 편집기만 돌아간 뒤 저장할 때 '다른 곳에서 변경됐습니다'로 묻지 않게,
+        # 되돌아갈 모습에도 지금 디스크의 지문을 적는다(그 뒤 밖에서 바뀐 것은 여전히 알아챈다).
+        _OPENED_FILE["sha"] = _file_sha(path)
+        undo_to = dict(before, opened_file=dict(before["opened_file"], sha=_OPENED_FILE["sha"]))
 
     reloaded = False
     reload_message = "되돌린 매크로를 불러오지 못했습니다."
@@ -11629,7 +12228,7 @@ def restore_macro_version(req: VersionRestoreRequest):
             reload_message = str(exc) or reload_message
             print(f"[Ornel] 되돌린 매크로를 불러오지 못했습니다: {type(exc).__name__}: {exc}")
         if reloaded:
-            save_snapshot(before)
+            save_snapshot(undo_to)
     if not reloaded:
         rollback_errors = []
         try:
@@ -11650,9 +12249,13 @@ def restore_macro_version(req: VersionRestoreRequest):
     # 되돌린 파일이 **지금 열린 파일이 된다.** 예전엔 내용만 편집기에 싣고 열린 파일 정보는 그대로라,
     # '보고서'를 연 채 '정산'을 되돌리면 💾 저장이 보고서에 정산 내용을 썼다(같은 파일이면 지문을 안 새로 잡아
     # 거짓 '밖에서 바뀜' 경고가 떴다).
-    engine.macro_name = os.path.splitext(name)[0]
     _remember_opened_file(name)
     _count_opened()
+    _drop_failure_of_other_macro()
+    if not name.lower().endswith(".ams"):
+        # 되돌린 판에서도 녹화가 그대로면 같은 장면을 본다. 저장하지 않고 닫아도 남게 새 지문에 바로 잇는다.
+        _scenes.sync_undo(engine.actions)
+        _scenes.document(DATA_DIR, path, _file_sha(path), engine.actions, saving=True)
     _mark_ai_change_seen(name)
     add_recent_file(name)
     try:
@@ -11660,7 +12263,7 @@ def restore_macro_version(req: VersionRestoreRequest):
     except Exception:
         pass
     stamp = time.strftime("%m-%d %H:%M", time.localtime(entry.get("at") or time.time()))
-    broadcast_status(f"↩ '{name}'을(를) {stamp} 시점으로 되돌렸습니다.")
+    broadcast_status(f"↩ '{name}'을(를) {stamp} 시점으로 복원했습니다.")
     broadcast_state_update()
     return {"status": "restored", "filename": name, "version": entry, "reloaded": reloaded}
 
@@ -11688,7 +12291,7 @@ def open_failure_package(req: FailureOpenRequest):
     target = package.get("report" if req.what == "report" else "folder")
     if not target or not os.path.exists(target):
         return {"status": "error", "code": "package_missing",
-                "message": "실패 분석 패키지를 찾을 수 없습니다. 폴더가 지워졌을 수 있습니다."}
+                "message": "실패 분석 패키지를 찾을 수 없습니다. 폴더가 삭제됐을 수 있습니다."}
     try:
         os.startfile(target)   # noqa: S606 - Windows 전용 앱이고 경로는 우리가 만든 것이다
     except Exception as exc:
@@ -11728,7 +12331,7 @@ def _pick_path(kind, **options):
     """본창(pywebview)의 파일 고르기·저장 창 → 경로, 취소면 None. 창이 없으면(개발 미리보기) 오류."""
     win = globals().get("webview_window")
     if win is None:
-        raise RuntimeError("파일을 고를 창을 띄울 수 없습니다(RUNNIVE 앱 창에서 눌러 주세요).")
+        raise RuntimeError("파일을 선택할 창을 열 수 없습니다(RUNNIVE 앱 창에서 눌러 주세요).")
     import webview
     # 🌐 파일 종류·기본 파일 이름은 Windows 창이 그대로 보여 준다 - 화면 언어로(backend/native_text.py).
     if options.get("file_types"):
@@ -11761,7 +12364,7 @@ def pick_file(req: PickFileRequest, request: Request = None):
         return denied
     types = _PICK_FILE_TYPES.get(req.kind)
     if types is None:
-        return {"status": "error", "message": f"모르는 종류입니다: {req.kind}"}
+        return {"status": "error", "message": f"알 수 없는 종류입니다: {req.kind}"}
     try:
         path = _pick_path("open", allow_multiple=False, file_types=types)
     except Exception as exc:
@@ -11779,7 +12382,7 @@ def backup_create(request: Request = None):
     if denied:
         return denied
     try:
-        path = _pick_path("save", save_filename=f"Ornel-백업-{time.strftime('%Y%m%d')}.zip",
+        path = _pick_path("save", save_filename=f"RUNNIVE-백업-{time.strftime('%Y%m%d')}.zip",
                           file_types=("ZIP 파일 (*.zip)",))
     except Exception as exc:
         return {"status": "error", "code": "dialog_failed", "message": str(exc)}
@@ -11804,7 +12407,7 @@ def backup_restore(request: Request = None):
     if denied:
         return denied
     if engine is not None and engine.is_running:
-        return {"status": "error", "code": "run_active", "message": "매크로가 도는 동안에는 복원할 수 없습니다."}
+        return {"status": "error", "code": "run_active", "message": "매크로가 실행되는 동안에는 복원할 수 없습니다."}
     try:
         path = _pick_path("open", allow_multiple=False, file_types=("ZIP 파일 (*.zip)", "모든 파일 (*.*)"))
     except Exception as exc:
@@ -11821,7 +12424,9 @@ def backup_restore(request: Request = None):
         return {"status": "error", "code": "restore_failed", "message": f"복원하지 못했습니다: {exc}"}
     if result.get("merged"):
         _apply_app_settings_to_engine(_load_app_settings())      # 합친 녹화 설정이 껐다 켜기 전에도 먹게
-    broadcast_status(f"💼 백업에서 파일 {result['restored']}개를 되살렸습니다"
+        _install_macro_run_defaults()                            # 실행 중 동작 기본값은 백업이 처음 값으로 돌린다
+        engine.follow_run_defaults()
+    broadcast_status(f"💼 백업에서 파일 {result['restored']}개를 복원했습니다"
                      + (f" (이미 있던 {result['kept_existing']}개는 그대로 둠)" if result["kept_existing"] else ""))
     return {"status": "ok", **result}
 
@@ -11832,7 +12437,7 @@ def _forget_notify_secrets():
         cfg["discord"].update(enabled=False, webhook_url="")
         cfg["telegram"].update(enabled=False, bot_token="", answer_questions=False)
         _save_notify_config(cfg)
-    return "지웠습니다"
+    return "삭제했습니다"
 
 
 def _remove_all_agent_skills():
@@ -11849,13 +12454,13 @@ def _forget_managed_edge_logins():
     예전 정리는 앱 안 브라우저 로그인만 지워서, 앱을 지운 뒤에도 이 프로필의 사이트 로그인이 데이터 폴더에 남았다.
     지우기는 휴지통으로 - 휴지통을 비우면 완전히 지워진다."""
     if _login_browser_active():
-        raise RuntimeError("로그인용 RUNNIVE Edge 창이 열려 있습니다. 그 창을 닫은 뒤 다시 정리하세요.")
+        raise RuntimeError("로그인용 RUNNIVE Edge 창이 열려 있습니다. 열려 있는 창을 닫은 뒤 다시 정리하세요.")
     from .managed_browser import _profile_dir
     path = _profile_dir()
     if not os.path.isdir(path):
         return "남은 로그인이 없습니다"
     MacroEngine._send_to_recycle_bin(path)
-    return "휴지통으로 옮겼습니다(휴지통을 비우면 완전히 지워집니다)"
+    return "휴지통으로 이동했습니다(휴지통을 비우면 완전히 삭제됩니다)"
 
 
 @app.post("/api/settings/cleanup-before-uninstall")
@@ -11870,7 +12475,7 @@ def cleanup_before_uninstall(request: Request = None):
     if denied:
         return denied
     if engine is not None and engine.is_running:
-        return {"status": "error", "code": "run_active", "message": "매크로가 도는 동안에는 정리할 수 없습니다."}
+        return {"status": "error", "code": "run_active", "message": "매크로가 실행되는 동안에는 정리할 수 없습니다."}
     steps = []
 
     def step(what, fn):
@@ -11879,7 +12484,7 @@ def cleanup_before_uninstall(request: Request = None):
         except Exception as exc:
             steps.append({"what": what, "ok": False, "detail": str(exc)})
 
-    step("AI 연결 끊기(연결 토큰 폐기, Claude·Codex 설정의 RUNNIVE 항목 지우기)",
+    step("AI 연결 끊기(연결 토큰 폐기, Claude·Codex 설정의 RUNNIVE 항목 삭제)",
          lambda: f"{agent_connections.disconnect_all().get('count', 0)}개")
 
     def _turn_off_sign_in_launch():
@@ -11890,10 +12495,10 @@ def cleanup_before_uninstall(request: Request = None):
         return "껐습니다"
     step("로그인하면 켜기 끄기", _turn_off_sign_in_launch)
     step("AI용 작업 설명서(SKILL) 휴지통으로", _remove_all_agent_skills)
-    step("원격 알림 웹훅 주소·봇 토큰 지우기", _forget_notify_secrets)
-    step("앱 브라우저 로그인·사이트 데이터 지우기", lambda: (app_browser.clear_data(), "지웠습니다")[1])
+    step("원격 알림 웹훅 주소·봇 토큰 삭제", _forget_notify_secrets)
+    step("앱 브라우저 로그인·사이트 데이터 삭제", lambda: (app_browser.clear_data(), "삭제했습니다")[1])
     step("RUNNIVE Edge 로그인(쿠키·저장된 비밀번호) 휴지통으로", _forget_managed_edge_logins)
-    broadcast_status("🧹 지우기 전 정리를 마쳤습니다. 남은 데이터 폴더는 직접 정하세요.")
+    broadcast_status("🧹 삭제하기 전 정리를 마쳤습니다. 남은 데이터 폴더는 직접 정하세요.")
     return {"status": "ok", "steps": steps, "data_dir": DATA_DIR}
 
 
@@ -12047,7 +12652,7 @@ def open_error_report(req: ErrorReportOpenRequest, request: Request):
             return {"status": "ok"}
     except Exception as exc:
         return {"status": "error", "code": "open_failed", "message": f"열지 못했습니다: {exc}"}
-    return {"status": "error", "code": "bad_target", "message": "알 수 없는 단추입니다."}
+    return {"status": "error", "code": "bad_target", "message": "알 수 없는 버튼입니다."}
 
 
 @app.post("/api/diagnostics/download")
@@ -12136,19 +12741,29 @@ def macro_summary(data):
         if not isinstance(ci, int) or not 0 <= ci < len(cycles):
             continue
         for step in cycles[ci].get("actions") or []:
+            if isinstance(step, dict) and step.get("var_edit_name") and step.get("enabled") is not False \
+                    and step.get("type") == "variable_edit":
+                names.append(f"변수 '{step['var_edit_name']}' 변경")
+                continue
+            if isinstance(step, dict) and step.get("type") == "trigger" and step.get("enabled") is not False:
+                # 조건 대기만 있는 매크로에 '없습니다'라고 했다(2026-12-31).
+                at = step.get("cond_index")
+                cond = conditions[at] if type(at) is int and 0 <= at < len(conditions) else None
+                names.append(f"조건 '{(cond or {}).get('name') or '이름 없음'}' 대기")
+                continue
             aid = step if isinstance(step, str) else (step or {}).get("action_id")
             action = actions.get(aid) if aid else None
             if not action or (isinstance(step, dict) and step.get("enabled") is False):
                 continue
             names.append(str(action.get("name") or ACTION_TYPE_WORDS.get(action.get("type"), action.get("type") or "동작")))
     body = " → ".join(names[:_SUMMARY_STEPS]) + (f" 외 {len(names) - _SUMMARY_STEPS}개" if len(names) > _SUMMARY_STEPS else "")
-    tail = "중지할 때까지 되풀이" if data.get("global_loop_mode") == "infinite" and not head else ""
-    return " · ".join(p for p in (head, body or "아직 줄이 없습니다", tail) if p)
+    tail = "중지할 때까지 반복" if data.get("global_loop_mode") == "infinite" and not head else ""
+    return " · ".join(p for p in (head, body or "추가한 액션이 없습니다", tail) if p)
 
 
-ACTION_TYPE_WORDS = {"single": "좌클릭", "right_click": "우클릭", "key_down": "키보드", "paste": "붙여넣기", "notify": "알림",
-                     "launch": "프로그램 실행", "run_command": "명령 실행", "file_op": "파일", "browser": "웹", "find_click": "찾아 클릭",
-                     "screenshot": "화면 저장", "window_ctl": "창 조절", "record": "녹화", "drag": "드래그", "scroll": "스크롤"}
+ACTION_TYPE_WORDS = {"single": "좌클릭", "right_click": "우클릭", "key_down": "키보드", "paste": "텍스트 붙여넣기", "notify": "알림 전송",
+                     "launch": "프로그램 실행", "run_command": "명령 실행", "file_op": "파일·폴더 작업", "browser": "웹페이지 조작", "find_click": "화면 인식 클릭",
+                     "screenshot": "화면 저장", "window_ctl": "창 크기·위치 조절", "record": "화면 녹화", "drag": "드래그", "scroll": "스크롤"}
 
 
 @app.get("/api/engine/recent/summaries")
@@ -12244,6 +12859,8 @@ def scrub_secrets(value):
         for holder in (engine, getattr(agent_runtime, "_active_engine", None)):
             if holder is not None and hasattr(holder, "run_secret_values"):
                 run_secrets.extend(s for s in holder.run_secret_values() if len(s) >= 4)
+        if agent_runtime is not None and hasattr(agent_runtime, "active_secret_values"):
+            run_secrets.extend(s for s in agent_runtime.active_secret_values() if len(s) >= 4)
         if run_secrets:
             value = _scrub_value(value, sorted(set(run_secrets), key=len, reverse=True))
     except Exception:
@@ -12297,6 +12914,7 @@ def write_autosave():
         data[AUTOSAVE_META_KEY] = {"file": _OPENED_FILE.get("name"), "file_sha": _OPENED_FILE.get("sha"),
                                    "saved_at": time.time()}
         _atomic_write_json(AUTOSAVE_PATH, data, default=str)
+        _scenes.autosave(DATA_DIR, _file_sha(AUTOSAVE_PATH), data["actions"], _file_sha(_previous_autosave_path()))
         _LAST_AUTOSAVE_FP = fingerprint
         if _autosave_failed:
             _autosave_failed = False
@@ -12363,7 +12981,7 @@ def _set_aside_previous_autosave():
             os.replace(AUTOSAVE_PATH, previous)
         _LAST_AUTOSAVE_FP = None
     except Exception as e:
-        print(f"[Ornel] 지난 자동 저장본을 옮기지 못했습니다: {e}")
+        print(f"[Ornel] 지난 자동 저장본을 이동하지 못했습니다: {e}")
 
 
 def _autosave_loop():
@@ -12417,6 +13035,17 @@ def autosave_status():
     except Exception as e:
         return {"found": False, "message": f"자동 저장본을 읽을 수 없습니다: {e}"}
 
+def _autosave_source(path):
+    """자동 저장본이 고치던 .json 파일과 그때 디스크의 지문. 저장한 적 없거나 장면을 잇지 않는 .ams면 (None, None)."""
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            meta = json.load(f).get(AUTOSAVE_META_KEY) or {}
+        name = _saved_macro_filename(meta["file"])
+        return (None, None) if name.lower().endswith(".ams") else (os.path.join(SAVES_DIR, name), meta.get("file_sha"))
+    except Exception:
+        return None, None
+
+
 @app.post("/api/macro/autosave_recover")
 @_record_review_document_change("recovered")
 def autosave_recover():
@@ -12424,6 +13053,8 @@ def autosave_recover():
     if not os.path.exists(path):
         return {"status": "error", "message": "복구할 자동 저장본이 없습니다."}
     before = _capture_snapshot()
+    sha = _file_sha(path)
+    source = _autosave_source(path)
     try:
         loaded = engine.load_from_file(path)
     except Exception as e:
@@ -12431,7 +13062,12 @@ def autosave_recover():
         return {"status": "error", "message": f"자동 저장본을 불러오지 못했습니다: {e}"}
     if loaded:
         save_snapshot(before)
+        _remember_opened_file(None)       # 아직 어느 파일도 아니다 - 앞에 열려 있던 매크로 이름으로 저장·실행되지 않게
+        engine.last_failure = None
         _count_opened()                   # 되살린 매크로를 연 것 - 내용이 있으면 홈 '액션 추가'를 접는다
+        # 자동 저장본에는 장면 사진 연결이 없다. 장면 목록에 따로 적어 둔 그때의 연결을 다시 잇는다 -
+        # 안 그러면 되살린 뒤 같은 이름으로 저장할 때 디스크의 연결까지 지워진다.
+        _scenes.recover(DATA_DIR, sha, engine.actions, *source)
         # 복구된 내용은 "아직 어느 파일에도 저장되지 않은" 상태다. load_from_file이 방금
         # 저장됨으로 표시해버렸으니 되돌려서, 사용자가 진짜 파일로 저장하도록 유도한다.
         engine._saved_fingerprint = None
@@ -12451,7 +13087,7 @@ def autosave_discard():
     except FileNotFoundError:
         pass
     except OSError as e:
-        return {"status": "error", "message": f"자동 저장본을 지우지 못했습니다: {e}"}
+        return {"status": "error", "message": f"자동 저장본을 삭제하지 못했습니다: {e}"}
     return {"status": "discarded"}
 
 # --- 앱 전역 설정 (설정 창) ---
@@ -12545,6 +13181,9 @@ _APP_SETTINGS_DEFAULT = {
     "auto_save_execution_log": False,
     # 왼쪽 메뉴 '세부 편집' 묶음(액션·사이클·조건·전체 실행 관리·실행 지도)을 펼쳐 둘지 - 구조 B 3단계(2026-11-17).
     # 화면 취향이라 토글 상한에 세지 않는다. 그 안의 탭으로 가면(목록 줄 누르기 등) 화면이 저절로 펼친다.
+    "timeline_labels": False,
+    "timeline_editor": False,
+    "timeline_height": 36,
     "detail_nav_open": False,
     # 예전부터 쓰던 사람에게 '탭을 세부 편집 안으로 옮겼다'를 한 번 알리고 한 번 펼쳐 줬는지(새로 쓰는 사람은 알리지 않고 표시만).
     "detail_nav_intro_done": False,
@@ -12552,6 +13191,9 @@ _APP_SETTINGS_DEFAULT = {
     "home_add_open": False,
     # ⌨ 매크로 단축키 {"ctrl+alt+1": "상용구1.ams"} - 누르면 그 파일을 사본 엔진으로 바로 돌린다(4차 점검 D4). 앱 창에서만 바꾼다.
     "macro_hotkeys": {},
+    # 🆕 '실행 중 동작' 모든 매크로 기본값(학교 규칙). 비어 있으면 처음 값. 칸은 macro_core.RUN_BEHAVIOR_KEYS.
+    # 매크로마다 다르게 한 칸은 매크로 파일의 run_overrides. 앱 창에서만 바꾼다(AI가 '잡으면 멈추기'를 모두 끄지 못하게).
+    "macro_run_defaults": {},
     # ⏰ 로그인 뒤 다시 켜 둘 예약 매크로 파일 이름(비우면 끔). 앱 창에서만 바꾼다 - _schedule_resume_after_launch.
     "schedule_resume": "",
     # 🧮 매크로가 실행 중에 AI(연결된 AI 앱·창 없이 묻는 Claude Code·Codex)에게 묻는 횟수 상한 - 실행 한 번에·하루에
@@ -12567,7 +13209,7 @@ _APP_SETTINGS_DEFAULT = {
 
 # /api/settings/app(일반 설정 저장)으로는 바꿀 수 없는 칸 - 앱 창 전용 경로만 바꾼다(AI가 못 바꾸게).
 # AppSettingsRequest에 일부러 없다(tests/test_first_run_guide_setting.py가 이 목록만 예외로 둔다).
-_DESKTOP_ONLY_APP_SETTINGS = frozenset({"agent_write_mode", "macro_hotkeys", "schedule_resume",
+_DESKTOP_ONLY_APP_SETTINGS = frozenset({"agent_write_mode", "macro_hotkeys", "schedule_resume", "macro_run_defaults",
                                         "agent_tool_profile", "agent_observe_scope", "ai_calls_per_run", "ai_calls_per_day",
                                         "local_key_capture", "local_key_locked"})
 
@@ -12752,6 +13394,9 @@ class AppSettingsRequest(BaseModel):
     f9_scope: Optional[str] = None
     auto_save_execution_log: Optional[bool] = None
     ui_mode: Optional[str] = None
+    timeline_height: Optional[int] = None
+    timeline_labels: Optional[bool] = None
+    timeline_editor: Optional[bool] = None
     detail_nav_open: Optional[bool] = None
     detail_nav_intro_done: Optional[bool] = None
     home_add_open: Optional[bool] = None
@@ -12783,7 +13428,8 @@ def _check_extra_stop_hotkey(value, label="정지 키"):
     if text in _RESERVED_HOTKEYS:
         return None, f"'{text}'은(는) 이미 RUNNIVE 단축키입니다."
     is_function = len(parts) == 1 and parts[0].startswith("f") and parts[0][1:].isdigit()
-    if not is_function and not (len(parts) >= 2 and any(p in _HOTKEY_MODIFIERS for p in parts[:-1])):
+    if not is_function and not (len(parts) >= 2 and any(p in _HOTKEY_MODIFIERS for p in parts[:-1])
+                                and parts[-1].removeprefix("left ").removeprefix("right ") not in _HOTKEY_MODIFIERS):
         return None, f"{label}는 ctrl·alt·shift를 섞은 조합(예: ctrl+alt+q)이나 F11·F12 같은 기능 키로 정해 주세요."
     try:
         import keyboard
@@ -12870,7 +13516,7 @@ def set_app_settings(req: AppSettingsRequest):
     if req.ui_mode is not None and req.ui_mode not in UI_MODES:
         return {"status": "error", "message": f"알 수 없는 편집 방식입니다: {req.ui_mode}"}
     if req.theme is not None and req.theme not in THEMES:
-        return {"status": "error", "message": f"알 수 없는 화면 밝기입니다: {req.theme}"}
+        return {"status": "error", "message": f"알 수 없는 화면 모드입니다: {req.theme}"}
     if req.ui_language is not None and req.ui_language not in ui_language.CHOICES:
         return {"status": "error", "message": f"알 수 없는 화면 언어입니다: {req.ui_language}"}
     extras = {}
@@ -12880,6 +13526,9 @@ def set_app_settings(req: AppSettingsRequest):
             continue
         normalized, problem = _check_extra_stop_hotkey(value, label.replace(" 하나 더", ""))
         if problem:
+            # 화면은 저장할 때마다 세 칸을 모두 보낸다. 규칙이 엄격해지기 전에 받은 키는 바꾸지 않았으면 그대로 둔다.
+            if value == str(_load_app_settings().get(f"extra_{kind}_hotkey") or ""):
+                continue
             return {"status": "error", "message": problem}
         setattr(req, f"extra_{kind}_hotkey", normalized)
         extras[kind] = normalized
@@ -12928,11 +13577,11 @@ _NOTIFY_CONFIG_DEFAULT = {
     "discord": {"enabled": False, "webhook_url": ""},
     # answer_questions: 📱 사람에게 묻는 판단 질문을 이 채팅에도 보내고 버튼 답을 받는다(backend/remote_answer.py).
     "telegram": {"enabled": False, "bot_token": "", "chat_id": "", "answer_questions": False},
-    "stall_watch": {"enabled": False, "var_name": "", "timeout_minutes": 30},
+    "stall_watch": {"enabled": False, "var_name": "", "timeout_minutes": 30, "direction": "any"},
     # 알림에 화면 사진을 붙일지. 새로 켜는 사람은 **꺼짐**이 기본이다 - 붙이면 보내는 순간의 모든 모니터가
     # 텔레그램·디스코드(해외 서버)에 남는다(고객 관리 화면·메신저 포함, 4차 점검 A7). 예전에 저장한 값은 그대로.
     "include_screenshot": False,
-    # 사진 범위(4차 점검 A7): focus = 실패한 단계가 찾던 곳·묶은 창(모르면 마우스가 있는 모니터 한 대), all = 모든 모니터.
+    # 사진 범위(4차 점검 A7): focus = 실패한 단계가 검색 영역·연결된 창(모르면 마우스가 있는 모니터 한 대), all = 모든 모니터.
     "screenshot_scope": "focus",
     # 사진에서 늘 검게 칠할 프로그램(실행 파일 이름)과 영역(화면 좌표 [왼, 위, 오른, 아래]).
     "screenshot_hide_programs": [],
@@ -12996,7 +13645,7 @@ def _load_notify_config_locked(strict):
         try:
             _save_notify_config(cfg)
         except Exception as exc:
-            print(f"[Ornel] 원격 알림 설정을 잠가 다시 쓰지 못했습니다: {exc}")
+            print(f"[Ornel] 원격 알림 설정을 잠가 다시 사용하지 못했습니다: {exc}")
     return cfg
 
 
@@ -13061,7 +13710,7 @@ def _clean_masks(masks):
 
 def _secret_hint(value):
     text = str(value or "")
-    return ("…" + text[-4:]) if len(text) > 8 else ("…" if text else "")
+    return ("●●●●" + text[-4:]) if len(text) > 8 else ("●●●●" if text else "")
 
 
 @app.get("/api/notify/config")
@@ -13110,7 +13759,7 @@ def set_notify_config(req: NotifyConfigRequest, request: Request):
             if merged["answer_questions"] and merged["chat_id"].startswith("-"):
                 return {"status": "error",
                         "message": "밖에서 답하기는 봇과의 1:1 대화에서만 됩니다. chat id가 -로 시작하면 단체방이라 "
-                                   "방 안 누구나 답할 수 있어 막았습니다. 봇과 1:1 대화의 chat id를 넣어 주세요."}
+                                   "방 안 누구나 답할 수 있어 차단했습니다. 봇과 1:1 대화의 chat id를 입력해 주세요."}
             old = cfg["telegram"]
             moved = merged["bot_token"] != (old.get("bot_token") or "") or merged["chat_id"] != (old.get("chat_id") or "")
             if moved or (merged["answer_questions"] and not old.get("answer_questions")):
@@ -13121,7 +13770,13 @@ def set_notify_config(req: NotifyConfigRequest, request: Request):
                     return blocked
             cfg["telegram"] = merged
         if req.stall_watch is not None:
-            cfg["stall_watch"].update(req.stall_watch)
+            merged = {**cfg["stall_watch"], **req.stall_watch}
+            if merged.get("enabled"):       # 이름이 없거나 시간이 0이면 엔진은 아무 알림도 보내지 않는다
+                if not str(merged.get("var_name") or "").strip():
+                    return {"status": "error", "message": "변수 정체 감시를 사용하려면 감시할 변수 이름을 입력하세요."}
+                if not (_is_nonnegative_finite_number(minutes := merged.get("timeout_minutes")) and float(minutes) > 0):
+                    return {"status": "error", "message": "변수 정체 감시의 시간은 0보다 큰 숫자(분)로 입력하세요."}
+            cfg["stall_watch"] = merged
         if req.include_screenshot is not None:
             cfg["include_screenshot"] = req.include_screenshot
         # 사진을 넓히거나(모든 모니터) 가릴 곳을 빼는 것은 사용자만 한다 - 연결된 AI가 가림을 풀어 사진을 받지 못하게(A7).
@@ -13171,7 +13826,7 @@ def find_telegram_chat_id(req: TelegramChatIdRequest, request: Request):
         return blocked
     token = (req.bot_token or "").strip() or (_load_notify_config().get("telegram", {}).get("bot_token") or "")
     if not token:
-        return {"status": "error", "message": "먼저 봇 토큰을 넣으세요(@BotFather가 준 123456:ABC… 모양)."}
+        return {"status": "error", "message": "먼저 봇 토큰을 입력하세요(@BotFather가 준 123456:ABC… 형식)."}
     from . import outbound_log
     from .remote_answer import _telegram_call, RemoteError
     try:
@@ -13182,7 +13837,7 @@ def find_telegram_chat_id(req: TelegramChatIdRequest, request: Request):
         problem = notifier._scrub(str(exc), token)
     outbound_log.record("Telegram", "chat id 찾기(받기만)", ok=ok)
     if updates is None:
-        return {"status": "error", "message": f"텔레그램에 물어보지 못했습니다: {problem}. 봇 토큰이 맞는지 확인하세요."}
+        return {"status": "error", "message": f"텔레그램에서 조회하지 못했습니다: {problem}. 봇 토큰이 맞는지 확인하세요."}
     chats = {}
     for update in updates:
         if not isinstance(update, dict):
@@ -13197,7 +13852,7 @@ def find_telegram_chat_id(req: TelegramChatIdRequest, request: Request):
     found = sorted(chats.values(), key=lambda c: (not c["private"], c["name"]))
     if not found:
         return {"status": "ok", "chats": [], "message": "아직 봇에게 온 메시지가 없습니다. 휴대폰 텔레그램에서 그 봇을 찾아 "
-                "아무 말이나(예: 안녕) 보낸 뒤 다시 누르세요."}
+                "아무 말이나(예: 안녕) 전송한 뒤 다시 누르세요."}
     return {"status": "ok", "chats": found}
 
 
@@ -13242,8 +13897,8 @@ def _report_notify_results(results):
     for r in 알릴것:
         broadcast_status(
             f"⚠️ {_NOTIFY_CHANNEL_LABELS.get(r.get('channel'), r.get('channel'))} 알림을 "
-            f"보내지 못했습니다: {r.get('detail')}. ⚙️ 설정 → 알림에서 주소를 확인하고 "
-            f"'테스트'로 보내 보세요. (다시 성공할 때까지 이 안내는 한 번만 뜹니다)")
+            f"전송하지 못했습니다: {r.get('detail')}. ⚙️ 설정 → 알림에서 주소를 확인하고 "
+            f"'테스트'로 전송해 보세요. (다시 성공할 때까지 이 안내는 한 번만 표시됩니다)")
 
 
 def _current_run_key():
@@ -13315,7 +13970,7 @@ def _agent_runtime_or_error():
 
 def _workflow_store_or_error():
     if workflow_store is None:
-        raise WorkflowStoreError("not_ready", "RUNNIVE 워크플로 저장소가 아직 준비되지 않았습니다.", 503)
+        raise WorkflowStoreError("not_ready", "RUNNIVE 매크로 저장소가 아직 준비되지 않았습니다.", 503)
     return workflow_store
 
 def _authoring_or_error():
@@ -13328,7 +13983,9 @@ def _note_refused_start(macro, exc):
     AI 연결이 부른 것은 AI가 거절 답을 받으므로 남기지 않는다. 남기다 실패해도 거절 답은 그대로 간다."""
     if getattr(exc, "code", "") != "run_conflict" or _agent_connection_context.get() != "local":
         return
-    name = str(macro or "지금 열린 매크로")
+    if getattr(exc, "preview_blocked", False):
+        broadcast_ui_command("scene_schedule_blocked")
+    name = str(macro or "현재 열린 매크로")
     message = f"⏰ 명령줄·예약 작업으로 시작하려던 '{name}'을(를) 시작하지 못했습니다 - {exc.message}"
     try:
         run_journal.record_refused(name, exc.message)
@@ -13439,6 +14096,34 @@ def _run_approval_error(exc: RunApprovalError):
 _ONE_TIME_USED = contextvars.ContextVar("one_time_approval_used", default=None)
 
 
+def _schema_secret_names(schema):
+    """매크로 목록(카탈로그)의 입력 규칙에서 비밀로 적은 입력 이름들."""
+    return {name for name, rule in (schema or {}).items()
+            if isinstance(rule, dict) and rule.get("type") == "secret"}
+
+
+def _run_metadata(macro_id):
+    """AI가 실행하려는 매크로에 적힌 설정(안전 설정·입력 규칙). 없으면 None, 읽을 수 없으면 실행을 막는다.
+    편집기에 열린 매크로(current)는 앱에서 연 파일의 설정을 따른다 - 같은 매크로를 current로 부르면 '매번 확인'이 풀렸다."""
+    current = macro_id == "current"
+    name = _OPENED_FILE.get("name") if current else macro_id
+    if not name or workflow_store is None:
+        return None                 # 저장한 적 없는 새 매크로는 따를 파일이 없다
+    try:
+        return workflow_store.metadata_for(name)
+    except WorkflowStoreError as exc:
+        if current and exc.code == "invalid_workflow_name":
+            return None             # AI 저장소가 다루지 않는 이름(_로 시작)은 적힌 설정이 있을 수 없다
+        raise AgentRuntimeError(
+            "workflow_metadata_unavailable",
+            f"매크로 안전 설정을 확인할 수 없어 실행을 중단했습니다: {exc.message}", 500) from exc
+
+
+def _catalog_secret_names(macro_id):
+    """run_macro로 부른 매크로(또는 편집기에 열린 파일)의 비밀 입력 이름들 - 실행 기록에서 값을 가리는 데 쓴다."""
+    return _schema_secret_names((_run_metadata(str(macro_id or "current").strip()) or {}).get("input_schema"))
+
+
 def _start_run_keeping_approval(runtime, *args, **kwargs):
     """시작 못 한 실행(다른 실행이 도는 중 등)은 방금 쓴 일회성 허락을 돌려준다(6차 디버깅 D7)."""
     try:
@@ -13473,16 +14158,7 @@ def _require_run_approval(runtime, macro_id: str, *, inputs=None, variables=None
         connection = "명령줄 (Ornel.exe --agent)"
     target = runtime.describe_run_target(macro_id, engine)
     fingerprint = target["fingerprint"]
-    metadata = None
-    if target["macro"] != "current" and workflow_store is not None:
-        try:
-            metadata = workflow_store.metadata_for(target["macro"])
-        except WorkflowStoreError as exc:
-            raise AgentRuntimeError(
-                "workflow_metadata_unavailable",
-                f"워크플로 안전 설정을 확인할 수 없어 실행을 중단했습니다: {exc.message}",
-                500,
-            ) from exc
+    metadata = _run_metadata(target["macro"])
     safety = str((metadata or {}).get("safety") or "normal")
     actions = (target.get("data") or {}).get("actions") or {}
 
@@ -13504,9 +14180,13 @@ def _require_run_approval(runtime, macro_id: str, *, inputs=None, variables=None
         target.get("data") or {}, inputs, variables, mode)
     # 셸 판정은 **이번 값을 채운 모습으로도** 한다 - `${프로그램}`에 cmd.exe·wscript.exe를 넣으면 셸이다(보안 점검 H1).
     # 채운 사본은 판정에만 쓰고 보여 주지 않는다(비밀 입력의 실제 값이 들어 있을 수 있다).
+    # 변수의 초기값도 채운다 - `${프로그램}`의 초기값이 cmd.exe여도 셸이다.
+    initial = {str(name): "" if value is None else str(value)
+               for name, value in ((target.get("data") or {}).get("variables") or {}).items()}
     filled_actions = (fill_inputs_for_display(
         target.get("data") or {},
-        {name: "" if value is None else str(value) for name, value in values.items()}).get("actions") or {})
+        {**initial, **{name: "" if value is None else str(value) for name, value in values.items()}}
+        ).get("actions") or {})
     contains_shell = any(is_shell_action(action)
                          for action in list(actions.values()) + list(filled_actions.values()))
     contains_permanent_delete = any(
@@ -13518,14 +14198,14 @@ def _require_run_approval(runtime, macro_id: str, *, inputs=None, variables=None
     input_bound = bool(bound_steps)
     schema = catalog_schema if isinstance(catalog_schema, dict) else (
         (metadata or {}).get("input_schema") or {})
-    secret_names = set(secret_names) | {
-        name for name, rule in schema.items()
-        if isinstance(rule, dict) and rule.get("type") == "secret"}
+    secret_names = set(secret_names) | _schema_secret_names(schema)
     shown = {}
     for name, value in values.items():
         text = "" if value is None else str(value)
-        shown[name] = ("●●●● (비밀 입력 - 표시하지 않음)" if name in secret_names
-                       else (text if len(text) <= 200 else text[:200] + "…"))
+        shown[name] = "●●●● (비밀 입력 - 표시하지 않음)" if name in secret_names else text
+    # 입력으로 받지 않는 변수는 초기값을 이름과 함께 보인다(실행 중에 바뀔 수 있어 값만 적지 않는다).
+    shown_variables = {name: f"${{{name}}} (초기값: {text})" for name, text in initial.items()
+                       if name not in shown and name not in secret_names and text}
     digest = inputs_digest(values)
     try:
         if confirmation_required and from_cli:
@@ -13540,16 +14220,17 @@ def _require_run_approval(runtime, macro_id: str, *, inputs=None, variables=None
                 return fingerprint
         elif agent_run_approvals.is_approved(target["macro"], fingerprint):
             return fingerprint
-        summary = summarize_macro(fill_inputs_for_display(target.get("data") or {}, shown))
+        summary = summarize_macro(fill_inputs_for_display(
+            target.get("data") or {}, {**shown_variables, **shown}))
         summary["safety"] = "confirmation_required" if confirmation_required else safety
         summary["inputs"] = [{"name": name, "value": shown[name], "secret": name in secret_names}
-                             for name in sorted(shown)][:20]
+                             for name in sorted(shown)]
         # 실행마다 확인하는 매크로는 이 값에만 허락이 묶인다. 한 번 허락하는 매크로는 다음에 값이
         # 달라져도 다시 묻지 않는다 - 화면에 그 사실을 같이 보여 준다.
         summary["inputs_bound"] = bool(confirmation_required or input_bound)
         # 값에 묶되 같은 값이면 계속 통하는 허락(명령줄, 또는 위험한 자리에 입력이 들어가는 매크로).
         summary["remember_for_inputs"] = bool(input_bound or (confirmation_required and from_cli))
-        summary["input_bound_steps"] = bound_steps[:8]
+        summary["input_bound_steps"] = bound_steps
         summary["from_cli"] = from_cli
         agent_run_approvals.request(
             target["macro"], fingerprint,
@@ -13567,20 +14248,20 @@ def _require_run_approval(runtime, macro_id: str, *, inputs=None, variables=None
         # 모르고, 사용자는 "AI가 갑자기 안 된다"만 보게 된다.
         raise AgentRuntimeError(exc.code, exc.message, exc.http_status) from exc
     broadcast_status(
-        f"🤖 AI가 '{target['macro']}' 실행 허락을 요청했습니다. 설정 화면에서 확인하세요.")
+        f"🤖 AI가 '{target['macro']}' 실행 승인을 요청했습니다. 설정 화면에서 확인하세요.")
     # 백그라운드로 켜져 있으면 상태 표시줄은 아무도 못 본다. 구석에 작은 알림만 띄운다 -
     # 본 창을 사용자 앞으로 들이밀지 않는다. 알림이 못 떠도 요청은 그대로 남는다.
     app_notifier.show_approval_notice()
     approval_message = (
         "이 매크로는 실행할 때마다 사용자 확인이 필요합니다. "
         if confirmation_required else
-        "이 매크로는 프로그램·파일 경로 같은 자리에 입력값이 들어가 값마다 사용자 확인이 필요합니다. "
+        "이 매크로는 프로그램·파일 경로 같은 위치에 입력값이 들어가 값마다 사용자 확인이 필요합니다. "
         if input_bound else "이 매크로를 처음 실행합니다. "
     )
     raise AgentRuntimeError(
         "user_approval_required",
         approval_message + "RUNNIVE 화면에서 사용자가 확인해야 시작할 수 있습니다. "
-        "사용자가 허락한 뒤 다시 시도하세요.",
+        "사용자가 승인한 뒤 다시 시도하세요.",
         409,
     )
 
@@ -13602,7 +14283,7 @@ def _validate_recovery_recipe_for_run(recipe_id: Optional[str], workflow_id: str
     recipe_workflow = str(recipe.get("workflow_id") or "").strip()
     if recipe_workflow and recipe_workflow.casefold() != str(workflow_id or "").strip().casefold():
         raise AgentRuntimeError(
-            "recovery_workflow_mismatch", "이 복구 방법은 다른 워크플로용입니다.", 409)
+            "recovery_workflow_mismatch", "이 복구 방법은 다른 매크로용입니다.", 409)
 
 
 # --- 🩹 실패 복구 한 번에 (AI 없이) ---
@@ -13636,7 +14317,7 @@ def _current_failure_for_recovery():
     filename = _OPENED_FILE.get("name")
     if not isinstance(failure, dict) or failure.get("dry_run") or not filename:
         return None, None, None
-    return failure, filename, AgentRuntime._failure_details(failure.get("why"))
+    return failure, filename, AgentRuntime._failure_details(failure.get("why"), failure=failure)
 
 
 def _alert_run_failure(entry, failure, name=None):
@@ -13652,13 +14333,13 @@ def _alert_run_failure(entry, failure, name=None):
         if entry:
             minutes = int(max(0.0, float(entry.get("ended_at") or 0) - float(entry.get("started_at") or 0)) // 60)
         where = failure.get("action_name") or failure.get("what") or ""
-        message = (f"⚠️ '{name or getattr(engine, 'macro_name', '') or '매크로'}' 실행이 실패로 멈췄습니다"
+        message = (f"⚠️ '{name or getattr(engine, 'macro_name', '') or '매크로'}' 실행이 실패로 정지했습니다"
                    + (f" (시작 후 {minutes}분)" if minutes else "") + "\n"
                    + (f"액션: {where}\n" if where else "")
                    + f"이유: {failure.get('why') or '알 수 없음'}")
         _send_notify_alert(message, focus=failure.get("focus_rect"), kind="실패 알림")
     except Exception as exc:
-        print(f"[Ornel] 실패 알림을 보내지 못했습니다: {exc}")
+        print(f"[Ornel] 실패 알림을 전송하지 못했습니다: {exc}")
 
 
 def _settle_run_journal():
@@ -13667,18 +14348,42 @@ def _settle_run_journal():
     if started is None or engine is None or getattr(engine, "is_running", False):
         return
     failure = getattr(engine, "last_failure", None)
-    if isinstance(failure, dict) and not failure.get("dry_run") and failure.get("outcome") in _TERMINAL_OUTCOMES:
+    stopped_first = started <= _USER_STOP_AT <= float((failure or {}).get("at") or 0)   # 정지한 뒤에 적힌 실패는 정지 때문이다
+    if (isinstance(failure, dict) and not failure.get("dry_run") and failure.get("outcome") in _TERMINAL_OUTCOMES
+            and not stopped_first):
         entry = run_journal.end("failed", why=failure.get("why") or "")
         _alert_run_failure(entry, failure)
     elif _USER_STOP_AT >= started:
         run_journal.end("stopped", stopped_by=_USER_STOP_BY.get("who") or "")
     elif getattr(engine, "stop_cause", None):
         run_journal.end("stopped", stopped_by=engine.stop_cause)
+    elif getattr(engine, "stop_note", ""):
+        entry = run_journal.end("stopped", stopped_by=engine.STOP_BY_TIMEOUT, why=engine.stop_note,
+                                issues=engine.run_issue_summary())
+        point = engine.valid_stop_point() or {}
+        _alert_timeout_stop(entry, engine.stop_note,
+                            where=point.get("label") or "" if float(point.get("timestamp") or 0) >= started else "")
     else:
         issues = engine.run_issue_summary() if hasattr(engine, "run_issue_summary") else {}
         entry = run_journal.end("done", issues=issues)
         if issues.get("errors") or issues.get("skips") or issues.get("warnings"):
             _report_run_issues(entry, issues)
+
+
+def _alert_timeout_stop(entry, note, name=None, where=""):
+    """⏱ 조건을 기다리다 시간이 지나 정지했다 - 일부러 그렇게 짠 매크로도 있으니 실패라고 하지 않고 사실만 알린다.
+    '실행이 실패로 정지하면 알림'을 켜 두었을 때만. name: 엔진 사본에서 돈 실행의 매크로 이름."""
+    try:
+        cfg = _load_notify_config()
+        if not cfg.get("notify_on_failure", True):
+            return
+        if not ((cfg.get("discord") or {}).get("enabled") or (cfg.get("telegram") or {}).get("enabled")):
+            return
+        message = (f"⏱ '{name or getattr(engine, 'macro_name', '') or '매크로'}': {note}"
+                   + (f"\n정지한 위치: {where}" if where else ""))
+        _send_notify_alert(message, kind="정지 알림")
+    except Exception as exc:
+        print(f"[Ornel] 정지 알림을 전송하지 못했습니다: {exc}")
 
 
 def _recover_interrupted_run(eng):
@@ -13688,7 +14393,7 @@ def _recover_interrupted_run(eng):
             when = time.strftime("%m-%d %H:%M", time.localtime(float(copy_entry.get("started_at") or time.time())))
             broadcast_status(f"⚠️ 지난번 {copy_entry.get('initiator') or '단축키'}로 {when}에 시작한 "
                              f"'{copy_entry.get('macro') or '매크로'}' 실행이 끝나지 못했습니다. 앱이 꺼졌습니다"
-                             "(재부팅·정전·강제 종료·업데이트 등). 이 실행은 멈춘 자리를 남기지 않으니 어디까지 했는지 화면을 보고 확인하세요.")
+                             "(재부팅·정전·강제 종료·업데이트 등). 이 실행은 정지한 위치를 저장하지 않으니 어디까지 했는지 화면을 보고 확인하세요.")
     except Exception:
         pass
     try:
@@ -13706,7 +14411,7 @@ def _recover_interrupted_run(eng):
     when = time.strftime("%m-%d %H:%M", time.localtime(float(last_seen or (entry or {}).get("started_at") or time.time())))
     where = f" ({point.get('label')})" if (point or {}).get("interrupted") and point.get("label") else ""
     broadcast_status(f"⚠️ 지난번 '{name}' 실행이 끝나지 못했습니다{where} - 마지막 기록 {when}. 앱이 꺼졌습니다"
-                     "(재부팅·정전·강제 종료·업데이트 등). 그 매크로를 열고 ▶를 누르면 멈춘 행부터 이어 갈 수 있습니다.")
+                     "(재부팅·정전·강제 종료·업데이트 등). 그 매크로를 열고 ▶를 누르면 정지한 행부터 계속할 수 있습니다.")
 
 
 def _run_issue_text(issues):
@@ -13725,7 +14430,7 @@ def _report_run_issues(entry, issues, name=None):
     items = [item for item in issues.get("items") or [] if isinstance(item, dict)]
     first = next(iter(items), {})
     where = f" 첫 번째: {first.get('action_name') + ' - ' if first.get('action_name') else ''}{first.get('why', '')}" if first else ""
-    broadcast_status(f"⚠️ 끝까지 돌았지만 확인할 것이 있습니다: {_run_issue_text(issues)}.{where}")
+    broadcast_status(f"⚠️ 끝까지 실행됐지만 확인할 것이 있습니다: {_run_issue_text(issues)}.{where}")
     alerting = [item for item in items if item.get("severity") == "error" or item.get("kind") in RUN_ISSUE_ALERT_KINDS]
     if not issues.get("errors") and not any(item.get("kind") in RUN_ISSUE_ALERT_KINDS for item in items):
         return
@@ -13736,11 +14441,11 @@ def _report_run_issues(entry, issues, name=None):
             return
         if not ((cfg.get("discord") or {}).get("enabled") or (cfg.get("telegram") or {}).get("enabled")):
             return
-        message = (f"⚠️ '{name or getattr(engine, 'macro_name', '') or '매크로'}'은(는) 끝까지 돌았지만 확인할 것이 있습니다\n"
+        message = (f"⚠️ '{name or getattr(engine, 'macro_name', '') or '매크로'}'은(는) 끝까지 실행됐지만 확인할 것이 있습니다\n"
                    f"{_run_issue_text(issues)}" + (f"\n첫 번째: {first.get('why')}" if first.get("why") else ""))
         _send_notify_alert(message, include_screenshot=False)   # 끝난 뒤의 화면은 그 문제와 상관없다
     except Exception as exc:
-        print(f"[Ornel] 문제 알림을 보내지 못했습니다: {exc}")
+        print(f"[Ornel] 문제 알림을 전송하지 못했습니다: {exc}")
 
 
 def _arm_recipe_trial(dry_run):
@@ -13765,7 +14470,8 @@ def _settle_recipe_trial():
     failure = getattr(engine, "last_failure", None)
     if isinstance(failure, dict) and not failure.get("dry_run") and failure.get("outcome") in _TERMINAL_OUTCOMES:
         succeeded = False
-    elif not failure and _USER_STOP_AT < trial["started_at"]:
+    elif not failure and _USER_STOP_AT < trial["started_at"] and not (
+            getattr(engine, "stop_cause", None) or getattr(engine, "stop_note", "")):
         succeeded = True
     else:
         _RECIPE_TRIAL = {}            # 사용자가 세웠거나 멈추지 않는 실패만 났다 - 세지 않는다
@@ -13775,8 +14481,8 @@ def _settle_recipe_trial():
         recovery_recipe_store.mark_result(trial["recipe_id"], succeeded)
     except RecoveryRecipeError:
         return
-    broadcast_status(f"🩹 복구 방법 '{trial.get('title') or ''}'을(를) 쓴 실행이 "
-                     + ("끝까지 돌았습니다(통함 +1)." if succeeded else "다시 실패했습니다(안 통함 +1)."))
+    broadcast_status(f"🩹 복구 방법 '{trial.get('title') or ''}'을(를) 사용한 실행이 "
+                     + ("끝까지 실행됐습니다(성공 +1)." if succeeded else "다시 실패했습니다(실패 +1)."))
 
 
 @app.get("/api/digest/weekly")
@@ -13823,7 +14529,8 @@ def failure_recovery_options():
     if failure is None:
         return {"recipes": [], "count": 0}
     try:
-        found = recovery_recipe_store.find(details["signature"], filename, 5)
+        found = recovery_recipe_store.find(details["signature"], filename, 5,
+                                           legacy=[details.get("legacy_signature")])
     except RecoveryRecipeError as exc:
         return _recovery_error(exc)
     return {"recipes": found["recipes"], "count": found["count"], "filename": filename,
@@ -13846,13 +14553,13 @@ def failure_recovery(req: FailureRecoveryRequest, request: Request):
         return {"status": "error", "message": "매크로가 실행 중입니다. 끝난 뒤 다시 눌러 주세요."}
     failure, filename, details = _current_failure_for_recovery()
     if failure is None:
-        return {"status": "error", "code": "no_failure", "message": "고칠 실패가 없습니다(저장한 매크로의 실제 실행 실패만)."}
+        return {"status": "error", "code": "no_failure", "message": "수정할 실패가 없습니다(저장한 매크로의 실제 실행 실패만)."}
     try:
         recipe = recovery_recipe_store.get(req.recipe_id, include_patch=True)
     except RecoveryRecipeError as exc:
         return _recovery_error(exc)
     recipe_workflow = str(recipe.get("workflow_id") or "").strip()
-    if recipe.get("failure_signature") != details["signature"] or (
+    if recipe.get("failure_signature") not in (details["signature"], details.get("legacy_signature")) or (
             recipe_workflow and recipe_workflow.casefold() != filename.casefold()):
         return {"status": "error", "code": "recipe_mismatch", "message": "이 복구 방법은 지금 실패와 맞지 않습니다."}
     if req.action not in ("preview", "apply"):
@@ -13896,7 +14603,7 @@ def _with_recovery_suggestions(run: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(failure, dict) or not failure.get("recoverable"):
         return run
     suggestions = recovery_recipe_store.find(
-        failure.get("signature") or "", str(run.get("macro") or ""), 3)
+        failure.get("signature") or "", str(run.get("macro") or ""), 3, legacy=[failure.get("legacy_signature")])
     run["recovery"] = {
         "ai_intervention_recommended": not bool(suggestions.get("recipes")),
         "recipes": suggestions.get("recipes") or [],
@@ -14107,7 +14814,7 @@ def _best_heading(lines, needle):
     """`needle`이 들어간 제목 중 **설명하는 절**을 고른다. 없으면 None.
 
     이름 하나가 여러 제목에 나온다. `find_click`은 "좌표를 지어내지 마세요 —
-    `find_click`을 쓰세요"(조언)와 "`find_click` — 🔍 찾아 클릭"(문법) 둘 다에
+    `find_click`을 쓰세요"(조언)와 "`find_click` — 🔍 화면 인식 클릭"(문법) 둘 다에
     나오는데, 위에서부터 찾으면 조언 쪽이 걸린다. 실제로 에이전트가 문법을 물었다가
     조언을 받고 "원하는 절이 아니었다"고 보고했다.
 
@@ -14132,23 +14839,23 @@ def _workflow_metadata_guide():
     에이전트가 이걸 알아내려고 backend와 tests를 뒤졌다 - 문서에 없으니 소스가 유일한
     답이었다. 실제 정규화 코드(_normalize_metadata)와 같은 자리에서 유지해야 어긋나지
     않으므로, 필드 목록은 여기 한 곳에만 적는다."""
-    return """# 워크플로 메타데이터 (create_workflow / set_workflow_metadata)
+    return """# 매크로 메타데이터 (create_workflow / set_workflow_metadata)
 
 `.ams` 스크립트와 **별개**로 넘기는 정보입니다. 전부 선택 항목이고, 빠뜨리면 기본값이 들어갑니다.
 
 | 필드 | 형식 | 뜻 |
 |---|---|---|
-| `name` | 문자열 | 사람이 부르는 이름. 없으면 파일 이름을 씁니다 |
-| `description` | 문자열 | 이 워크플로가 무엇을 하는지 한두 문장 |
+| `name` | 문자열 | 사용자가 부르는 이름. 없으면 파일 이름을 사용합니다 |
+| `description` | 문자열 | 이 매크로가 무엇을 하는지 한두 문장 |
 | `aliases` | 문자열 배열 | 사용자가 달리 부를 법한 이름들. `find_workflows` 검색에 쓰입니다 |
 | `input_schema` | 객체 | 실행할 때 받을 입력. `{"파일경로": {"type": "path", "required": false, "default": "..."}}` |
 | `output_schema` | 객체 | 실행 결과로 돌려줄 값의 형태 |
 | `prerequisites` | 문자열 배열 | 실행 전에 갖춰져 있어야 하는 것 (예: "Chrome 로그인") |
 | `ai_sections` | 배열 | AI 판단이 필요한 구간 표시 |
-| `success_conditions` | 문자열 배열 | 성공 판정에 쓸 **조건 이름**. 스크립트에 실제로 있는 조건이어야 하고, `agent`/`signal` 종류는 쓸 수 없습니다 |
-| `safety` | 문자열 | `normal` 또는 `confirmation_required`. 낮추거나 `success_conditions`에서 빼면 직접 승인 모드에서는 사용자 허락을 기다립니다 |
+| `success_conditions` | 문자열 배열 | 성공 판정에 사용할 **조건 이름**. 스크립트에 실제로 있는 조건이어야 하고, `agent`/`signal` 종류는 사용할 수 없습니다 |
+| `safety` | 문자열 | `normal` 또는 `confirmation_required`. 낮추거나 `success_conditions`에서 제외하면 직접 승인 모드에서는 사용자 승인을 기다립니다 |
 
-주의: `success_conditions`에 스크립트에 없는 조건 이름을 넣으면 저장이 거부됩니다.
+주의: `success_conditions`에 스크립트에 없는 조건 이름을 입력하면 저장이 거부됩니다.
 먼저 `validate_workflow`로 조건 이름을 확인하세요.
 """
 
@@ -14166,12 +14873,12 @@ def _agent_guide_section(section: Optional[str]):
     headings = [line for line in lines_all if line.startswith("#")]
     contents = (
         "# RUNNIVE Script 가이드 목차\n\n"
-        "section에 아래 제목 중 하나를 넣으면 그 절만 돌려줍니다.\n"
-        "`full`을 넣으면 전체를 돌려줍니다.\n\n"
-        "**개별 문법을 찾을 때는 제목이 아니라 이름을 그대로 넣으세요.** "
+        "section에 아래 제목 중 하나를 추가하면 그 절만 반환합니다.\n"
+        "`full`을 추가하면 전체를 반환합니다.\n\n"
+        "**개별 문법을 찾을 때는 제목이 아니라 이름을 그대로 입력하세요.** "
         "`find_click`, `wait`, `retry`, `key`, `launch`처럼 표 안에 있는 항목도 "
-        "그 항목이 들어 있는 절을 찾아 돌려줍니다.\n\n"
-        "워크플로 메타데이터(create_workflow에 넘기는 형식)는 `metadata`를 넣으세요.\n\n"
+        "그 항목이 들어 있는 절을 찾아 반환합니다.\n\n"
+        "매크로 메타데이터(create_workflow에 넘기는 형식)는 `metadata`를 추가하세요.\n\n"
         + "\n".join(headings)
     )
     if not requested or requested in ("contents", "toc", "목차"):
@@ -14240,7 +14947,7 @@ def _agent_guide_section(section: Optional[str]):
         # 정확히 일치하는 제목이 아니었다는 사실을 숨기면 안 된다. 엉뚱한 절을 받고도
         # 맞는 줄 알면 그걸 근거로 잘못된 스크립트를 쓴다.
         body = (f"> 참고: '{section}'과 정확히 일치하는 제목이 없어, 그 이름이 나오는 "
-                f"아래 절을 대신 돌려줍니다. 원하는 내용이 아니면 section 없이 "
+                f"아래 절을 대신 반환합니다. 원하는 내용이 아니면 section 없이 "
                 f"목차를 조회하세요.\n\n") + body
     return body
 
@@ -14351,7 +15058,7 @@ def local_stop_hybrid_session(request: Request = None):
         result = hybrid_sessions.stop_active()
     except HybridSessionError as exc:
         return _hybrid_error(exc)
-    broadcast_status("🌐 AI 브라우저 작업을 끝냈습니다.")
+    broadcast_status("🌐 AI 브라우저 작업을 종료했습니다.")
     broadcast_state_update()
     return {"status": "ok", "stopped": True, "result": result}
 
@@ -14380,7 +15087,7 @@ def disconnect_all_agent_connections(request: Request):
         _rotate_agent_token()
         result["local_key_locked"] = True
     except Exception as exc:
-        result.setdefault("failed", []).append({"client_id": "local", "message": f"명령줄 열쇠를 잠그지 못했습니다: {exc}"})
+        result.setdefault("failed", []).append({"client_id": "local", "message": f"명령줄 연결 키를 잠그지 못했습니다: {exc}"})
     stopped_run = False
     if agent_runtime is not None:
         try:
@@ -14406,8 +15113,8 @@ def disconnect_all_agent_connections(request: Request):
     also = [label for done, label in ((stopped_run, "실행 중이던 매크로"), (dropped_recording, "AI 녹화"),
                                       (stopped_browser, "AI 브라우저 작업")) if done]
     broadcast_status(
-        f"🛑 AI 연결 {result['count']}개를 모두 끊었습니다"
-        + (f" ({'·'.join(also)}도 끝냈습니다)" if also else ""))
+        f"🛑 AI 연결 {result['count']}개를 모두 해제했습니다"
+        + (f" ({'·'.join(also)}도 종료했습니다)" if also else ""))
     if dropped_recording or stopped_browser:
         broadcast_state_update()
     return result
@@ -14563,7 +15270,7 @@ def local_set_agent_write_mode(req: AgentWriteModeRequest, request: Request):
                 "status": "error", "code": "save_failed",
                 "message": "설정을 저장하지 못했습니다. 기존 설정은 그대로 유지됩니다."})
     broadcast_status("✍️ AI가 매크로를 저장·수정할 때: "
-                     + ("내가 먼저 보고 허락합니다(직접 승인)." if req.mode == "approve" else "바로 저장합니다(오토)."))
+                     + ("내가 먼저 보고 승인합니다(직접 승인)." if req.mode == "approve" else "바로 저장합니다(오토)."))
     return {"status": "ok", "mode": req.mode}
 
 
@@ -14588,7 +15295,7 @@ def local_set_agent_tool_profile(req: AgentToolProfileRequest, request: Request)
         except Exception:
             return JSONResponse(status_code=500, content={
                 "status": "error", "code": "save_failed", "message": "설정을 저장하지 못했습니다."})
-    broadcast_status("🧰 AI에게 보일 도구: " + ("핵심만(가볍게)" if req.profile == "core" else "모든 도구")
+    broadcast_status("🧰 AI에게 표시할 도구: " + ("핵심만(가볍게)" if req.profile == "core" else "모든 도구")
                      + " - AI 앱(Claude 등)을 다시 켜면 적용됩니다.")
     return {"status": "ok", "profile": req.profile}
 
@@ -14618,7 +15325,7 @@ def local_answer_agent_write_approval(request_id: str, req: AgentWriteApprovalAn
         # ✅ 허락 전에 돌려 본 실행은 저장될 모습의 동작 지문에 기록됐다. 저장된 파일이 정말 그 모습이면
         # 지금 버전의 상태로 그대로 보이고, 다르면(드문 경우) '확인 전'이다 - 거짓 '확인됨'은 생기지 않는다.
         entry["verification"] = _saved_verification(name)
-        broadcast_status(f"✍️ AI가 요청한 '{name}' 저장을 허락해 저장했습니다(직전 모습은 🕘 버전에 남음).")
+        broadcast_status(f"✍️ AI가 요청한 '{name}' 저장을 승인해 저장했습니다(직전 모습은 🕘 버전에 남음).")
     elif entry["status"] == "failed":
         broadcast_status(f"✍️ '{name}'을(를) 저장하지 못했습니다: {(entry.get('error') or {}).get('message', '')}")
     else:
@@ -14667,7 +15374,7 @@ def local_start_agent_write_trial(request_id: str, req: AgentWriteTrialRequest, 
                     initiator="write_trial", human_trial=True)
             except Exception:
                 if minimized:
-                    _restore_user_window("허락 전 시험 실행")
+                    _restore_user_window("승인 전 시험 실행")
                 raise
             with _WRITE_TRIAL_LOCK:
                 agent_write_approvals.start_trial(request_id, run["run_id"])
@@ -14766,7 +15473,7 @@ def save_credential(req: CredentialSaveRequest, request: Request):
         return _credential_error(exc)
 
 
-@app.delete("/api/settings/credentials/{name}")
+@app.delete("/api/settings/credentials/{name:path}")     # 이름에 /를 쓸 수 있다('회사/메일') - path가 없으면 그 키만 삭제되지 않았다
 def delete_credential(name: str, request: Request):
     # DELETE에는 브라우저가 Origin을 붙이므로 승인 경로와 같은 잣대를 쓸 수 있다.
     blocked = _not_desktop_window(request)
@@ -14781,6 +15488,78 @@ def delete_credential(name: str, request: Request):
 class MacroHotkeyRequest(BaseModel):
     macro: str
     combo: str = ""          # 비우면 그 매크로의 단축키를 지운다
+
+
+class RunBehaviorRequest(BaseModel):
+    key: str                      # macro_core.RUN_BEHAVIOR_KEYS 중 하나
+    scope: str                    # "macro" = 이 매크로만, "all" = 모든 매크로 기본값, "follow" = 이 매크로만을 풀고 기본값 따르기
+    value: Optional[bool] = None  # macro·all에서 새 값
+
+
+def _macro_files_following(key):
+    """저장한 매크로 가운데 key를 '모든 매크로 기본값'으로 따르는 것의 수(이 매크로만으로 바꾼 것은 빼고). 못 읽는 파일은 세지 않는다."""
+    count = 0
+    for name in _list_macro_files():
+        path = os.path.join(SAVES_DIR, name)
+        try:
+            with open(path, encoding="utf-8-sig") as handle:
+                text = handle.read()
+            data = json.loads(text) if name.lower().endswith(".json") else script_format.parse_script(text)
+        except Exception:
+            continue
+        if isinstance(data, dict) and key not in _macro_core.run_overrides_from(data):
+            count += 1
+    return count
+
+
+@app.get("/api/settings/run-behavior")
+def get_run_behavior(key: Optional[str] = None):
+    """🆕 실행 중 동작: 모든 매크로 기본값과 지금 매크로의 '이 매크로만' 칸. key를 주면 그 칸을 따르는 저장된 매크로 수도."""
+    result = {"defaults": _macro_core.run_defaults(), "overrides": engine.current_run_overrides(),
+              "keys": list(RUN_BEHAVIOR_KEYS)}
+    if key in RUN_BEHAVIOR_KEYS:
+        result["following"] = _macro_files_following(key)
+    return result
+
+
+@app.post("/api/settings/run-behavior")
+@_record_review_document_change()
+def set_run_behavior(req: RunBehaviorRequest, request: Request):
+    """🆕 실행 중 동작 한 칸을 이 매크로만 / 모든 매크로에 / 기본값 따르기로. 모든 매크로 기본값은 **앱 창에서만** -
+    AI가 '잡으면 멈추기' 같은 안전 설정을 모든 매크로에서 몰래 끄지 못하게. 매크로 파일은 하나도 고치지 않는다
+    (따르는 매크로는 열 때 새 기본값을 쓴다)."""
+    if req.key not in RUN_BEHAVIOR_KEYS:
+        return {"status": "error", "message": "알 수 없는 설정입니다."}
+    if req.scope not in ("macro", "all", "follow") or (req.scope != "follow" and req.value is None):
+        return {"status": "error", "message": "알 수 없는 요청입니다."}
+    if req.scope == "all":
+        blocked = _not_desktop_window(request)
+        if blocked:
+            return blocked
+        with _APP_SETTINGS_LOCK:
+            cfg = _load_app_settings()
+            defaults = _saved_macro_run_defaults(cfg)
+            defaults[req.key] = bool(req.value)
+            cfg["macro_run_defaults"] = defaults
+            try:
+                _save_app_settings(cfg)
+            except Exception:
+                return {"status": "error", "message": "기본값을 저장하지 못했습니다."}
+        _macro_core.set_run_defaults(defaults)
+        save_snapshot()
+        engine.clear_run_override(req.key)          # 열린 매크로도 새 기본값을 따른다
+        message = "모든 매크로의 기본값을 변경했습니다"
+    elif req.scope == "macro":
+        save_snapshot()
+        engine.set_run_override(req.key, bool(req.value))
+        message = "이 매크로에만 적용했습니다"
+    else:
+        save_snapshot()
+        engine.clear_run_override(req.key)
+        message = "모든 매크로 기본값을 따릅니다"
+    broadcast_status(message)
+    broadcast_state_update()
+    return {"status": "ok", "defaults": _macro_core.run_defaults(), "overrides": engine.current_run_overrides()}
 
 
 @app.get("/api/settings/macro-hotkeys")
@@ -14821,7 +15600,7 @@ def set_macro_hotkey(req: MacroHotkeyRequest, request: Request):
         return {"status": "ok", "combo": combo, "hotkeys": mapping}
     # 🛟 안전 모드는 매크로 단축키를 끈 채 켠다(라운드 10). 예전엔 하나를 정하거나 지우면 **모든** 단축키가 다시 걸렸다.
     return {"status": "ok", "combo": combo, "hotkeys": mapping,
-            "message": "안전 모드라 단축키는 저장만 했습니다. 다음에 보통으로 켜면 먹습니다."}
+            "message": "안전 모드라 단축키는 저장만 했습니다. 다음에 일반 모드로 시작하면 적용됩니다."}
 
 
 class ScheduleResumeRequest(BaseModel):
@@ -14990,7 +15769,7 @@ def headless_judge_save(req: HeadlessJudgeSettingsRequest, request: Request):
         if req.url is not None:
             if req.provider != "local_ai":
                 return JSONResponse(status_code=400, content={"status": "error", "code": "bad_field",
-                                                              "message": "주소는 PC 안 AI에만 적습니다."})
+                                                              "message": "주소는 PC 안 AI에만 입력합니다."})
             try:
                 from .headless_judge import local_base_url
                 item["url"] = local_base_url(req.url) if req.url.strip() else ""
@@ -15000,7 +15779,12 @@ def headless_judge_save(req: HeadlessJudgeSettingsRequest, request: Request):
         settings[req.provider] = item
     if req.timeout_seconds is not None:
         settings["timeout_seconds"] = max(15.0, min(float(req.timeout_seconds), 600.0))
-    _atomic_write_json(HEADLESS_JUDGE_PATH, settings, indent=1)
+    try:
+        _atomic_write_json(HEADLESS_JUDGE_PATH, settings, indent=1)
+    except OSError as exc:
+        print(f"[Ornel] 창 없이 질문 설정 저장 실패: {exc}")
+        return {"status": "error", "code": "settings_write_failed",
+                "message": "설정을 저장하지 못했습니다. 기존 설정은 그대로 유지됩니다."}
     _headless_judge().forget_status()
     return _headless_judge().status(refresh=True)
 
@@ -15032,7 +15816,7 @@ def headless_judge_test(req: HeadlessJudgeTestRequest, request: Request):
 
     judge = _headless_judge()
     probe = HeadlessJudge(judge.settings_getter, capture=sample_image, scrub=scrub_secrets)
-    payload = {"checkpoint_id": "test", "prompt": "그림 속 계산의 답은 얼마입니까?",
+    payload = {"checkpoint_id": "test", "prompt": "이미지 속 계산의 답은 얼마입니까?",
                "output": {"type": "number"}, "choices": ["예", "아니오"], "variables": {}}
     started = time.monotonic()
     try:
@@ -15335,14 +16119,14 @@ def app_browser_open_file(request: Request):
         return blocked
     win = globals().get("webview_window")
     if win is None:
-        return {"status": "error", "code": "no_window", "message": "파일을 고를 창을 띄울 수 없습니다."}
+        return {"status": "error", "code": "no_window", "message": "파일을 선택할 창을 열 수 없습니다."}
     try:
         import webview
         picked = win.create_file_dialog(
             webview.OPEN_DIALOG, allow_multiple=False,
             file_types=native_text.tr_types(("HTML 파일 (*.html;*.htm)", "모든 파일 (*.*)")))
     except Exception as exc:
-        return {"status": "error", "code": "dialog_failed", "message": f"파일 고르기 창을 띄우지 못했습니다: {exc}"}
+        return {"status": "error", "code": "dialog_failed", "message": f"파일 선택 창을 열지 못했습니다: {exc}"}
     if not picked:
         return {"status": "ok", "cancelled": True, **app_browser.status()}
     path = picked[0] if isinstance(picked, (list, tuple)) else picked
@@ -15499,7 +16283,7 @@ def local_agent_library(limit: int = 50):
 
 
 # ── 에이전트 설명서(Agent Skills) ─────────────────────────────────────────────
-# Ornel 워크플로를 Claude Code·Codex가 읽는 SKILL.md로 알려 둔다(backend/agent_skills.py). 다른 AI 앱의 폴더에
+# Ornel 매크로를 Claude Code·Codex가 읽는 SKILL.md로 알려 둔다(backend/agent_skills.py). 다른 AI 앱의 폴더에
 # 쓰므로 앱 창에서 사람이 누른 요청만 받는다(_not_desktop_window). 설명서 글은 AI 회사 모델에 들어가니 미리 보여 준다.
 class AgentSkillsRequest(BaseModel):
     workflow_ids: List[StrictStr] = []
@@ -15626,7 +16410,7 @@ def local_nl_builder_apply(req: NlDraftActionRequest, request: Request):
         return denied
     result = _nl_call(lambda: _nl_builder().apply_edit(req.draft_id))
     if result.get("status") == "ok":
-        broadcast_status(f"💬 '{result.get('id', '')}'을(를) 고쳤습니다. 🕘에서 되돌릴 수 있습니다.")
+        broadcast_status(f"💬 '{result.get('id', '')}'을(를) 수정했습니다. 🕘에서 되돌릴 수 있습니다.")
         broadcast_state_update()
     return result
 
@@ -15716,14 +16500,14 @@ def browser_pick_start(req: BrowserPickRequest, request: Request = None):
         return denied
     backend = req.backend if req.backend in ("managed", "app") else None
     if backend is None:
-        return {"status": "error", "message": "🎯 고르기는 🧭 Edge 창이나 🪟 RUNNIVE 창 안 브라우저에서만 됩니다."}
+        return {"status": "error", "message": "🎯 선택은 🧭 Edge 창이나 🪟 RUNNIVE 창 안 브라우저에서만 됩니다."}
     url = str(req.url or "").strip()
     if url and not re.match(r"^https?://", url, re.I) and not url.lower().startswith("file:"):
         url = "https://" + url
     if getattr(engine, "is_running", False):
-        return {"status": "error", "message": "매크로가 도는 중에는 고를 수 없습니다. 끝난 뒤 다시 눌러 주세요."}
+        return {"status": "error", "message": "매크로 실행 중에는 선택할 수 없습니다. 끝난 뒤 다시 눌러 주세요."}
     if _web_pick_active():
-        return {"status": "error", "message": "이미 고르는 중입니다. 열린 창에서 고르거나 Esc로 취소하세요."}
+        return {"status": "error", "message": "이미 선택하는 중입니다. 열린 창에서 선택하거나 Esc로 취소하세요."}
     stop = threading.Event()
 
     def finish(result=None, error=""):
@@ -15738,7 +16522,7 @@ def browser_pick_start(req: BrowserPickRequest, request: Request = None):
     if backend == "managed":
         with _RUN_START_LOCK:
             if _login_browser_active():
-                return {"status": "error", "message": "로그인용 Edge 창이 열려 있습니다. 그 창을 닫은 뒤 다시 눌러 주세요."}
+                return {"status": "error", "message": "로그인용 Edge 창이 열려 있습니다. 열려 있는 창을 닫은 뒤 다시 누르세요."}
             conflict = _input_owner_conflict()
             if conflict:
                 return {"status": "error", "code": conflict[0], "message": conflict[1]}
@@ -15754,7 +16538,7 @@ def browser_pick_start(req: BrowserPickRequest, request: Request = None):
                         page.goto(url, wait_until="domcontentloaded", timeout=30000)
                     result = pick_on_page(page, should_continue=lambda: not stop.is_set(), persist=True)
                 except Exception as exc:
-                    error = f"고르기 창을 열지 못했습니다: {exc}"
+                    error = f"선택 창을 열지 못했습니다: {exc}"
                 finally:
                     try:
                         runner.close()
@@ -15782,7 +16566,7 @@ def browser_pick_start(req: BrowserPickRequest, request: Request = None):
                 lambda: pick_on_page(app_browser._page(), should_continue=lambda: not stop.is_set()),
                 timeout=330)
         except Exception as exc:
-            error = getattr(exc, "message", None) or f"고르지 못했습니다: {exc}"
+            error = getattr(exc, "message", None) or f"선택하지 못했습니다: {exc}"
         finally:
             finish(result, error)
 
@@ -15890,11 +16674,11 @@ def judgment_fix(req: JudgmentFixRequest, request: Request):
         return {"status": "error", "message": str(exc)}
     if _OPENED_FILE.get("name") != filename or not os.path.isfile(os.path.join(SAVES_DIR, filename)):
         return {"status": "error", "code": "not_saved",
-                "message": "저장한 매크로에서만 굳힐 수 있습니다. 먼저 저장해 주세요."}
+                "message": "저장한 매크로에서만 고정할 수 있습니다. 먼저 저장해 주세요."}
     if engine.is_dirty():
         return {"status": "error", "code": "unsaved_changes",
                 "message": "저장하지 않은 변경이 있습니다. 먼저 저장한 뒤 다시 눌러 주세요 "
-                           "(굳히기 전 모습이 🕘 버전에 그대로 남도록)."}
+                           "(고정하기 전 모습이 🕘 버전에 그대로 남도록)."}
     cond = engine.conditions[req.condition_index]
     before = cond.get("agent_fixed")
     if req.clear:
@@ -15906,7 +16690,7 @@ def judgment_fix(req: JudgmentFixRequest, request: Request):
         fixable = (summary or {}).get("fixable")
         if not fixable:
             return {"status": "error", "code": "not_fixable",
-                    "message": "최근 기록이 늘 같은 답이 아니거나 답을 알 수 없어(숫자·글자 답은 지문만 남깁니다) 굳힐 수 없습니다."}
+                    "message": "최근 기록이 항상 같은 답이 아니거나 답을 알 수 없어(숫자·텍스트 답은 지문만 저장합니다) 고정할 수 없습니다."}
         cond["agent_fixed"] = {"value": fixable["value"]}
     result = save_macro(SaveRequest(filename=filename))
     if not isinstance(result, dict) or result.get("status") != "saved":
@@ -15915,7 +16699,7 @@ def judgment_fix(req: JudgmentFixRequest, request: Request):
         else:
             cond["agent_fixed"] = before
         return result if isinstance(result, dict) else {"status": "error", "message": "저장하지 못했습니다."}
-    broadcast_status(f"📌 '{cond.get('name') or ''}' 판단을 " + ("다시 AI에게 묻습니다." if req.clear else "굳혔습니다."))
+    broadcast_status(f"📌 '{cond.get('name') or ''}' 판단을 " + ("다시 AI에게 질문합니다." if req.clear else "고정했습니다."))
     return {"status": "ok", "changed": True, "fixed": cond.get("agent_fixed"), "filename": filename}
 
 
@@ -15951,7 +16735,9 @@ def local_revoke_agent_run_approval(req: AgentRunApprovalRevokeRequest, request:
 # 쓰는 일이라, 연결된 AI가 스스로 만들거나 지금 쏘게 두면 안 된다 - 실행 승인·녹화 승인과
 # 같은 자리다(backend/prompt_scheduler.py의 안전장치 설명 참고).
 
-def _prompt_schedule_error(exc: PromptScheduleError):
+def _prompt_schedule_error(exc):
+    if isinstance(exc, OSError):            # 디스크가 찼거나 백신·동기화 프로그램이 파일을 붙잡았다
+        exc = PromptScheduleError("schedule_store_write_failed", f"예약 목록을 저장하지 못했습니다: {exc}", 500)
     return JSONResponse(
         status_code=exc.http_status,
         content={"status": "error", "code": exc.code, "message": exc.message},
@@ -15961,7 +16747,7 @@ def _prompt_schedule_error(exc: PromptScheduleError):
 class PromptScheduleRequest(BaseModel):
     name: str = ""
     kind: str = "prompt"                  # prompt | prime
-    enabled: bool = True
+    enabled: Optional[bool] = None        # 안 보내면 새 예약은 켜고, 수정은 지금 켜짐·꺼짐을 그대로 둔다
     time: str = ""                        # "HH:MM"
     repeat: str = "daily"                 # daily | once
     date: str = ""                        # repeat=once일 때 "YYYY-MM-DD"
@@ -15971,6 +16757,10 @@ class PromptScheduleRequest(BaseModel):
     via: str = "window"                   # window | claude_cli | codex_cli
     folder: str = ""                      # 터미널로 일을 이어 시킬 때: 그 대화가 있는 폴더
     allow_edits: bool = False             # 그 폴더 안 파일 고치기를 허용(사람이 켜야만)
+
+
+class PromptScheduleEnabledRequest(BaseModel):
+    enabled: StrictBool
 
 
 def _send_schedule_by_terminal(schedule, job):
@@ -15985,7 +16775,7 @@ def _send_schedule_by_terminal(schedule, job):
 
 
 def pending_prompt_schedules(now=None):
-    """앞으로 나갈 AI 이어가기 예약: 켜져 있고, 아직 보낼 시각이 남은 것(지난 한 번짜리는 뺀다)."""
+    """앞으로 나갈 AI 이어가기 예약: 켜져 있고, 아직 전송 시각이 남은 것(지난 한 번짜리는 뺀다)."""
     now = now or datetime.now()
     return [item for item in prompt_schedules.list()
             if item.get("enabled", True) and next_run_at(item, now) is not None]
@@ -16004,13 +16794,17 @@ def closing_notice(now=None):
     dirty, relays, running = state["dirty"], state["relays"], state["running"]
     recording, pending = state["recording"], state["pending_record"]
     ai_running = state["ai_running"]
-    if not (dirty or relays or running or recording or pending or ai_running):
+    # the page holds unsaved editor changes, even minimized.
+    editing = _editor_session_active() and editor_last_action_type == "record"
+    if not (dirty or relays or running or recording or pending or ai_running or editing):
         return None
     parts = []
+    if editing:
+        parts.append("저장하지 않은 녹화 편집은 사라집니다.")
     if ai_running:
-        parts.append(f"터미널로 보낸 AI 일이 {ai_running}개 도는 중입니다.\n닫으면 그 일도 멈춥니다.")
+        parts.append(f"터미널로 전송한 AI 작업이 {ai_running}개 실행 중입니다.\n닫으면 그 일도 정지합니다.")
     if running:
-        parts.append("매크로가 실행 중입니다.\n닫으면 실행을 멈추고, 누르고 있던 키·마우스 버튼을 놓은 뒤 닫습니다.")
+        parts.append("매크로가 실행 중입니다.\n닫으면 실행을 정지하고, 누르고 있던 키·마우스 버튼을 놓은 뒤 닫습니다.")
     if recording:
         parts.append(CLOSE_RECORDING_TEXT)
     if pending:
@@ -16021,16 +16815,16 @@ def closing_notice(now=None):
         parts.append(f"AI 이어가기 일정이 {relays}개 있습니다.\n"
                      "창을 닫아도 일정은 그대로 남아 있지만, RUNNIVE가 켜져 있지 않으면 "
                      "AI 이어가기는 작동하지 않습니다.")
-    if sum((dirty, bool(relays), running, recording, bool(pending), bool(ai_running))) > 1:
+    if editing or sum((dirty, bool(relays), running, recording, bool(pending), bool(ai_running))) > 1:
         title = "닫기 전에 확인하세요"
     elif ai_running:
-        title = "AI 일이 도는 중입니다"
+        title = "AI 작업이 실행 중입니다"
     elif running:
         title = "매크로가 실행 중입니다"
     elif recording:
         title = "녹화 중입니다"
     elif pending:
-        title = "녹화한 동작을 아직 넣지 않았습니다"
+        title = "녹화한 동작을 아직 추가하지 않았습니다"
     elif dirty:
         title = "저장하지 않은 변경이 있습니다"
     else:
@@ -16049,8 +16843,8 @@ _close_requested_at = 0.0
 _close_dialog_seen_at = 0.0
 
 
-CLOSE_RECORDING_TEXT = "녹화 중입니다.\n닫으면 지금까지 녹화한 동작은 매크로에 넣지 않고 버립니다."
-CLOSE_PENDING_RECORD_TEXT = "녹화한 동작 {n}개를 아직 매크로에 넣지 않았습니다(녹화 검토 중).\n닫으면 이 녹화는 버립니다."
+CLOSE_RECORDING_TEXT = "녹화 중입니다.\n닫으면 지금까지 녹화한 동작은 매크로에 추가하지 않고 버립니다."
+CLOSE_PENDING_RECORD_TEXT = "녹화한 동작 {n}개를 아직 매크로에 추가하지 않았습니다(녹화 검토 중).\n닫으면 이 녹화는 버립니다."
 
 
 def closing_state(now=None):
@@ -16171,11 +16965,11 @@ def relaunch_app(req: RelaunchRequest, request: Request):
     state = closing_state()
     if state["running"] or state["recording"] or state["pending_record"]:
         return {"status": "error", "code": "busy",
-                "message": "실행·녹화 중에는 다시 켤 수 없습니다. ■ 정지하거나 녹화를 끝낸 뒤 다시 누르세요."}
+                "message": "실행·녹화 중에는 다시 켤 수 없습니다. ■ 정지하거나 녹화를 종료한 뒤 다시 누르세요."}
     if state.get("ai_running"):
         return {"status": "error", "code": "ai_running",
-                "message": f"터미널로 보낸 AI 일이 {state['ai_running']}개 도는 중이라 다시 켜면 그 일이 멈춥니다. "
-                           "⏰ 예약 목록에서 끝나기를 기다리거나 멈춘 뒤 다시 누르세요."}
+                "message": f"터미널로 전송한 AI 작업이 {state['ai_running']}개 실행 중이라 다시 켜면 그 일이 정지합니다. "
+                           "⏰ 예약 목록에서 끝나기를 기다리거나 정지한 뒤 다시 누르세요."}
     if state["dirty"]:
         return {"status": "error", "code": "dirty",
                 "message": "저장하지 않은 매크로 변경이 있습니다. 💾 저장한 뒤 다시 누르세요."}
@@ -16225,7 +17019,7 @@ def local_create_prompt_schedule(req: PromptScheduleRequest, request: Request):
         만든것 = prompt_schedules.create(req.model_dump())
         broadcast_status(f"⏰ 예약 '{만든것['name']}'을(를) 만들었습니다 ({만든것['time']}).")
         return 만든것
-    except PromptScheduleError as exc:
+    except (PromptScheduleError, OSError) as exc:
         return _prompt_schedule_error(exc)
 
 
@@ -16237,7 +17031,19 @@ def local_update_prompt_schedule(schedule_id: str, req: PromptScheduleRequest,
         return blocked
     try:
         return prompt_schedules.update(schedule_id, req.model_dump())
-    except PromptScheduleError as exc:
+    except (PromptScheduleError, OSError) as exc:
+        return _prompt_schedule_error(exc)
+
+
+@app.post("/api/prompt-schedules/{schedule_id}/enabled")
+def local_enable_prompt_schedule(schedule_id: str, req: PromptScheduleEnabledRequest, request: Request):
+    """목록의 켜기·끄기. 앱 화면에서만 - AI가 예약을 몰래 켜지 못하게(만들기·수정과 같은 관문)."""
+    blocked = _not_desktop_window(request)
+    if blocked:
+        return blocked
+    try:
+        return prompt_schedules.set_enabled(schedule_id, req.enabled)
+    except (PromptScheduleError, OSError) as exc:
         return _prompt_schedule_error(exc)
 
 
@@ -16248,7 +17054,7 @@ def local_delete_prompt_schedule(schedule_id: str, request: Request):
         return blocked
     try:
         prompt_schedules.delete(schedule_id)
-    except PromptScheduleError as exc:
+    except (PromptScheduleError, OSError) as exc:
         return _prompt_schedule_error(exc)
     # 터미널로 도는 일도 함께 멈춘다 - 줄이 사라지면 [멈추기] 단추도 사라져, 예전엔 지운 예약의 AI 일이 뒤에서
     # (파일 고치기를 허용했으면 고치기까지) 끝까지 돌았다(2026-11-29 디버깅 r30).
@@ -16283,7 +17089,7 @@ def local_send_prompt_schedule_now(schedule_id: str, request: Request):
         for item in prompt_schedules.list():
             if item.get("id") == schedule_id:
                 return prompt_scheduler.fire(item)
-    except PromptScheduleError as exc:
+    except (PromptScheduleError, OSError) as exc:
         return _prompt_schedule_error(exc)
     return JSONResponse(status_code=404, content={
         "status": "error", "code": "schedule_not_found", "message": "예약을 찾을 수 없습니다."})
@@ -16304,7 +17110,7 @@ def agent_connection_heartbeat(req: AgentHeartbeatRequest):
     if caller != "local" and caller != req.client_id:
         return JSONResponse(status_code=403, content={
             "status": "error", "code": "connection_mismatch",
-            "message": "다른 AI 연결의 heartbeat를 대신 보낼 수 없습니다.",
+            "message": "다른 AI 연결의 heartbeat를 대신 전송할 수 없습니다.",
         })
     try:
         return agent_connections.heartbeat(
@@ -16348,7 +17154,9 @@ def agent_find_failures(limit: int = 10):
     만큼만이다. 고른 뒤에 get_failure_context로 필요한 만큼 더 읽으면 된다."""
     # 권한은 미들웨어가 본다(_required_agent_permission): GET -> "read".
     try:
-        return {"failures": agent_repair.list_failures(limit)}
+        # 자세히 보기(agent_failure_context)와 같은 가리기 - 까닭(why)에 비밀 값·화면에서 읽은 값이 섞일 수 있다.
+        from .value_mask import mask_values_deep
+        return {"failures": mask_values_deep(scrub_secrets(agent_repair.list_failures(limit)))}
     except RepairError as exc:
         return _repair_error(exc)
 
@@ -16370,7 +17178,7 @@ def agent_failure_context(failure_id: str, detail: str = "brief"):
             context["target_images"] = []
             # 폴더 경로도 뺀다 - 그 안의 screenshot.png를 파일을 읽는 AI가 바로 열 수 있었다(4차 점검 A7).
             context.pop("folder", None)
-            context["screen_hidden"] = "이 AI 연결은 '화면 확인' 권한이 꺼져 있어 화면 사진을 주지 않습니다."
+            context["screen_hidden"] = "이 AI 연결은 '화면 확인' 권한이 꺼져 있어 스크린샷을 주지 않습니다."
         return context
     except RepairError as exc:
         return _repair_error(exc)
@@ -16456,13 +17264,19 @@ def agent_get_recording(session_id: str):
 @app.post("/api/agent/authoring/recordings/{session_id}/stop")
 def agent_stop_recording(session_id: str):
     try:
-        return _authoring_or_error().stop_recording(session_id)
+        session = _authoring_or_error().stop_recording(session_id)
+        if session.get("notice"):
+            broadcast_status("🎥 AI가 요청한 녹화에서 마우스 옆 버튼(뒤로·앞으로)은 녹화할 수 없어 제외했습니다.")
+        return session
     except AuthoringError as exc:
         return _authoring_error(exc)
 
 
 @app.post("/api/agent/authoring/recordings/{session_id}/commit")
 def agent_commit_recording(session_id: str, req: AgentRecordingCommitRequest):
+    denied = _also_needs_author()
+    if denied is not None:
+        return denied
     try:
         authoring = _authoring_or_error()
         return _gate_agent_write(
@@ -16475,6 +17289,8 @@ def agent_commit_recording(session_id: str, req: AgentRecordingCommitRequest):
         return _authoring_error(exc)
     except WorkflowStoreError as exc:
         return _workflow_error(exc)
+    except WriteApprovalError as exc:
+        return _write_approval_error(exc)
 
 
 @app.delete("/api/agent/authoring/recordings/{session_id}")
@@ -16622,10 +17438,14 @@ def _require_hybrid_action_approval(session_id, req):
     if agent_run_approvals.consume_one_time_approval(approval_name, fingerprint):
         return True
     target = req.target_ref and "${" + req.target_ref + "}" or req.target or ""
+    line = f"{req.op}: {_hybrid_redact_text(target)}"
+    if req.op == "fill":
+        # 넣을 값을 AI가 보낸 그대로 보인다 - 어디에 넣는지만 보고는 무엇에 허락하는지 알 수 없다.
+        line += f" ← {'${' + req.value_ref + '}' if req.value_ref else scrub_secrets(req.value) or '(빈 값)'}"
     summary = {
         "cycle_count": 0, "cycles": [], "action_count": 1,
         "action_types": {f"browser.{req.op}": 1}, "condition_count": 0,
-        "browser_targets": [f"{req.op}: {_hybrid_redact_text(target)[:120]}"],
+        "browser_targets": [line],
         "launch_paths": [], "commands": [], "file_ops": [],
     }
     agent_run_approvals.request(
@@ -16743,6 +17563,7 @@ class CURecordUpdateRequest(BaseModel):
     title: Optional[StrictStr] = None
     hidden: Optional[StrictBool] = None
     opened: Optional[StrictBool] = None
+    show_work: Optional[StrictBool] = None
 
 
 @app.get("/api/cu/status")
@@ -16776,12 +17597,12 @@ def cu_rescan(request: Request):
 
 @app.get("/api/cu/records")
 def cu_records(request: Request, q: str = "", provider: str = "", todo: bool = False, hidden: bool = False,
-               observe_only: bool = False, offset: int = 0, limit: int = 50):
+               observe_only: bool = False, include_work: bool = False, offset: int = 0, limit: int = 50):
     denied = _not_app_read(request)
     if denied:
         return denied
     return _cu_or_error().list(q=q[:80], provider=provider, todo=todo, hidden=hidden, observe_only=observe_only,
-                               offset=max(0, offset), limit=max(1, min(limit, 200)))
+                               include_work=include_work, offset=max(0, offset), limit=max(1, min(limit, 200)))
 
 
 @app.get("/api/cu/records/{record_id}")
@@ -16840,7 +17661,7 @@ def cu_restore_forgotten(request: Request):
 # ---------------------------------------------------------------- 4.2 작업으로 보기(메모리에서만 분석)
 def _cu_unreadable(record_id):
     return {"status": "error", "code": "unreadable", "record_id": record_id,
-            "message": "원본 대화를 읽을 수 없습니다(지워졌거나 옮겨졌거나 클라우드에만 있음)."}
+            "message": "원본 대화를 읽을 수 없습니다(삭제됐거나 이동했거나 클라우드에만 있음)."}
 
 
 class CUOverlayRequest(BaseModel):
@@ -16888,7 +17709,7 @@ def cu_record_evidence(record_id: str, native_id: str, request: Request, which: 
         return _cu_missing(record_id)
     if not data:
         return JSONResponse(status_code=404, content={"status": "error", "code": "no_image",
-                                                      "message": "이 단계에는 화면 그림이 없습니다."})
+                                                      "message": "이 단계에는 화면 이미지가 없습니다."})
     return Response(content=data, media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
@@ -16920,7 +17741,7 @@ def cu_record_overlay(record_id: str, req: CUOverlayRequest, request: Request):
         return {"status": "error", "code": "bad_edit", "message": str(exc)}
 
 
-# ---------------------------------------------------------------- 4.3 실행 단위로 만들기(검토 → 리허설 → 저장)
+# ---------------------------------------------------------------- 4.3 매크로로 만들기(검토 → 리허설 → 저장)
 # 승격은 사람이 하는 일이다: 모든 경로가 앱 창 Origin(_not_desktop_window)을 요구하고, AI(MCP)에는 열지 않는다.
 
 
@@ -17039,6 +17860,27 @@ def cu_review_drop_unconvertible(record_id: str, req: CUReviewRequest, request: 
         _cu_or_error().review_drop_unconvertible, record_id, req.select.as_dict()))
 
 
+@app.post("/api/cu/records/{record_id}/review/accept-positions")
+def cu_review_accept_positions(record_id: str, req: CUReviewRequest, request: Request):
+    """위치만 확인하면 되는 단계를 한꺼번에 그대로 쓰기로 정한다. 덮개의 결정만 바꾼다."""
+    denied = _not_desktop_window(request)
+    return denied or _cu_with_destination(_cu_call(
+        _cu_or_error().review_accept_positions, record_id, req.select.as_dict()))
+
+
+@app.post("/api/cu/records/{record_id}/review/undo")
+def cu_review_undo(record_id: str, req: CUReviewRequest, request: Request):
+    """검토에서 마지막으로 고른 것을 되돌린다(↩ 실행 취소·Ctrl+Z)."""
+    denied = _not_desktop_window(request)
+    return denied or _cu_with_destination(_cu_call(_cu_or_error().review_undo, record_id, req.select.as_dict(), True))
+
+
+@app.post("/api/cu/records/{record_id}/review/redo")
+def cu_review_redo(record_id: str, req: CUReviewRequest, request: Request):
+    denied = _not_desktop_window(request)
+    return denied or _cu_with_destination(_cu_call(_cu_or_error().review_undo, record_id, req.select.as_dict(), False))
+
+
 @app.post("/api/cu/records/{record_id}/review/calibrate")
 def cu_review_calibrate(record_id: str, req: CUCalibrateRequest, request: Request):
     """그 앱 창을 재서 창 기준 좌표의 배율·제목 표시줄을 정한다. 창을 움직이거나 누르지 않는다."""
@@ -17106,17 +17948,17 @@ def cu_review_promote(req: CUPromoteRequest, request: Request):
         return built
     if req.preview_token != built["preview"]["preview_token"]:
         return {"status": "error", "code": "conversion_changed",
-                "message": "확인한 뒤 변환 결과가 달라졌습니다. 저장 창을 다시 여세요."}
+                "message": "확인한 뒤 내용이 달라졌습니다. [취소]를 누르고 [매크로로 저장]을 다시 누르세요."}
     as_ = req.as_ if req.as_ in ("cycle", "action") else "cycle"
     lib = _cu_or_error()
     if req.destination == "new_file":
         if built["result"].get("continues_page"):
             return {"status": "error", "code": "needs_start_url",
-                    "message": "'앞 단계 페이지에서 이어서'를 고른 작업은 열린 매크로에만 넣을 수 있습니다. "
-                               "새 파일로 만들려면 시작 주소를 정하세요."}
+                    "message": "'앞 페이지에서 이어서 하기'를 선택한 작업은 열린 매크로에만 추가할 수 있습니다. "
+                               "새 파일로 만들려면 [웹 주소 입력]을 누르세요."}
         if as_ == "action":
             return {"status": "error", "code": "action_needs_macro",
-                    "message": "액션은 열린 매크로의 액션 목록에 넣습니다. 새 파일은 사이클로 만드세요."}
+                    "message": "액션은 열린 매크로의 액션 목록에 추가합니다. 새 파일은 사이클로 만드세요."}
         try:
             saved = cu_trace_conversion.save(
                 built["conversion"], built["name"], _workflow_store_or_error(), preview_token=req.preview_token,
@@ -17133,7 +17975,7 @@ def cu_review_promote(req: CUPromoteRequest, request: Request):
     if req.destination != "open_macro":
         return {"status": "error", "code": "bad_destination", "message": "목적지는 열린 매크로 또는 새 파일입니다."}
     if getattr(engine, "is_running", False):
-        return {"status": "error", "code": "engine_running", "message": "매크로가 실행 중에는 넣을 수 없습니다."}
+        return {"status": "error", "code": "engine_running", "message": "매크로 실행 중에는 추가할 수 없습니다."}
     with _SCRIPT_APPLY_LOCK:
         before = _capture_snapshot()
         try:
@@ -17146,7 +17988,7 @@ def cu_review_promote(req: CUPromoteRequest, request: Request):
     entry = lib.record_promotion(record_id, built, as_=as_, destination={
         "kind": "open_macro", "file": (getattr(engine, "macro_name", "") or None), "pending_save": True}, created=created)
     what = f"사이클 {len(created['cycles'])}개" if as_ == "cycle" else f"액션 {len(created['actions'])}개"
-    broadcast_status(f"🤖 AI 기록에서 {what}를 열린 매크로에 넣었습니다. 💾 저장해야 파일에 남습니다.")
+    broadcast_status(f"🤖 AI 기록에서 {what}를 열린 매크로에 추가했습니다. 💾 매크로 저장을 눌러야 파일에 저장됩니다.")
     broadcast_state_update()
     return {"status": "imported", "destination": "open_macro", "as": as_, "created": created, "promotion": entry}
 
@@ -17170,8 +18012,9 @@ def cu_review_rehearse(record_id: str, req: CUBuildRequest, request: Request):
               if d.get("type") == "text" and d.get("required", True) and "default" not in d}
     try:
         # 앱 창에서 사람이 누른 리허설이다(위 _not_desktop_window로 확인) - 웹 단계도 Ornel 브라우저에서 해 본다.
-        run = agent_runtime.start_run("AI 기록 리허설", engine, inputs=inputs, mode="rehearsal",
-                                      inline_target=built["data"], rehearsal_origin="human")
+        with _RUN_START_LOCK:
+            run = agent_runtime.start_run("AI 기록 리허설", engine, inputs=inputs, mode="rehearsal",
+                                          inline_target=built["data"], rehearsal_origin="human")
     except AgentRuntimeError as exc:
         return _agent_error(exc)
     _CU_REHEARSALS[run["run_id"]] = record_id
@@ -17331,6 +18174,8 @@ def agent_create_condition(req: AgentConditionCreateRequest):
         return _authoring_error(exc)
     except WorkflowStoreError as exc:
         return _workflow_error(exc)
+    except WriteApprovalError as exc:
+        return _write_approval_error(exc)
 
 
 @app.post("/api/agent/authoring/conditions/test")
@@ -17384,7 +18229,7 @@ def _guard_agent_store_write(filename):
     직접 승인의 저장은 앱 창의 허락 요청에서 돌아 AI 문 표시가 없고, 오토는 _perform_auto_write가 표시한다."""
     if _agent_write_door.get() and not _agent_write_gated.get():
         raise WorkflowStoreError(
-            "write_not_gated", f"허락 절차를 거치지 않은 AI 쓰기를 막았습니다: {filename}", 500)
+            "write_not_gated", f"승인 절차를 거치지 않은 AI 사용을 차단했습니다: {filename}", 500)
 
 
 def _gate_agent_write(kind, review, perform):
@@ -17418,8 +18263,8 @@ def _gate_agent_write(kind, review, perform):
     return JSONResponse(status_code=202, content={
         "status": "approval_required", "code": "write_approval_required",
         "write_request_id": entry["request_id"], "workflow": summary["workflow"], "kind": summary["kind"],
-        "message": ("직접 승인 모드입니다. 사용자가 RUNNIVE 화면에서 바뀔 내용을 보고 허락해야 저장됩니다. "
-                    "허락하면 이 요청 그대로 저장되니 같은 요청을 다시 보내지 말고, 사용자에게 허락을 부탁한 뒤 "
+        "message": ("직접 승인 모드입니다. 사용자가 RUNNIVE 화면에서 변경될 내용을 보고 승인해야 저장됩니다. "
+                    "승인하면 이 요청 그대로 저장되니 같은 요청을 다시 전송하지 말고, 사용자에게 승인을 부탁한 뒤 "
                     "get_workflow_write로 결과를 확인하세요."),
     })
 
@@ -17446,7 +18291,7 @@ def agent_get_workflow_write(request_id: str):
         entry = agent_write_approvals.status(request_id, _agent_connection_context.get())
         # 바뀐 점("키 'F' → '●'")은 사람이 보는 허락 창의 것이다. 녹화로 친 비밀번호의 원래 글자가 들어 있을 수 있다.
         entry["summary"].pop("diff", None)
-        return scrub_secrets(entry)          # 바뀐 뒤 모습('after')의 글에는 되돌린 비밀 값이 들어 있을 수 있다
+        return scrub_secrets(entry)          # 바뀐 뒤 모습('after')의 글에는 되돌린 저장한 보안 키가 들어 있을 수 있다
     except WriteApprovalError as exc:
         return _write_approval_error(exc)
 
@@ -17475,7 +18320,8 @@ def agent_find_recovery_recipes(
     failure_signature: str, workflow_id: str = "", limit: int = 5,
 ):
     try:
-        return recovery_recipe_store.find(failure_signature, workflow_id, limit)
+        legacy = agent_runtime.legacy_signatures(failure_signature) if agent_runtime is not None else ()
+        return recovery_recipe_store.find(failure_signature, workflow_id, limit, legacy=legacy)
     except RecoveryRecipeError as exc:
         return _recovery_error(exc)
 
@@ -17491,13 +18337,16 @@ def agent_apply_recovery_recipe(recipe_id: str, req: AgentRecoveryApplyRequest):
             != str(req.workflow_id or "").strip().casefold()
         ):
             raise RecoveryRecipeError(
-                "recovery_workflow_mismatch", "이 복구 방법은 다른 워크플로용입니다.", 409)
+                "recovery_workflow_mismatch", "이 복구 방법은 다른 매크로용입니다.", 409)
         if req.preview:
             result = _workflow_store_or_error().preview_patch(
                 req.workflow_id, recipe["patch"],
                 expected_fingerprint=req.expected_fingerprint)
             result["recipe_id"] = recipe_id
             return result
+        denied = _also_needs_author()
+        if denied is not None:
+            return denied
         store = _workflow_store_or_error()
 
         def perform():
@@ -17586,7 +18435,7 @@ def agent_run_workflow(req: AgentWorkflowRunRequest):
         store = _workflow_store_or_error()
         metadata = store.resolve(req.workflow)
         run_mode = str(req.mode or "live").strip().lower()
-        # 워크플로가 입력을 선언했으면 그 선언으로, 아니면 카탈로그로(옛 워크플로) 본다.
+        # 매크로가 입력을 선언했으면 그 선언으로, 아니면 카탈로그로(옛 매크로) 본다.
         validate_for_run = getattr(store, "validate_inputs_for_run", None)
         inputs = (validate_for_run(metadata, req.inputs or {}, mode=run_mode) if validate_for_run
                   else store.validate_inputs(metadata, req.inputs or {}))
@@ -17615,6 +18464,7 @@ def agent_run_workflow(req: AgentWorkflowRunRequest):
                 recovery_recipe_id=req.recovery_recipe_id,
                 expected_fingerprint=approved_fingerprint,
                 owner=_agent_connection_context.get(),
+                secret_input_names=_schema_secret_names(metadata.get("input_schema")),
             )
         if req.wait:
             run = runtime.wait_for_run(
@@ -17650,18 +18500,6 @@ def agent_patch_workflow(workflow_id: str, req: AgentWorkflowPatchRequest):
     except WriteApprovalError as exc:
         return _write_approval_error(exc)
 
-def _metadata_safety_lowered(current, metadata):
-    """메타데이터 변경 중 사람의 확인을 약하게 만드는 것(5차 점검 A1) - 허락 창에 보일 문장들."""
-    lines = []
-    if current.get("safety") == "confirmation_required" and metadata.get("safety") != "confirmation_required":
-        lines.append("🔒 매번 사람이 확인하던 매크로를 첫 번만 확인하도록 낮춥니다")
-    removed = [name for name in current.get("success_conditions") or []
-               if name not in (metadata.get("success_conditions") or [])]
-    if removed:
-        lines.append("✅ 성공 판정에서 뺍니다: " + ", ".join(str(name) for name in removed))
-    return lines
-
-
 def _metadata_review(store, workflow_id, lines):
     """본문은 그대로이고 설정만 바뀐다 - 돌려 볼 것이 없다(metadata_only)."""
     snapshot = store.get_data(workflow_id)
@@ -17679,7 +18517,7 @@ def agent_set_workflow_metadata(workflow_id: str, req: AgentWorkflowMetadataRequ
         for key in ("safety", "success_conditions"):
             if key not in metadata and key in current:
                 metadata[key] = current[key]
-        lowered = _metadata_safety_lowered(current, metadata)
+        lowered = metadata_safety_lowered(current, metadata)
         if not lowered:
             return store.set_metadata(workflow_id, metadata)
         return _gate_agent_write(
@@ -17687,6 +18525,8 @@ def agent_set_workflow_metadata(workflow_id: str, req: AgentWorkflowMetadataRequ
             lambda: store.set_metadata(workflow_id, metadata))
     except WorkflowStoreError as exc:
         return _workflow_error(exc)
+    except WriteApprovalError as exc:
+        return _write_approval_error(exc)
 
 @app.get("/api/agent/info")
 def agent_info():
@@ -17783,6 +18623,7 @@ def agent_start_run(req: AgentRunRequest):
                 recovery_recipe_id=req.recovery_recipe_id,
                 expected_fingerprint=approved_fingerprint,
                 owner=_agent_connection_context.get(),
+                secret_input_names=_catalog_secret_names(req.macro or "current"),
             )
         if req.wait:
             run = runtime.wait_for_run(
@@ -17882,10 +18723,10 @@ def agent_notify(req: AgentNotifyRequest):
     **명령줄만**(로컬 열쇠) - AI 연결이 이 길로 사용자 휴대폰에 글을 보내지 못하게 한다. 화면 사진은 안 붙인다."""
     if _agent_connection_context.get() != "local":
         return JSONResponse(status_code=403, content={
-            "status": "error", "code": "local_only", "message": "알림 보내기는 명령줄에서만 쓸 수 있습니다."})
+            "status": "error", "code": "local_only", "message": "알림 전송은 명령줄에서만 사용할 수 있습니다."})
     text = str(req.message or "").strip()[:3500]
     if not text:
-        return {"status": "error", "code": "empty", "message": "보낼 글이 비어 있습니다."}
+        return {"status": "error", "code": "empty", "message": "전송할 프롬프트가 비어 있습니다."}
     broadcast_status(text.splitlines()[0])
     _send_notify_alert(text, include_screenshot=False)
     return {"status": "ok"}
@@ -18001,8 +18842,14 @@ def import_script(req: ScriptImportRequest):
         filepath = os.path.join(SAVES_DIR, fname)
         if not os.path.exists(filepath):
             return {"status": "error", "message": f"파일을 찾을 수 없습니다: {fname}"}
-        with open(filepath, 'r', encoding='utf-8') as f:
-            text = f.read()
+        try:
+            with open(filepath, 'r', encoding='utf-8-sig') as f:        # 메모장·PowerShell이 붙이는 BOM도 받는다(.json과 같게)
+                text = f.read()
+        except UnicodeDecodeError:
+            return {"status": "error", "message": f"'{fname}'은(는) UTF-8 텍스트가 아니라 읽을 수 없습니다. "
+                                                  "메모장에서 인코딩을 UTF-8로 선택해 다시 저장하세요."}
+        except OSError as exc:
+            return {"status": "error", "message": f"파일을 불러오지 못했습니다: {exc}"}
     elif req.script is not None:
         text = req.script
     else:
@@ -18031,6 +18878,8 @@ def import_script(req: ScriptImportRequest):
         # Reuse load_from_file's exact restore/migration logic by round-tripping through a temp
         # file, so script imports inherit every save-format migration and validation fix.
         tmp_path = os.path.join(SAVES_DIR, "_script_import_tmp.json")
+        if "run_overrides" not in data:   # 글에 이 매크로만 칸이 없으면, 값이 그대로인 칸은 계속 기본값을 따른다
+            data = {**data, "run_overrides": engine.run_overrides_after_edit(data)}
         with open(tmp_path, 'w', encoding='utf-8') as f:
             json.dump(data, f, ensure_ascii=False, default=str)
         saved_before = getattr(engine, "_saved_fingerprint", None)
@@ -18090,7 +18939,7 @@ def receive_signal(req: SignalRequest):
         accepted = engine.receive_signal(req.name, resolved_status, req.message or "")
     if not accepted:
         return {"status": "ignored",
-                "message": f"'{req.name}'은(는) 지금 매크로에 없는 신호 이름입니다."}
+                "message": f"'{req.name}'은(는) 현재 매크로에 없는 신호 이름입니다."}
     return {"status": "received", "name": req.name}
 
 
@@ -18168,8 +19017,8 @@ def _check_macro_info(data):
     info = []
     waits = _scheduled_waits(data)
     if (data.get("global_loop_mode") or "infinite") == "infinite" and waits:
-        info.append(f"전체 반복이 '무한 반복'이고 ⏰ '{waits[0]}' 기다리기가 있어, 그 시각마다 한 번씩 돕니다 "
-                    "— ▶ 시작한 채로 RUNNIVE를 켜 두세요(멈출 때는 F10)")
+        info.append(f"전체 반복이 '무한 반복'이고 ⏰ '{waits[0]}' 대기가 있어, 그 시각마다 한 번씩 실행됩니다 "
+                    "— ▶ 시작한 채로 RUNNIVE를 켜 두세요(정지할 때는 F10)")
     return info
 
 
@@ -18191,10 +19040,32 @@ def _check_macro_notices(data):
     # ⏰ '평일 9시마다'처럼 정한 시각을 기다리는 무한 반복은 일부러 만든 것이다 - 실수처럼 세지 않는다(_check_macro_info가
     # 맞다고 말해 준다). 시각을 기다리지 않는 무한 반복만 알린다(2026-11-22 처음 쓰는 사람 시험 10차 a).
     if (data.get("global_loop_mode") or "infinite") == "infinite" and not _scheduled_waits(data):
-        notices.append("전체 반복이 '무한 반복'이라 F10으로 멈출 때까지 처음부터 계속 돕니다 "
-                       "— 한 번만 하려면 왼쪽 '세부 편집'의 🛠️ 전체 실행 관리에서 전체 반복을 '횟수 지정 1'로 바꾸세요")
+        notices.append("전체 반복이 '무한 반복'이라 F10으로 정지할 때까지 처음부터 계속 실행됩니다 "
+                       "— 한 번만 하려면 왼쪽 '세부 편집'의 🛠️ 전체 실행 관리에서 전체 반복을 '횟수 지정 1'로 변경하세요")
+    for name in _variables_only_changed(data):
+        notices.append(f"변수 '{name}'을(를) 만들지 않고 계산합니다. 처음 실행하면 0에서 시작합니다 "
+                       f"— 이름을 잘못 입력했으면 변수 조작에서 수정하고, 아니면 조건 관리의 변수 목록에 추가하세요")
     notices += _check_launch_notices(data)
     return notices
+
+
+def _variables_only_changed(data):
+    """만들어 두지도, 값을 넣지도 않고 +1처럼 고치기만 하는 변수 이름들 - 대부분 이름을 잘못 적은 것이다."""
+    data, changed = json.loads(json.dumps(data, default=str)), set()
+
+    def strip(node):
+        if isinstance(node, dict):
+            expression = str(node.get("var_edit_expression") or "")
+            relative = bool(re.search(r"현재값|\bcurrent\b", expression)) if expression else node.get("var_edit_operator") in ("+", "-", "*", "/", "%")
+            if node.get("var_edit_name") and relative:
+                changed.add(node.pop("var_edit_name"))
+        for child in (node.values() if isinstance(node, dict) else node if isinstance(node, list) else ()):
+            strip(child)
+
+    strip(data)
+    made = script_format.macro_filled_variable_names(data) | set(data.get("variables") or {})
+    made |= {item.get("name") for item in data.get("inputs") or [] if isinstance(item, dict)}
+    return sorted(changed - made)
 
 
 def _launch_target_missing(raw):
@@ -18257,7 +19128,7 @@ def _check_launch_notices(data):
             if any(b in w or w in b for b in bound for w in wait):
                 continue
             notices.append(f"▶️ '{act.get('name') or '프로그램 실행'}'은(는) '{act.get('wait_title')}' 창을 기다리는데, 사이클 "
-                           f"'{cycle.get('name') or ci + 1}'은(는) '{wb.get('title_pattern')}' 창 안에서 합니다 — 같은 창이라면 둘 중 하나를 고치세요"
+                           f"'{cycle.get('name') or ci + 1}'은(는) '{wb.get('title_pattern')}' 창 안에서 합니다 — 같은 창이라면 둘 중 하나를 수정하세요"
                            f"(사이클 머리줄의 🪟)")
     return notices
 
@@ -18353,6 +19224,8 @@ def patch_script(req: ScriptPatchRequest):
         previous_source = _cached_script_source()
         # import와 같은 방식으로 load_from_file을 태운다 - 마이그레이션·검증 로직을 한 곳에만 둔다.
         tmp_path = os.path.join(SAVES_DIR, "_script_patch_tmp.json")
+        if "run_overrides" not in data:
+            data = {**data, "run_overrides": engine.run_overrides_after_edit(data)}
         with open(tmp_path, 'w', encoding='utf-8') as f:
             json.dump(data, f, ensure_ascii=False, default=str)
         saved_before = getattr(engine, "_saved_fingerprint", None)
@@ -18374,7 +19247,7 @@ def patch_script(req: ScriptPatchRequest):
                     _engine_state_for_script(), assets_dir=SCRIPT_ASSETS_DIR,
                     comments_from=previous_source, comments_fragment=req.script))
             except Exception as exc:
-                print(f"[Ornel] 부분 수정 뒤 주석을 옮기지 못했습니다: {type(exc).__name__}: {exc}")
+                print(f"[Ornel] 부분 수정 뒤 주석을 이동하지 못했습니다: {type(exc).__name__}: {exc}")
     broadcast_status("스크립트 일부 적용됨")
     broadcast_state_update()
     return {"status": "patched", "요약": summary, "경고": summary["경고"],
@@ -18407,7 +19280,7 @@ def export_script_to_file(req: ScriptExportToFileRequest):
         source = _cached_script_source()
         if source is None and os.path.splitext(fname)[0] == getattr(engine, "macro_name", None) \
                 and os.path.isfile(filepath):
-            with open(filepath, "r", encoding="utf-8") as handle:
+            with open(filepath, "r", encoding="utf-8-sig") as handle:
                 source = handle.read()
         os.makedirs(SCRIPT_ASSETS_DIR, exist_ok=True)
         text = script_format.generate_script(
@@ -18491,16 +19364,16 @@ editor_last_screen_check_id = None
 editor_last_action_type = ""
 editor_last_labels = []
 editor_last_hide_markers = False
-# 화면녹화 편집기는 번호 찍힌 점 대신 모양(경로·×N 스크롤·클릭)을 보낸다(frontend/record_review.js
+# 화면 녹화 편집기는 번호 찍힌 점 대신 모양(경로·×N 스크롤·클릭)을 보낸다(frontend/record_review.js
 # overlayPayload). 그때는 보이는 표시만 눌러 고를 수 있다 - 숨긴 이동 점 수십 개가 여전히
 # 클릭을 가로채면 사용자는 아무것도 없는 곳을 눌렀는데 목록이 튀는 것을 본다.
 editor_last_shapes = None
 editor_interactive = None
-# 화면녹화 편집기의 "실제 화면에서 확인" 중인가. 그동안은 Ornel 창을 내려 두고, 실제 화면
+# 화면 녹화 편집기의 "실제 화면에서 확인" 중인가. 그동안은 Ornel 창을 내려 두고, 실제 화면
 # 위에 고른 것만 그린다(편집 창 위에 좌표가 덧그려져 목록·편집칸을 가리던 문제). ESC나 창으로
 # 돌아오면 끝난다. 녹화 중 표시 창(recording_overlay)과는 별개다 - 섞지 않는다.
 editor_screen_check = False
-EDITOR_SCREEN_CHECK_BANNER = "실제 화면 확인 중 · 표시를 끌어 이동 · 클릭은 실제 앱에 전달 · ESC로 돌아가기"
+EDITOR_SCREEN_CHECK_BANNER = "실제 화면 확인 중 · 표시를 드래그해 이동 · 클릭은 실제 앱에 전달 · ESC로 돌아가기"
 
 def _shift_editor_shape(shapes, index, x, y):
     """끌고 있는 표시를 새 자리로 옮긴다(프론트가 다시 그려 보내기 전까지 잠깐의 공백을 메운다)."""
@@ -18535,7 +19408,7 @@ def _editor_window_is_current():
     context = editor_window_context
     if (context.opened_seq is None or context.opened_seq == _OPENED_SEQ[0]) and _editor_target_rect(hwnd) == rect:
         return True
-    _invalidate_editor_window("대상 창이나 매크로가 바뀌어 표시를 거뒀습니다. 실제 화면 확인을 다시 열어 주세요.")
+    _invalidate_editor_window("대상 창이나 매크로가 변경돼 표시를 제거했습니다. 실제 화면 확인을 다시 열어 주세요.")
     return False
 
 
@@ -18566,7 +19439,7 @@ def _editor_mouse_event_locked(event):
         _reset_editor_drag()
         if not _editor_window_is_current():
             return
-        x, y = mouse.get_position()
+        x, y = mouse_event_point(event, mouse)
         nearest_distance = 20.0
         for index, point in enumerate(editor_current_points):
             if len(point) < 2 or not _editor_can_pick_point(index):
@@ -18588,7 +19461,7 @@ def _editor_mouse_event_locked(event):
         _reset_editor_drag()
         return
 
-    cursor_x, cursor_y = mouse.get_position() if final else (event.x, event.y)
+    cursor_x, cursor_y = mouse_event_point(event, mouse) if final else (event.x, event.y)
     grab_x, grab_y, point_x, point_y = editor_drag_anchor
     x, y = point_x + (cursor_x - grab_x), point_y + (cursor_y - grab_y)
     changed = (x, y) != tuple(editor_current_points[index][:2])
@@ -18646,7 +19519,7 @@ class EditorStartRequest(EditorSessionRequest):
     points: List[List[float]]
     labels: Optional[List[str]] = None
     hide_markers: Optional[bool] = False
-    shapes: Optional[List[Dict[str, Any]]] = None      # 화면녹화 편집기의 표시 모양(없으면 예전 번호 점)
+    shapes: Optional[List[Dict[str, Any]]] = None      # 화면 녹화 편집기의 표시 모양(없으면 예전 번호 점)
     interactive: Optional[List[int]] = None            # 눌러 고를 수 있는 점 번호(없으면 전부)
     window_context: EditorWindowContext | None = None
     check_id: StrictInt | None = None
@@ -18675,10 +19548,10 @@ def _editor_target_rect(hwnd):
 
 def _resolve_editor_window(context):
     if context.opened_seq is not None and context.opened_seq != _OPENED_SEQ[0]:
-        raise ValueError("열린 매크로가 바뀌었습니다. 편집 창을 다시 열어 주세요.")
+        raise ValueError("열린 매크로가 변경됐습니다. 편집 창을 다시 열어 주세요.")
     action = engine.actions.get(context.action_id)
     if not action or action.get("coord_space") != "relative":
-        raise ValueError("창 기준 액션이 바뀌었습니다. 편집 창을 다시 열어 주세요.")
+        raise ValueError("창 기준 액션이 변경됐습니다. 편집 창을 다시 열어 주세요.")
 
     bindings = {}
     for index, cycle in enumerate(engine.cycles):
@@ -18705,7 +19578,7 @@ def _resolve_editor_window(context):
             index = next(iter(bindings))
     binding = bindings.get(index)
     if binding is None:
-        raise ValueError("이 액션을 쓰는 ‘창 안에서’ 사이클을 선택한 뒤 실제 화면을 확인하세요.")
+        raise ValueError("이 액션을 사용하는 ‘창 안에서’ 사이클을 선택한 뒤 실제 화면을 확인하세요.")
 
     matches = _matching_windows(binding)
     ambiguous = _ambiguous_window_message(binding, matches, "표시할지")
@@ -18870,7 +19743,7 @@ def update_editor(req: EditorStartRequest):
         try:
             anchor, points, shapes = _project_editor_geometry(req)
             if anchor is not None and editor_window_anchor is not None and anchor != editor_window_anchor:
-                raise ValueError("대상 창의 위치가 바뀌었습니다. 실제 화면 확인을 다시 열어 주세요.")
+                raise ValueError("대상 창의 위치가 변경됐습니다. 실제 화면 확인을 다시 열어 주세요.")
         except ValueError as exc:
             _invalidate_editor_window(str(exc))
             return {"status": "error", "message": str(exc)}

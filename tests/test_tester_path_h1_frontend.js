@@ -63,7 +63,7 @@ const work = { actions: { a: {} }, conditions: [], variables: {}, cycles: [] };
     await c.newMacro();
     assert.strictEqual(c.els['load-confirm-modal'].style.display, 'flex');
     assert.strictEqual(c.els['load-confirm-save'].textContent, '💾 저장 후 새로 만들기');
-    assert.strictEqual(c.calls.length, 0, '묻기 전에 아무것도 하지 않는다');
+    assert.strictEqual(c.calls.length, 0, '확인하기 전에 아무것도 하지 않는다');
     await c.confirmLoadSaveFirst();
     eq(c.calls.slice(0, 2), [['save', '내 작업.ams'], ['post', 'engine/new', {}]]);
 

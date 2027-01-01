@@ -46,7 +46,7 @@ BROWSER_KEYS = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " ", "Escape"
 
 def test_편집_창이_받는_브라우저_키_이름은_전부_누를_수_있는_이름이_된다():
     못누름 = [(k, normalize_key_name(k)) for k in BROWSER_KEYS if not _pressable(normalize_key_name(k))]
-    assert not 못누름, f"바꿔도 누를 수 없는 이름: {못누름}"
+    assert not 못누름, f"변경해도 누를 수 없는 이름: {못누름}"
     # 이 시험이 헛돌지 않게: 바꾸기 전에는 정말 못 누르던 이름이 섞여 있다
     assert not _pressable("ArrowUp") and not _pressable("Meta")
 

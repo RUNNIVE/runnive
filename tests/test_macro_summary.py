@@ -18,21 +18,24 @@ def _data(**over):
 
 
 def test_정한_시각과_줄_이름():
-    assert server.macro_summary(_data()) == "평일 07:50 · 메모장 열기 → 붙여넣기 → 출근 알림"
+    assert server.macro_summary(_data()) == "평일 07:50 · 메모장 열기 → 텍스트 붙여넣기 → 출근 알림"
 
 
 def test_시각_없이_무한이면_뒤에_말하고_길면_줄인다():
     acts = {str(i): {"name": f"줄{i}", "type": "single"} for i in range(6)}
     data = _data(actions=acts, conditions=[], cycles=[{"actions": [{"action_id": str(i)} for i in range(6)]}],
                  global_sequence=[{"type": "cycle", "cycle_index": 0}])
-    assert server.macro_summary(data) == "줄0 → 줄1 → 줄2 → 줄3 외 2개 · 중지할 때까지 되풀이"
+    assert server.macro_summary(data) == "줄0 → 줄1 → 줄2 → 줄3 외 2개 · 중지할 때까지 반복"
 
 
 def test_꺼둔_줄_빈_매크로_깨진_파일():
     data = _data()
     data["cycles"][0]["actions"][1]["enabled"] = False
     assert "붙여넣기" not in server.macro_summary(data)
-    assert "아직 줄이 없습니다" in server.macro_summary(_data(cycles=[{"actions": []}]))
+    assert "추가한 액션이 없습니다" in server.macro_summary(_data(cycles=[{"actions": []}]))
+    waits = _data(conditions=[{"cond_type": "image", "name": "로그인 화면"}], global_sequence=[{"type": "cycle", "cycle_index": 0}],
+                  cycles=[{"actions": [{"type": "trigger", "cond_index": 0}]}])
+    assert server.macro_summary(waits).startswith("조건 '로그인 화면' 대기")
     assert server.macro_summary(None) == ""
 
 
@@ -49,4 +52,4 @@ def test_목록은_파일을_바꿨을_때만_다시_읽는다(monkeypatch, tmp_
     monkeypatch.setattr(server, "agent_runtime", _Runtime())
     assert server.recent_summaries()["summaries"]["출근.json"].startswith("평일 07:50")
     server.recent_summaries()
-    assert reads == ["출근.json"], "바뀌지 않은 파일을 다시 읽었다"
+    assert reads == ["출근.json"], "변경되지 않은 파일을 다시 읽었다"

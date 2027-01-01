@@ -168,7 +168,7 @@ def test_macro_state_change_retires_inflight_and_displayed_cycle_results(page, r
     assert not results.is_visible()
     assert source.input_value() == "example"
     assert source.locator('option[value="0"]').count() == 0
-    assert "매크로가 바뀌었습니다" in page.locator("#scene-rehearsal-catalog-status").inner_text()
+    assert "매크로가 변경됐습니다" in page.locator("#scene-rehearsal-catalog-status").inner_text()
 
     _click_run(page)
     page.evaluate("pendingPreviews[1].finish()")
@@ -198,7 +198,7 @@ def test_macro_state_change_retires_a_delayed_cycle_catalog(page):
     source = page.locator("#scene-rehearsal-source")
     assert source.input_value() == "example"
     assert source.locator('option[value="0"]').count() == 0
-    assert "매크로가 바뀌었습니다" in page.locator("#scene-rehearsal-catalog-status").inner_text()
+    assert "매크로가 변경됐습니다" in page.locator("#scene-rehearsal-catalog-status").inner_text()
 
 
 def test_stale_cycle_response_clears_the_old_selection_before_any_state_update(page):
@@ -210,7 +210,7 @@ def test_stale_cycle_response_clears_the_old_selection_before_any_state_update(p
         window.fetch = (url, config) => {
             if (url.endsWith('/runs/preview') && JSON.parse(config.body).source === 'cycle') {
                 return Promise.resolve(new Response(
-                    JSON.stringify({detail: '열린 매크로가 바뀌었습니다.'}), {status: 409}
+                    JSON.stringify({detail: '열린 매크로가 변경됐습니다.'}), {status: 409}
                 ));
             }
             return originalFetch(url, config);
@@ -222,7 +222,7 @@ def test_stale_cycle_response_clears_the_old_selection_before_any_state_update(p
     assert source.input_value() == "example"
     assert source.locator('option[value="0"]').count() == 0
     assert not result.is_visible()
-    assert "매크로가 바뀌었습니다" in page.locator("#scene-rehearsal-catalog-status").inner_text()
+    assert "매크로가 변경됐습니다" in page.locator("#scene-rehearsal-catalog-status").inner_text()
 
     _click_run(page)
     page.evaluate("pendingPreviews[0].finish()")

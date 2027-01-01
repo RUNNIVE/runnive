@@ -108,7 +108,7 @@ def test_다른_곳만_고쳐_돌려보내면_키는_그대로다(tmp_path, ext,
     shown = desk.everything_AI_sees(text, fingerprint)
     review = desk.store.review_write(desk.name, **({"text": text, "overwrite": True} if way == "전체 저장" else {"patch": text}),
                                      expected_fingerprint=fingerprint)
-    assert action(review["after"]["actions"], "녹화")["keys"] == keys, "허락 창에서 돌려 보는 것도 진짜 키여야 한다"
+    assert action(review["after"]["actions"], "녹화")["keys"] == keys, "승인 창에서 실행해 보는 것도 진짜 키여야 한다"
     result = desk.send(way, text, fingerprint)
     assert desk.disk() == {"녹화": keys, "m": "n"}
     assert not leaks([shown, result]), (shown, result)
@@ -161,7 +161,7 @@ def insert(actions, data):
 @pytest.mark.parametrize("change", [
     drop([2]), reorder([4, 5, 6, 7, 0, 1, 2, 3]), insert,
     add,
-], ids=["하나 뺌", "차례 바꿈", "사이에 끼움", "모르는 자리"])
+], ids=["하나 뺌", "차례 변경함", "사이에 끼움", "모르는 위치"])
 def test_짝을_확신할_수_없으면_저장하지_않는다(tmp_path, ext, way, change):
     desk = Desk(tmp_path, ext, recording(PLAIN))
     text, fingerprint = desk.edited(change)
@@ -285,8 +285,8 @@ def test_주석은_남고_새_파일로_옮기면_알려_준다(tmp_path):
     desk.send("전체 저장", f"{head}\n# 로그인 녹화다\n{rest}", fingerprint)
     assert desk.disk()["녹화"] == PLAIN and "# 로그인 녹화다" in desk.read()[0]
     copied = desk.store.create("copy.ams", text)
-    assert any("●가 들어 있습니다" in line for line in copied["warnings"])
-    assert not any("●가 들어 있습니다" in line for line in desk.store.create("plain.ams", script_format.generate_script(
+    assert any("●가 포함되어 있습니다" in line for line in copied["warnings"])
+    assert not any("●가 포함되어 있습니다" in line for line in desk.store.create("plain.ams", script_format.generate_script(
         macro(recording(["a"])).macro_data_dict(), assets_dir=desk.store.assets_dir))["warnings"])
 
 
@@ -364,7 +364,7 @@ def test_글_편집기에_가린_글을_붙여_적용해도_지킨다(tmp_path, 
     assert server.import_script(server.ScriptImportRequest(script=bad))["status"] == "error" and keys() == PLAIN
     # 다른 매크로의 가린 글을 붙이면 되돌릴 값이 없다 - 막지는 않고 알려 준다.
     engine.actions = macro(recording(["a"], "딴 매크로")).actions
-    assert any("●가 들어 있습니다" in line for line in server.import_script(server.ScriptImportRequest(script=text))["warnings"])
+    assert any("●가 포함되어 있습니다" in line for line in server.import_script(server.ScriptImportRequest(script=text))["warnings"])
 
 
 def test_허락_결과의_바뀐_뒤_모습에도_비밀_값이_없다(monkeypatch):

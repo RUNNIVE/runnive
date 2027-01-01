@@ -63,7 +63,7 @@ def _engine_order(st):
 def _render(states):
     node = shutil.which("node")
     if node is None:
-        pytest.skip("node가 없어 실행 지도를 돌릴 수 없다")
+        pytest.skip("node가 없어 실행 지도를 실행할 수 없다")
     out = subprocess.run([node, "-e", NODE_SCRIPT], cwd=ROOT, input=json.dumps(states, ensure_ascii=False), text=True,
                          encoding="utf-8", capture_output=True, timeout=60)
     assert out.returncode == 0, out.stderr

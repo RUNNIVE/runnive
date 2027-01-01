@@ -35,7 +35,7 @@ class HumanJudgmentDesk:
         self._on_change = on_change
         self._clock = clock
 
-    def publisher(self, engine, *, source: str = "사람 실행"):
+    def publisher(self, engine, *, source: str = "사용자 실행"):
         """엔진의 human_judgment_callback으로 붙일 함수. payload=None이면 그 엔진의 요청을 거둔다."""
         def publish(payload):
             if payload is None:
@@ -111,7 +111,7 @@ class HumanJudgmentDesk:
             engine = item["engine"]
             accepted = engine.receive_agent_decision(
                 payload.get("checkpoint_id"), answer if isinstance(answer, bool) else None,
-                message or ("사람이 판단하지 못한다고 답했습니다" if cannot_decide else ""),
+                message or ("사용자가 판단하지 못한다고 답했습니다" if cannot_decide else ""),
                 value=answer, status=status, executor="human")
             if not accepted:
                 self._pending.pop(request_id, None)

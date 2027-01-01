@@ -3,7 +3,7 @@
 """4차 점검 A6·A7 남은 것.
 
 A6: 1ms 타이머는 시간 조건의 마지막 몇 초에만, 사람이 ▶로 돌리는 동안 구석 승인 알림은 실행 뒤로.
-A7: 알림 사진은 '찾던 곳·묶은 창만'(모르면 모니터 한 대), 가릴 프로그램·영역은 검게, 밖으로 보낸 기록(내용 없이).
+A7: 알림 사진은 '실패한 액션 주변 화면만'(모르면 모니터 한 대), 가릴 프로그램·영역은 검게, 밖으로 보낸 기록(내용 없이).
 """
 import json
 import os
@@ -170,7 +170,7 @@ def test_두_채널엔_같은_사진_한_장을_보내고_기록은_내용_없�
     assert [r["ok"] for r in results] == [True, True] and grabs == [1]
     entries = outbound_log.recent()
     assert {e["to"] for e in entries} == {"Discord", "Telegram"}
-    assert all(e["kind"] == "실패 알림" and e["photo"] == "찾던 곳·묶은 창" and e["bytes"] > 0 for e in entries)
+    assert all(e["kind"] == "실패 알림" and e["photo"] == "실패한 액션 주변 화면" and e["bytes"] > 0 for e in entries)
     assert "홍길동" not in log.read_text(encoding="utf-8")
 
 
@@ -227,6 +227,6 @@ def test_밖으로_보낸_기록은_앱_화면만_본다(monkeypatch, tmp_path):
 
 def test_화면_문구와_문서():
     html = open(os.path.join(ROOT, "frontend", "index.html"), encoding="utf-8").read()
-    assert 'value="focus"' in html and "notify-hide-programs" in html and "밖으로 보낸 기록" in html
+    assert 'value="focus"' in html and "notify-hide-programs" in html and "외부 전송 기록" in html
     privacy = open(os.path.join(ROOT, "packaging", "PRIVACY.md"), encoding="utf-8").read()
-    assert "밖으로 보낸 기록" in privacy and "종류와 길이" in privacy and "첨부 안 함" in privacy
+    assert "외부 전송 기록" in privacy and "종류와 길이" in privacy and "첨부 안 함" in privacy

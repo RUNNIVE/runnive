@@ -85,8 +85,8 @@
         if (modeBtn) {
             modeBtn.textContent = state.mode === 'window' ? '📌 붙이기' : '🗗 분리';
             modeBtn.title = state.mode === 'window'
-                ? '따로 떠 있는 브라우저 창을 이 패널 안으로 다시 넣습니다'
-                : '브라우저를 RUNNIVE 밖의 보통 창으로 떼어 냅니다 (페이지·로그인은 그대로)';
+                ? '따로 열려 있는 브라우저 창을 이 패널 안에 다시 표시합니다'
+                : '브라우저를 RUNNIVE 밖의 별도 창으로 분리합니다 (페이지·로그인은 그대로)';
         }
         const serversBtn = $('browser-dock-servers-btn');
         if (serversBtn) serversBtn.setAttribute('aria-pressed', String(state.showServers));
@@ -159,7 +159,7 @@
                     ${badge(s)}
                     <span class="ws-port">${esc(portOf(s.url))}</span>
                     ${(s.error || (s.log || []).length) ? `<button class="btn-icon" title="켜는 과정 기록" onclick="OrnelAppBrowser.toggleServerLog(${jsq(s.id)})">🧾</button>` : ''}
-                    <button class="btn-icon" title="고치기" onclick="OrnelAppBrowser.editServer(${jsq(s.id)})">✏️</button>
+                    <button class="btn-icon" title="수정" onclick="OrnelAppBrowser.editServer(${jsq(s.id)})">✏️</button>
                     ${action}
                 </div>${detail}`;
         }).join('');
@@ -186,7 +186,7 @@
     }
 
     async function openUrl(url) {
-        setMessage(state.open ? '여는 중입니다…' : '브라우저를 켜고 여는 중입니다…');
+        setMessage(state.open ? '여는 중입니다.' : '브라우저를 켜고 여는 중입니다.');
         state.busy = true;
         try {
             if (await call('app-browser/navigate', { action: 'goto', url })) {
@@ -325,7 +325,7 @@
                 else if (res) { state.showServers = false; render(); reportPlacement(true); }
             } else if (action === 'viewport') {
                 const res = await call('app-browser/viewport', { preset: value });
-                if (res) { state.viewport = value; setMessage(value === 'responsive' ? '' : '화면 크기를 바꿨습니다. 칸보다 크면 축소해서 보입니다.'); }
+                if (res) { state.viewport = value; setMessage(value === 'responsive' ? '' : '화면 크기를 변경했습니다. 칸보다 크면 축소해서 보입니다.'); }
             } else if (action === 'links-here') {
                 const st = window.api.appSettings || {};
                 await saveAppSetting({ app_browser_links_here: st.app_browser_links_here === false });
@@ -333,13 +333,13 @@
                 const st = window.api.appSettings || {};
                 if (await saveAppSetting({ app_browser_prewarm: st.app_browser_prewarm !== true })) {
                     setMessage((window.api.appSettings || {}).app_browser_prewarm
-                        ? '다음부터 RUNNIVE를 켤 때 브라우저를 뒤에서 미리 켜 둡니다(메모리를 조금 더 씁니다).' : '');
+                        ? '다음부터 RUNNIVE를 켤 때 브라우저를 뒤에서 미리 켜 둡니다(메모리를 조금 더 사용합니다).' : '');
                 }
             } else if (action === 'keep-cookies') {
                 const st = window.api.appSettings || {};
                 const keep = st.app_browser_keep_cookies === false;   // 뒤집는다
                 if (await saveAppSetting({ app_browser_keep_cookies: keep })) {
-                    setMessage(keep ? '로그인을 계속 유지합니다.' : 'RUNNIVE를 닫으면 이 브라우저의 로그인과 사이트 세션 정보를 지웁니다.');
+                    setMessage(keep ? '로그인을 계속 유지합니다.' : 'RUNNIVE를 닫으면 이 브라우저의 로그인과 사이트 세션 정보를 삭제합니다.');
                 }
             } else if (action === 'clear-data') {
                 await api.clearData();
@@ -351,7 +351,7 @@
             const ok = await window.api.confirmDialog(
                 'RUNNIVE 브라우저의 로그인 상태와 사이트 데이터(캐시·기록·사이트 권한 포함)가 초기화됩니다. '
                 + 'Chrome이나 평소 Edge의 데이터에는 영향을 주지 않습니다.',
-                { title: '브라우저 데이터를 지울까요?', okText: '브라우저 데이터 지우기', danger: true });
+                { title: '브라우저 데이터를 삭제할까요?', okText: '브라우저 데이터 삭제', danger: true });
             if (!ok) return false;
             const result = $('set-clear-browser-data-result');
             const btn = $('set-clear-browser-data');
@@ -359,17 +359,17 @@
                 setMessage(text, isError);
                 if (result) { result.textContent = text; result.style.color = isError ? 'var(--st-error)' : ''; }
             };
-            say('브라우저 데이터를 지우는 중입니다…');
+            say('브라우저 데이터를 삭제하는 중입니다.');
             if (btn) btn.disabled = true;
             state.busy = true;
             try {
                 const res = await window.api.post('app-browser/clear-data', {}, { reportError: false });
                 if (res && res.status === 'ok') {
                     if ('open' in res) render(res);
-                    say('브라우저 데이터를 지웠습니다. 로그인했던 사이트는 다시 로그인해야 합니다.');
+                    say('브라우저 데이터를 삭제했습니다. 로그인했던 사이트는 다시 로그인해야 합니다.');
                     return true;
                 }
-                say((res && res.message) || '브라우저 데이터를 지우지 못했습니다.', true);
+                say((res && res.message) || '브라우저 데이터를 삭제하지 못했습니다.', true);
                 return false;
             } finally {
                 state.busy = false;
@@ -377,7 +377,7 @@
             }
         },
         async open() {
-            setMessage('브라우저를 켜는 중입니다…');
+            setMessage('브라우저를 켜는 중입니다.');
             state.busy = true;
             try {
                 if (await call('app-browser/open', { url: '' })) { setMessage(''); reportPlacement(true); }
@@ -394,11 +394,11 @@
         },
         async go() {
             const url = ($('app-browser-url')?.value || '').trim();
-            if (!url) { setMessage('이동할 주소를 적어 주세요.', true); return; }
+            if (!url) { setMessage('이동할 주소를 입력해 주세요.', true); return; }
             await openUrl(url);
         },
         async navigate(action) {
-            if (!state.open) { setMessage('먼저 주소를 적거나 서버를 켜 주세요.', true); return; }
+            if (!state.open) { setMessage('먼저 주소를 입력하거나 서버를 켜 주세요.', true); return; }
             await call('app-browser/navigate', { action });
         },
         async toggleMode() {
@@ -408,7 +408,7 @@
                 setMessage('');
                 reportPlacement(true);
                 if (mode === 'embedded' && res.open && !res.embedded) {
-                    setMessage('RUNNIVE 창을 찾지 못해 붙이지 못했습니다. 별도 창으로 계속 씁니다.', true);
+                    setMessage('RUNNIVE 창을 찾지 못해 붙이지 못했습니다. 별도 창으로 계속 사용합니다.', true);
                 }
             }
         },
@@ -421,7 +421,7 @@
             const s = res.server;
             if (!s.command || s.state === 'running') { await openUrl(s.url); return; }
             state.pendingOpen = id;
-            setMessage(`${s.name}을(를) 켜는 중입니다… 주소가 응답하면 바로 엽니다.`);
+            setMessage(`${s.name}을(를) 켜는 중입니다. 주소가 응답하면 바로 엽니다.`);
             await refreshServers();
         },
         async stopServer(id) {
@@ -434,7 +434,7 @@
         editServer(id) {
             const s = state.servers.find(x => x.id === id) || null;
             state.editing = s ? s.id : null;
-            $('web-server-modal-title').textContent = s ? '서버 고치기' : '서버 추가';
+            $('web-server-modal-title').textContent = s ? '서버 수정' : '서버 추가';
             $('ws-name').value = s ? s.name : '';
             $('ws-url').value = s ? s.url : '';
             $('ws-command').value = s ? (s.command || '') : '';
@@ -465,7 +465,7 @@
             if (!state.editing) return;
             const s = state.servers.find(x => x.id === state.editing);
             const ok = await window.api.confirmDialog(
-                `'${s ? s.name : ''}' 서버를 목록에서 뺍니다.${s && s.command ? ' 켜져 있으면 끕니다.' : ''} 프로젝트 파일은 건드리지 않습니다.`,
+                `'${s ? s.name : ''}' 서버를 목록에서 제외합니다.${s && s.command ? ' 켜져 있으면 끕니다.' : ''} 프로젝트 파일은 변경하지 않습니다.`,
                 { title: '서버 삭제', okText: '삭제', danger: true });
             if (!ok) return;
             if (await call('web-servers/delete', { id: state.editing })) {

@@ -45,7 +45,7 @@ d.appState = { cycles: [{ name: '로그인' }, { name: '정리' }], conditions: 
 d._fillFlowPosition('p', true);
 assert.strictEqual(els.p.value, '0');
 assert(els.p.innerHTML.includes("맨 앞 — 1번 '로그인' 앞") && els.p.innerHTML.includes('맨 끝'));
-assert(!els.p.innerHTML.includes('9시'), '백그라운드 감시를 자리로 보였다');
+assert(!els.p.innerHTML.includes('9시'), '백그라운드 감시를 위치로 보였다');
 d._fillFlowPosition('q', false);
 assert.strictEqual(els.q.value, 'end', '사이클 추가의 기본은 맨 끝');
 d.appState.global_sequence = [A, B];
@@ -53,7 +53,7 @@ d._fillFlowPosition('r', true);
 assert.strictEqual(els.r.value, 'end', '여럿이면 맨 끝이 기본');
 d.appState.global_sequence = [Object.assign({}, NEW), A];
 d._fillFlowPosition('t', false);
-assert(els.t.innerHTML.includes("⏳ 9시"), '기다리기 항목 이름이 없다');
+assert(els.t.innerHTML.includes("⏳ 9시"), '대기 항목 이름이 없다');
 // 옛 파일(global_sequence 없이 global_cycles만)도 자리에 보인다
 d.appState = { cycles: [{ name: '로그인' }], conditions: [], global_sequence: [], global_cycles: [{ cycle_index: 0 }] };
 d._fillFlowPosition('u', true);
@@ -69,6 +69,6 @@ assert(source.includes("const position = fromPicker ? document.getElementById('g
 assert(source.includes("else this._insertIntoFlow(seq, item, document.getElementById('trigger-block-position')?.value);"));
 assert(source.includes('const seq = create ? [...this.effectiveRunSequence(this.appState)]'), '새 트리거가 옛 파일의 순서를 잃는다');
 const help = html.slice(html.indexOf('id="help-global-pane"'));
-assert(help.slice(0, help.indexOf('id="help-relay-pane"')).includes('넣을 자리'), '도움말에 넣을 자리가 없다');
+assert(help.slice(0, help.indexOf('id="help-relay-pane"')).includes('추가할 위치'), '도움말에 추가할 위치가 없다');
 
 console.log('flow position passed');

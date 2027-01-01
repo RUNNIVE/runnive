@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Claude Code: 다시 넣기 - 화살표가 한 동작(네모) 자리로 들어간다 -->
+  <rect x="9" y="14" width="6" height="6" rx="1.5"/>
+  <path d="M12 3.5v7 M9 7.5l3 3 3-3"/>
+</svg>

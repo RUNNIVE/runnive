@@ -62,9 +62,9 @@ def test_쥐고_있는_동안_두_번째_인스턴스는_들어오지_못한다(
     port = _free_port()
     first = ns["_claim_port"](port)
     try:
-        assert first is not None, "첫 번째가 자리를 못 잡았다"
+        assert first is not None, "첫 번째가 위치를 못 잡았다"
         second = ns["_claim_port"](port)
-        assert second is None, "확인과 자리 잡기 사이에 틈이 남아 있다"
+        assert second is None, "확인과 위치 잡기 사이에 틈이 남아 있다"
     finally:
         first.close()
 
@@ -129,7 +129,7 @@ def test_저장_폴더가_다르면_서로를_막지_않는다():
         assert a["_claim_single_instance"]() is True
     with _temp_data_dir("b"):
         b = _load()
-        assert b["_claim_single_instance"]() is True, "폴더가 달라도 서로를 막고 있다"
+        assert b["_claim_single_instance"]() is True, "폴더가 달라도 서로를 차단하고 있다"
     _release(a)
     _release(b)
 

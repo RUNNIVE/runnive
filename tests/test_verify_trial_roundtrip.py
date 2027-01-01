@@ -15,7 +15,7 @@ import script_format
 from backend.agent_workflows import AgentWorkflowStore
 from backend.workflow_verifications import behavior_fingerprint
 
-COMMENTED_V1 = '''# 사람이 단 설명
+COMMENTED_V1 = '''# 사용자가 단 설명
 cycle "입력" repeat 1:
     click "확인" at (100, 200)   # 확인 버튼
     wait 1s
@@ -80,15 +80,15 @@ def test_고치기와_복구_방법_적용(store):
 
 
 def test_옛_카탈로그_입력이_본문으로_옮겨지는_고치기(store):
-    """본문에 input 줄이 없고 카탈로그에만 입력 규칙이 있던 옛 워크플로 - 저장할 때 본문으로 옮겨 적는다."""
+    """본문에 input 줄이 없고 카탈로그에만 입력 규칙이 있던 옛 매크로 - 저장할 때 본문으로 옮겨 적는다."""
     store.create("옛것", '''version 2
 
 cycle "저장 작업 1" step_wait=0s:
-    paste "넣기" text "${검색어}"
+    paste "추가" text "${검색어}"
 ''', metadata={"input_schema": {"검색어": {"type": "string", "required": True}}})
     current = store.get_source("옛것.ams")["fingerprint"]
-    review = store.review_write("옛것.ams", patch=PATCH.replace("key \"한 번 더\" enter", "paste \"넣기\" text \"${검색어}\""),
+    review = store.review_write("옛것.ams", patch=PATCH.replace("key \"한 번 더\" enter", "paste \"추가\" text \"${검색어}\""),
                                 expected_fingerprint=current)
-    store.patch("옛것.ams", PATCH.replace("key \"한 번 더\" enter", "paste \"넣기\" text \"${검색어}\""),
+    store.patch("옛것.ams", PATCH.replace("key \"한 번 더\" enter", "paste \"추가\" text \"${검색어}\""),
                 expected_fingerprint=current)
     assert behavior_fingerprint(review["after"]) == _saved_fp(store, "옛것.ams")

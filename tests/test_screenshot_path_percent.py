@@ -35,14 +35,14 @@ def _찍는다(경로, **kw):
 def test_퍼센트가_바뀌면_바뀐_경로를_통째로_보여준다():
     바탕 = tempfile.mkdtemp(prefix="ornel_t_")
     try:
-        _, 말 = _찍는다(os.path.join(바탕, "d%data", "그림.png"))
+        _, 말 = _찍는다(os.path.join(바탕, "d%data", "이미지.png"))
         안내 = [m for m in 말 if "저장했습니다" in m]
         assert 안내, 말
         저장_경로_안내 = 안내[0].split(" (적으신 ", 1)[0]
         assert "d%data" not in 저장_경로_안내, (
-            "바뀐 경로를 안 보여줍니다: %s" % 안내[0])
+            "변경된 경로를 표시하지 않습니다: %s" % 안내[0])
         assert "d%data" in 안내[0], (
-            "적은 것이 무엇이었는지 안 보여줍니다 - 비교할 수가 없습니다: %s" % 안내[0])
+            "적은 것이 무엇이었는지 표시하지 않습니다 - 비교할 수가 없습니다: %s" % 안내[0])
     finally:
         shutil.rmtree(바탕, ignore_errors=True)
 
@@ -64,8 +64,8 @@ def test_시각_형식은_여전히_풀린다():
     import time
     바탕 = tempfile.mkdtemp(prefix="ornel_t_")
     try:
-        e, _ = _찍는다(os.path.join(바탕, "%Y-%m-%d.png"), var_name="찍은곳")
-        assert time.strftime("%Y-%m-%d") in (e.variables.get("찍은곳") or ""), e.variables
+        e, _ = _찍는다(os.path.join(바탕, "%Y-%m-%d.png"), var_name="캡처한곳")
+        assert time.strftime("%Y-%m-%d") in (e.variables.get("캡처한곳") or ""), e.variables
     finally:
         shutil.rmtree(바탕, ignore_errors=True)
 
@@ -74,7 +74,7 @@ def test_두_개_붙인_퍼센트는_글자_그대로():
     """바뀌는 것이 싫으면 빠져나갈 길이 있어야 한다."""
     바탕 = tempfile.mkdtemp(prefix="ornel_t_")
     try:
-        e, _ = _찍는다(os.path.join(바탕, "50%%할인", "그림.png"), var_name="찍은곳")
+        e, _ = _찍는다(os.path.join(바탕, "50%%할인", "이미지.png"), var_name="캡처한곳")
         assert os.path.isdir(os.path.join(바탕, "50%할인")), os.listdir(바탕)
     finally:
         shutil.rmtree(바탕, ignore_errors=True)
@@ -85,7 +85,7 @@ def test_환경변수는_시각으로_안_읽힌다():
     바탕 = tempfile.mkdtemp(prefix="ornel_t_")
     os.environ["ORNEL시험폴더_TEST"] = 바탕
     try:
-        e, _ = _찍는다(os.path.join("%ORNEL시험폴더_TEST%", "환경.png"), var_name="찍은곳")
+        e, _ = _찍는다(os.path.join("%ORNEL시험폴더_TEST%", "환경.png"), var_name="캡처한곳")
         assert os.path.exists(os.path.join(바탕, "환경.png")), os.listdir(바탕)
     finally:
         os.environ.pop("ORNEL시험폴더_TEST", None)

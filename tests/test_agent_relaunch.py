@@ -55,7 +55,7 @@ def test_창을_닫은_뒤에도_AI가_다시_켤_수_있다():
         bridge.app_running = False          # 사용자가 Ornel 창을 닫았다
 
         assert bridge._launch_and_wait() is True, "닫은 뒤에는 다시 켜주지 않습니다"
-        assert bridge.launches == 2, f"다시 띄우지 않았습니다 (실행 {bridge.launches}회)"
+        assert bridge.launches == 2, f"다시 표시하지 않았습니다 (실행 {bridge.launches}회)"
     finally:
         agent_cli.time.sleep = original_sleep
 
@@ -67,7 +67,7 @@ def test_이미_떠_있으면_괜히_또_띄우지_않는다():
         bridge.app_running = True
         for _ in range(3):
             assert bridge._launch_and_wait() is True
-        assert bridge.launches == 0, f"떠 있는데 {bridge.launches}번 띄웠습니다"
+        assert bridge.launches == 0, f"열려 있는데 {bridge.launches}번 표시했습니다"
     finally:
         agent_cli.time.sleep = original_sleep
 
@@ -80,7 +80,7 @@ def test_앱이_아예_안_뜨면_호출마다_새로_띄우지_않는다():
     try:
         for _ in range(3):
             assert bridge._launch_and_wait() is False
-        assert bridge.launches == 1, f"{bridge.launches}번 띄웠습니다 (1번이어야 함)"
+        assert bridge.launches == 1, f"{bridge.launches}번 표시했습니다 (1번이어야 함)"
     finally:
         agent_cli.time.sleep = original_sleep
 
@@ -93,7 +93,7 @@ def test_안_뜨다가_나중에_떠도_따라간다():
         assert bridge._launch_and_wait() is False
         bridge.app_running = True           # 사용자가 손으로 켰다
         assert bridge._launch_and_wait() is True
-        assert bridge.launches == 1, "손으로 켰는데 또 띄웠습니다"
+        assert bridge.launches == 1, "손으로 켰는데 또 표시했습니다"
 
         # 손으로 켠 것을 확인한 순간에도 "띄우는 중" 표시를 내려야 한다. 안 내리면
         # 그 뒤에 창을 닫았을 때 다시 못 켠다(띄우려 실패했던 표시가 남아 있어서).

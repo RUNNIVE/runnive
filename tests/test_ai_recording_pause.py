@@ -102,8 +102,8 @@ def test_Pause를_누르면_AI_녹화가_잠깐_멈추고_다시_누르면_이�
     assert rec.recording_paused is True, "Pause를 눌렀는데 AI 녹화가 계속 기록한다"
     assert result["status"] == "ok" and result["is_paused"] is True
     assert runtime.get_recording(session_id)["recording_paused"] is True     # AI도 멈춘 줄 안다
-    assert any("멈췄" in line and "기록되지 않습니다" in line for line in said), said
-    assert rec._recording_overlay.prompts and "멈춤" in rec._recording_overlay.prompts[-1]
+    assert any("정지했" in line and "기록되지 않습니다" in line for line in said), said
+    assert rec._recording_overlay.prompts and "정지" in rec._recording_overlay.prompts[-1]
     assert human.toggled == 0
 
     srv.toggle_pause_engine()
@@ -203,6 +203,6 @@ def test_사람_녹화를_멈추면_화면_위_안내도_바뀐다():
     eng.recorded_steps = []
     eng._recording_overlay = _Overlay()
     assert eng.toggle_recording_pause() is True
-    assert "멈춤" in eng._recording_overlay.prompts[-1] and "Pause" in eng._recording_overlay.prompts[-1]
+    assert "정지" in eng._recording_overlay.prompts[-1] and "Pause" in eng._recording_overlay.prompts[-1]
     eng.toggle_recording_pause()
     assert "F8" in eng._recording_overlay.prompts[-1]

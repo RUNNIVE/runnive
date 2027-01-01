@@ -58,8 +58,8 @@ def test_모르는_종류로는_못_만든다():
             답 = P.srv.add_condition(P.srv.ConditionAddRequest(
                 cond_type=나쁜것, name="시험조건"))
             assert 답.get("status") == "error", "%r 로 조건을 만들었습니다: %s" % (나쁜것, 답)
-            assert "쓸 수 있는 값" in str(답.get("message")), 답
-        assert P.srv.engine.conditions == [], "거절해 놓고 목록에 넣었습니다"
+            assert "사용할 수 있는 값" in str(답.get("message")), 답
+        assert P.srv.engine.conditions == [], "거절해 놓고 목록에 추가했습니다"
 
 
 def test_아는_종류는_예전처럼_만들어진다():
@@ -81,8 +81,8 @@ def test_고칠_때도_막는다():
         P.srv.engine.conditions = [{"cond_type": "image", "name": "원래조건",
                                     "images": ["x"], "threshold": 0.8}]
         답 = P.srv.edit_condition(P.srv.ConditionEditRequest(index=0, cond_type="모르는것"))
-        assert 답.get("status") == "error", "고치기로는 통과합니다: %s" % 답
-        assert P.srv.engine.conditions[0]["cond_type"] == "image", "값을 건드렸습니다"
+        assert 답.get("status") == "error", "수정로는 통과합니다: %s" % 답
+        assert P.srv.engine.conditions[0]["cond_type"] == "image", "값을 변경했습니다"
 
 
 def test_서버가_엔진의_목록을_쓴다():

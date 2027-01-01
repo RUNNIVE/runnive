@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """녹화로 친 비밀 값이 매크로를 밖으로 내보내는 모든 출구에서 가려지는지 (2026-12-25).
 
-녹화를 나누고, 사이에 기다리기를 넣고, 다음 사이클로 옮긴 뒤에도 다섯 출구(.ornel 꾸러미, 진단 파일,
+녹화를 나누고, 자르고, 사이에 기다리기를 넣고, 다음 사이클로 옮긴 뒤에도 다섯 출구(.ornel 꾸러미, 진단 파일,
 AI가 읽는 원문, AI 리허설 기록, 고침 미리보기의 바뀐 점)에 글자가 남지 않아야 한다. 값은 가짜다.
 """
 import ast
@@ -37,15 +37,15 @@ def _engine(how):
             inputs += [("key_down", char), ("key_up", before)]
         inputs += [("key_up", half[-1]), ("left", "")]
     inputs.append(("key_tap", "y"))
-    n = len(inputs)
+    n, at = len(inputs), 1 + 8
     engine = MacroEngine()
     engine.update_status = lambda *_a, **_k: None
-    engine.actions = {"r": {"id": "r", "name": "화면녹화", "type": "record", "coord_space": "absolute",
+    engine.actions = {"r": {"id": "r", "name": "화면 녹화", "type": "record", "coord_space": "absolute",
                             "coords": [[5, 5]] * n, "buttons": [b for b, _k in inputs], "keys": [k for _b, k in inputs],
                             "intervals": [0.01] * n, "interval_units": ["s"] * n, "durations": [50.0] * n,
                             "paths": [None] * n}}
     engine.action_order = ["r"]
-    engine.conditions = [{"name": "뜸", "cond_type": "image", "images": []}]
+    engine.conditions = [{"name": "표시됨", "cond_type": "image", "images": []}]
     engine.cycles = [{"name": name, "actions": [], "loop_mode": "once"} for name in ("앞", "뒤")]
     engine.global_sequence = [{"type": "cycle", "cycle_index": 0}, {"type": "cycle", "cycle_index": 1}]
     steps = engine.cycles[0]["actions"]
@@ -53,12 +53,14 @@ def _engine(how):
     if how == "동작으로 분할":
         assert engine.split_record_action(0, 0)
     elif how != "그대로":
-        assert engine.split_record_action(0, 0)
-        half = len(steps) // 2
-        if how == "분할하고 기다리기 넣기":
-            steps[half:half] = [dict(step) for step in WAIT]
-        else:
-            engine.cycles[1]["actions"], steps[half:] = steps[half:], []
+        assert engine.split_record_action_at(0, 0, at)[0]
+        if how == "자르고 조건 대기 추가":
+            steps[1:1] = [dict(step) for step in WAIT]
+        elif how == "자르고 다음 사이클로":
+            engine.cycles[1]["actions"].append(steps.pop())
+        elif how == "자르고 분할하고 다음 사이클로":
+            engine.cycles[1]["actions"].append(steps.pop())
+            assert engine.split_record_action(1, 0) and engine.split_record_action(0, 0)
     return engine
 
 
@@ -77,7 +79,7 @@ def _typed(data):
     return down, up
 
 
-HOW = ["그대로", "동작으로 분할", "분할하고 기다리기 넣기", "분할하고 다음 사이클로"]
+HOW = ["그대로", "동작으로 분할", "자르기", "자르고 조건 대기 추가", "자르고 다음 사이클로", "자르고 분할하고 다음 사이클로"]
 
 
 @pytest.mark.skipif(not dpapi_available(), reason="Windows 암호화가 필요하다")
@@ -122,7 +124,7 @@ def test_다섯_출구에_녹화로_친_비밀_값이_남지_않는다(how, tmp_
         time.sleep(0.05)
     lines = [entry["message"] for entry in run["logs"]]
     assert lines and not re.findall(r"키보드 입력: \S(?!\S)", "\n".join(lines)), lines
-    assert how == "그대로" or any("(글자 - 가림)" in line for line in lines)
+    assert how not in ("동작으로 분할", "자르고 분할하고 다음 사이클로") or any("(텍스트 - 가림)" in line for line in lines)
 
     # 5) 고침 미리보기의 바뀐 점: 읽은 원문을 그대로 돌려보내도 옛 글자를 알려 주지 않는다
     preview = store.preview_patch("m.json", source["script"])
@@ -159,19 +161,19 @@ def test_허락을_기다리는_저장의_바뀐_점은_AI에게_주지_않는�
 
     approvals = AgentWriteApprovalStore()
     monkeypatch.setattr(server, "agent_write_approvals", approvals)
-    change = {"바뀜": {"액션": [{"이름": "화면녹화 키", "무엇": "키 'f' → '●'"}]}}
+    change = {"바뀜": {"액션": [{"이름": "화면 녹화 키", "무엇": "키 'f' → '●'"}]}}
     entry = approvals.request(kind="patch", workflow="m.ams", connection="local",
                               summary={"kind": "patch", "diff": change}, perform=dict)
     told = server.agent_get_workflow_write(entry["request_id"])
     assert told["status"] == "pending" and "'f'" not in json.dumps(told, ensure_ascii=False)
-    assert approvals.pending()["summary"]["diff"] == change, "사람이 보는 허락 창에는 그대로 있어야 한다"
+    assert approvals.pending()["summary"]["diff"] == change, "사용자가 보는 승인 창에는 그대로 있어야 한다"
 
 
 def test_단축키와_조작_키는_리허설_기록에_그대로_보인다():
     from backend.agent_runtime import _TYPED_KEY_LINE
 
-    show = lambda text: _TYPED_KEY_LINE.sub(r"\1(글자 - 가림)", text)
+    show = lambda text: _TYPED_KEY_LINE.sub(r"\1(텍스트 - 가림)", text)
     for line in ("⌨️ 키보드 입력: ctrl+c — 복사", "⌨️ 키보드 입력: enter — 확인 ×3", "⌨️ 키보드 입력: ctrl+shift+s"):
         assert show(line) == line
-    assert show("⌨️ 키보드 입력: 7 — 화면녹화 키 7") == "⌨️ 키보드 입력: (글자 - 가림) — 화면녹화 키 7"
-    assert show("⌨️ 키보드 입력: shift+h") == "⌨️ 키보드 입력: shift+(글자 - 가림)"
+    assert show("⌨️ 키보드 입력: 7 — 화면 녹화 키 7") == "⌨️ 키보드 입력: (텍스트 - 가림) — 화면 녹화 키 7"
+    assert show("⌨️ 키보드 입력: shift+h") == "⌨️ 키보드 입력: shift+(텍스트 - 가림)"

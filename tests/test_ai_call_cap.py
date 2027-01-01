@@ -63,9 +63,9 @@ def test_상한에_닿으면_사람에게_묻고_더를_고르면_10번_더():
     assert [engine._ai_call_allowed() for _ in range(2)] == [True, True]
     assert engine._ai_call_allowed() is True
     cond, output = asked[0]
-    assert cond["agent_executors"] == ["human"], "연장 여부는 사람만 정한다"
-    assert output["options"] == ["이번 실행만 10번 더", "멈추기"]
-    assert "Claude·Codex 쪽 사용 한도와는 다른" in cond["agent_prompt"], "💳 회사 한도와 말을 갈라야 한다"
+    assert cond["agent_executors"] == ["human"], "연장 여부는 사용자만 정한다"
+    assert output["options"] == ["이번 실행만 10번 더", "정지"]
+    assert "Claude·Codex의 사용 한도와는 별개로" in cond["agent_prompt"], "💳 회사 한도와 말을 갈라야 한다"
     assert engine._ai_run_extra == 10
     assert all(engine._ai_call_allowed() for _ in range(9))
     assert len(asked) == 1                            # 늘린 몫 안에서는 다시 묻지 않는다
@@ -73,7 +73,7 @@ def test_상한에_닿으면_사람에게_묻고_더를_고르면_10번_더():
 
 def test_멈추기를_고르면_매크로를_멈춘다():
     engine = _engine(per_run=1, human=lambda payload: None)
-    engine._request_judgment = lambda cond, timeout, internal_output=None: {"status": "decided", "value": "멈추기"}
+    engine._request_judgment = lambda cond, timeout, internal_output=None: {"status": "decided", "value": "정지"}
     assert engine._ai_call_allowed() is True
     assert engine._ai_call_allowed() is None
     assert engine.is_running is False
@@ -105,7 +105,7 @@ def test_관문은_AI_실행기만_센다():
     engine._ai_calls_this_run = 1                     # 이미 다 썼다
     out = engine._ask_judgment_executor({"prompt": "?"}, "connected_agent", "c1", engine._now(), 0.0, None)
     assert out[0] == "answered" and out[1]["status"] == "unavailable" and "🧮" in out[1]["message"]
-    assert published == [], "상한을 넘었는데 AI에게 보냈다"
+    assert published == [], "상한을 넘었는데 AI에게 전송했다"
     for free in ("human", "local_ai"):
         engine.is_running = False                      # 보낸 뒤 기다리지 않게 - 보냈는지만 본다
         engine._ask_judgment_executor({"prompt": "?"}, free, "c2", engine._now(), 0.0, None)
@@ -154,7 +154,7 @@ def test_사용_한도로_쉬는_AI는_묻지도_세지도_않는다():
     engine._note_run_issue = lambda level, code, message: notes.append((code, message))
     for _ in range(5):
         res = engine._request_judgment(dict(cond), 1.0)
-        assert res["status"] == "unavailable" and "사용 한도" in res["problem"] and "다시 묻기" in res["problem"]
+        assert res["status"] == "unavailable" and "사용 한도" in res["problem"] and "다시 질문" in res["problem"]
     assert published == [] and engine._ai_calls_this_run == 0 and budget.status()["used"] == 0
     assert any(code == "judge_executor_unavailable" and "세지 않습니다" in message for code, message in notes)
 

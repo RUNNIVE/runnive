@@ -20,8 +20,8 @@ vm.runInContext(`${source.slice(source.indexOf('const HTML_ESCAPE_MAP'), source.
 const c = Object.create(context.ApiClient.prototype);
 
 // ── 제목 ──
-assert.strictEqual(c._failureTitle({ kind: 'window_not_found', cycle_name: '보고서에 적기', action_name: '' }),
-    '사이클 ‘보고서에 적기’ 시작 전 — ‘창 안에서’ 창을 찾지 못함');
+assert.strictEqual(c._failureTitle({ kind: 'window_not_found', cycle_name: '보고서에 입력', action_name: '' }),
+    '사이클 ‘보고서에 입력’ 시작 전 — ‘창 안에서’ 창을 찾지 못함');
 assert.strictEqual(c._failureTitle({ action_name: '저장', action_index: 1 }), '액션 2 · 저장');
 assert.strictEqual(c._failureTitle({ action_name: '', action_index: 0, cycle_name: 'A' }), '액션 1 · 사이클 ‘A’');
 assert.strictEqual(c._failureTitle({ cycle_name: 'A' }), '사이클 ‘A’');
@@ -39,9 +39,9 @@ assert.deepStrictEqual(opened, [0]);
 // ── 다음 시작 안내 ──
 c._lastFailure = { kind: 'window_not_found' };
 c._renderFailureResumeNote({ last_stop_point: { label: 'x' } });
-assert(get('failure-resume-note').textContent.includes('이어서 할지'));
+assert(get('failure-resume-note').textContent.includes('계속할지'));
 c._renderFailureResumeNote({ last_stop_point: null });
-assert(get('failure-resume-note').textContent.includes('처음부터 돕니다') && get('failure-resume-note').style.display === '');
+assert(get('failure-resume-note').textContent.includes('처음부터 실행됩니다') && get('failure-resume-note').style.display === '');
 c._lastFailure = { dry_run: true };
 c._renderFailureResumeNote({});
 assert.strictEqual(get('failure-resume-note').style.display, 'none', '리허설 실패에는 말하지 않는다');
@@ -52,7 +52,7 @@ for (const word of ['openFailureReport()', 'openFailureFolder()', 'downloadDiagn
     const at = actions.indexOf(word);
     assert(at > 0 && actions.slice(at, actions.indexOf('</button>', at)).includes('title='), `${word}에 말풍선이 없다`);
 }
-assert(html.includes('창 제목에 들어 있는 낱말 (예: 주간보고서, 메모장)') && !html.includes('일부만 입력해도 됨'));
+assert(html.includes('창 제목에 포함된 단어 (예: 주간보고서, 메모장)') && !html.includes('일부만 입력해도 됨'));
 assert(source.includes('파일에도 바로 저장됐습니다(따로 저장하지 않아도 됩니다)'));
-assert(html.includes('<b>AI가 만든(또는 AI에 알려 둔) 작업만</b>'));
+assert(html.includes('<b>AI가 만든(또는 AI에 등록한) 작업만</b>'));
 console.log('r13 fixes ui tests passed');

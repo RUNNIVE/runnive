@@ -46,7 +46,7 @@ def test_어두운_값은_바탕은_어둡게_글자는_밝게():
     assert lum(dark["--bg-color"]) < 60 and lum(dark["--panel-bg"]) < 60
     assert lum(dark["--text-primary"]) > 200
     assert lum(dark["--c-ffffff"]) < 60, "흰 바탕은 어두워진다"
-    assert dark["--on-accent"].upper() == "#FFFFFF", "파란·빨간 단추의 흰 글자는 흰 채로"
+    assert dark["--on-accent"].upper() == "#FFFFFF", "파란·빨간 버튼의 흰 텍스트는 흰 채로"
     assert not any(n.startswith("--rk-") for n in dark), "녹화 종류 색은 editor_overlay.py KIND_COLORS와 같아야 해 그대로"
     # Windows 설정 따르기도 같은 값
     system = CSS[CSS.index('@media (prefers-color-scheme: dark)', CSS.index(theme_palette.START)):]
@@ -56,7 +56,7 @@ def test_어두운_값은_바탕은_어둡게_글자는_밝게():
 def test_흰_글자색은_어두운_화면에서도_흰색():
     body = CSS[:CSS.index(theme_palette.START)]
     assert re.search(r"(?<![\w-])color:\s*var\(--on-accent\)", body)
-    assert not re.search(r"(?<![\w-])color:\s*var\(--c-ffffff\)", body), "글자색 흰색이 어두운 화면에서 어두워진다"
+    assert not re.search(r"(?<![\w-])color:\s*var\(--c-ffffff\)", body), "텍스트색 흰색이 어두운 화면에서 어두워진다"
 
 
 def test_설정은_세_가지만_받고_기본은_밝게(monkeypatch, tmp_path):
@@ -99,7 +99,7 @@ def test_따로_뜨는_창도_본창의_밝기를_따른다():
         page = open(os.path.join(ROOT, "frontend", name), encoding="utf-8").read()
         assert 'localStorage.getItem("ornel-theme")' in page, name
         assert f"/static/style.css?v={version}" in page, f"{name}의 style.css 번호가 본창({version})과 다르다"
-        assert not re.search(r"(?<![\w-])color:\s*#fff", page, re.I), f"{name}: 흰 글자는 var(--on-accent)"
+        assert not re.search(r"(?<![\w-])color:\s*#fff", page, re.I), f"{name}: 흰 텍스트는 var(--on-accent)"
 
 
 def test_어두운_화면을_고른_사람에게는_처음부터_어둡게_보낸다(monkeypatch):

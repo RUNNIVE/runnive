@@ -73,7 +73,7 @@ def test_없는_자격증명을_참조하면_조용히_넘어가지_않는다():
         except CredentialError as exc:
             assert exc.code == "credential_not_found"
         else:
-            raise AssertionError("없는 이름인데 조용히 넘어갔다")
+            raise AssertionError("없는 이름인데 알림 없이 넘어갔다")
 
 
 def test_값이_섞여_들어와도_마지막에_가려진다():
@@ -92,8 +92,8 @@ def test_값이_섞여_들어와도_마지막에_가려진다():
         blob = json.dumps(cleaned, ensure_ascii=False)
         assert SECRET not in blob and PASSWORD not in blob
         assert blob.count(MASK) == 2
-        assert cleaned["숫자"] == 42, "숫자는 건드리면 안 된다"
-        assert "정상" in blob, "멀쩡한 내용까지 지우면 안 된다"
+        assert cleaned["숫자"] == 42, "숫자는 변경하면 안 된다"
+        assert "정상" in blob, "멀쩡한 내용까지 삭제하면 안 된다"
 
 
 def test_짧은_값은_가리지_않는다():
@@ -116,7 +116,7 @@ def test_삭제하면_참조가_실패해서_조용히_틀리지_않는다():
         except CredentialError as exc:
             assert exc.code == "credential_not_found"
         else:
-            raise AssertionError("지웠는데도 풀렸다")
+            raise AssertionError("삭제했는데도 풀렸다")
 
 
 def test_이름_규칙을_지킨다():
@@ -238,7 +238,7 @@ def test_엔진은_자격증명_저장소를_모른_채로_돈다():
 # current_macro.json에도 담긴다. 그래서 `${비밀:...}`이 변수로 들어가는 순간
 # 위 약속 두 개가 동시에 깨진다.
 #
-# 실측(고치기 전): 값 담기(직접 입력)에 `${비밀:회사토큰}`을 적고 실행한 뒤
+# 실측(고치기 전): 변수에 값 저장(직접 입력)에 `${비밀:회사토큰}`을 적고 실행한 뒤
 # 저장하니 매크로 파일 안에 `"토큰": "S3cretPassw0rd-abc123"`이 평문으로 남았다.
 def _engine_with_store(folder, seen):
     from macro_core import MacroEngine
@@ -256,16 +256,16 @@ def test_값_담기가_자격증명을_변수에_담지_않는다():
         # 도움말의 약속대로 그 액션에서 멈춘다(4차 점검 A5) - 예전엔 거절만 하고 다음 단계로 갔다.
         with pytest.raises(MacroTriggerException):
             engine._capture_value({
-                "type": "capture_value", "name": "토큰 담기", "var_name": "토큰",
+                "type": "capture_value", "name": "토큰 저장", "var_name": "토큰",
                 "source": "literal", "value": "${비밀:회사토큰}",
             })
-        assert "토큰" not in engine.variables, "자격증명이 변수에 담겼습니다"
-        assert any("변수에 담을 수 없습니다" in m for m in seen), \
+        assert "토큰" not in engine.variables, "자격증명이 변수에 저장됐습니다"
+        assert any("변수에 저장할 수 없습니다" in m for m in seen), \
             f"거절하면서 이유를 말해주지 않았습니다: {seen}"
         # 원문을 담아두는 것도 답이 아니다 - 나중에 ${변수}로 쓰면 그 글자가
         # 비밀번호 칸에 그대로 입력된다(_expand_placeholders는 한 번만 훑는다).
         assert "${비밀" not in str(engine.variables.get("토큰", "")), \
-            "참조 원문을 담아두면 나중에 그 글자가 그대로 입력됩니다"
+            "참조 원문을 담아두면 나중에 그 텍스트가 그대로 입력됩니다"
 
 
 def test_글자_담기도_자격증명을_변수에_담지_않는다():
@@ -277,8 +277,8 @@ def test_글자_담기도_자격증명을_변수에_담지_않는다():
             "var_edit_name": "토큰", "var_edit_operator": "settext",
             "var_edit_text": "${비밀:회사토큰}",
         })
-        assert engine.variables["토큰"] == 0.0, "자격증명이 변수에 담겼습니다"
-        assert any("변수에 담을 수 없습니다" in m for m in seen)
+        assert engine.variables["토큰"] == 0.0, "자격증명이 변수에 저장됐습니다"
+        assert any("변수에 저장할 수 없습니다" in m for m in seen)
 
 
 def test_자격증명이_저장된_매크로_파일에_남지_않는다():
@@ -287,7 +287,7 @@ def test_자격증명이_저장된_매크로_파일에_남지_않는다():
         engine = _engine_with_store(folder, [])
         with pytest.raises(MacroTriggerException):     # 거절하면 그 액션에서 멈춘다(4차 점검 A5)
             engine._capture_value({
-                "type": "capture_value", "name": "토큰 담기", "var_name": "토큰",
+                "type": "capture_value", "name": "토큰 저장", "var_name": "토큰",
                 "source": "literal", "value": "${비밀:회사토큰}",
             })
         path = os.path.join(folder, "매크로.json")
@@ -304,7 +304,7 @@ def test_변수_이름에_비밀이_들어가도_보통_변수는_그대로_동�
         engine.variables["앞"] = "가"
         engine.variables["뒤"] = "나"
         engine._capture_value({
-            "type": "capture_value", "name": "합치기", "var_name": "합",
+            "type": "capture_value", "name": "병합", "var_name": "합",
             "source": "literal", "value": "${앞}-${뒤}",
         })
         assert engine.variables["합"] == "가-나"
@@ -338,14 +338,14 @@ def test_값을_바꾸거나_지우면_가리기가_따라온다():
         store.set("토큰", SECRET)
         assert store.scrub(f"값은 {SECRET}") == f"값은 {MASK}"
 
-        new_secret = SECRET + "-바뀐값"
+        new_secret = SECRET + "-변경된값"
         store.set("토큰", new_secret)
         assert store.scrub(f"값은 {new_secret}") == f"값은 {MASK}", \
-            "방금 바꾼 값이 안 가려집니다"
+            "방금 변경한 값이 안 가려집니다"
 
         store.delete("토큰")
         assert store.scrub(f"값은 {new_secret}") == f"값은 {new_secret}", \
-            "지운 값을 계속 가리면 멀쩡한 로그가 ●로 덮입니다"
+            "삭제한 값을 계속 가리면 멀쩡한 로그가 ●로 덮입니다"
 
 
 def test_자격증명_파일이_깨져도_원문을_흘리지_않는다():
@@ -369,4 +369,4 @@ def test_저장은_디스크에_확정한_뒤_갈아끼운다():
     body = "\n".join(line for line in body.splitlines()
                      if not line.strip().startswith("#"))   # 주석에 걸리지 않게
     assert "flush()" in body and "fsync(" in body, \
-        "자격증명 저장이 디스크에 확정되지 않고 이름만 바꿉니다"
+        "자격증명 저장이 디스크에 확정되지 않고 이름만 변경합니다"

@@ -30,7 +30,7 @@ function client(providers, value = 'connected_agent,human') {
 
     t = client({ claude_cli: { ...ready, enabled: false }, codex_cli: ready });
     await t.c.applyDefaultJudgeExecutors();
-    assert.strictEqual(t.sel.value, 'codex_cli,human', '켜 둔 AI를 미리 고른다');
+    assert.strictEqual(t.sel.value, 'codex_cli,human', '켜 둔 AI를 미리 선택한다');
 
     t = client({ claude_cli: ready, codex_cli: ready });
     await t.c.applyDefaultJudgeExecutors();
@@ -38,11 +38,11 @@ function client(providers, value = 'connected_agent,human') {
 
     t = client({ claude_cli: { ...ready, logged_in: false } });
     await t.c.applyDefaultJudgeExecutors();
-    assert.strictEqual(t.sel.value, 'connected_agent,human', '로그인 안 된 AI는 고르지 않는다');
+    assert.strictEqual(t.sel.value, 'connected_agent,human', '로그인 안 된 AI는 선택하지 않는다');
 
     t = client({ codex_cli: ready }, 'human');
     await t.c.applyDefaultJudgeExecutors();
-    assert.strictEqual(t.sel.value, 'human', '기다리는 사이 사용자가 고른 것은 그대로');
+    assert.strictEqual(t.sel.value, 'human', '대기하는 사이 사용자가 선택한 것은 그대로');
 
     t = client({});
     t.c.get = async () => { throw new Error('서버 없음'); };

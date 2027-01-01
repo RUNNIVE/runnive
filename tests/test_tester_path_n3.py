@@ -40,7 +40,7 @@ def test_쓸_수_없는_AI를_건너뛰면_알리고_남긴다():
     e, said = _engine(ready=False)
     res = e._request_judgment(dict(COND))
     assert res["executor"] == "human" and res["value"] is True
-    assert any("Claude Code(창 없이)을(를) 지금 쓸 수 없어 건너뜁니다" in s and "창 없이 묻기" in s for s in said)
+    assert any("Claude Code(창 없이)을(를) 지금 사용할 수 없어 건너뜁니다" in s and "창 없이 질문" in s for s in said)
     assert e.run_issues["warnings"] == 1
     assert e.run_issues["items"][0]["kind"] == "judge_executor_unavailable"
     assert any(s.startswith("🤖 AI 판단 완료: ") for s in said), "값 가리기가 보는 모양은 그대로"
@@ -74,7 +74,7 @@ def test_연결된_AI가_없어_사람에게_가는_기본은_알리지_않는�
 def test_하나도_없으면_켜는_곳을_알려_준다():
     e, _ = _engine(ready=False)
     res = e._request_judgment(dict(COND, agent_executors=["claude_cli"]))
-    assert res["status"] == "unavailable" and "창 없이 묻기에서 켜고" in res["problem"]
+    assert res["status"] == "unavailable" and "창 없이 질문에서 켜고" in res["problem"]
 
 
 def test_실행마다_새로_센다():
@@ -84,4 +84,4 @@ def test_실행마다_새로_센다():
 
 def test_도움말():
     html = open(os.path.join(ROOT, "frontend", "index.html"), encoding="utf-8").read()
-    assert "지금 쓸 수 없어 건너뜁니다" in html
+    assert "건너뛰고 다음 순서의 AI나 사용자에게 질문합니다" in html

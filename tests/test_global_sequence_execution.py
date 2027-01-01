@@ -65,7 +65,7 @@ def test_invalid_global_sequence_item_shapes_types_and_targets_do_not_run_cycle_
 
     assert cycle_calls == []
     assert [item[0] for item in notices] == [
-        "전체 실행 항목의 데이터 모양이 잘못됐습니다",
+        "전체 실행 항목의 데이터 형식이 잘못됐습니다",
         "전체 실행 항목의 종류가 잘못됐습니다",
         "전체 실행 항목의 사이클 번호가 잘못됐습니다",
         "전체 실행 항목의 사이클 번호가 잘못됐습니다",

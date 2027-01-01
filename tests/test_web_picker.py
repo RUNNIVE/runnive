@@ -15,7 +15,7 @@ from backend import web_picker
 PAGE = """<!doctype html><meta charset="utf-8">
 <button id="go" onclick="window.clicked = true">검색</button>
 <label for="mail">이메일</label><input id="mail">
-<input id="memo" placeholder="메모를 적으세요">
+<input id="memo" placeholder="메모를 입력하세요">
 <a href="#a">자세히</a> <a href="#b">자세히</a>
 <span class="note">안내문</span>
 """
@@ -28,7 +28,7 @@ def page():
     try:
         pg = runner._page()
     except Exception as exc:                       # 이 PC에 Edge/Playwright가 없으면 건너뛴다
-        pytest.skip(f"브라우저를 띄우지 못함: {exc}")
+        pytest.skip(f"브라우저를 표시하지 못함: {exc}")
     path = os.path.join(tempfile.mkdtemp(prefix="ornel_pick_page_"), "p.html")
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(PAGE)
@@ -67,7 +67,7 @@ def test_이름표_있는_칸과_안내_글만_있는_칸(page):
     mail = _pick(page, "#mail")
     assert (mail["target_kind"], mail.get("target_role"), mail["target_value"]) == ("role", "textbox", "이메일")
     memo = _pick(page, "#memo")
-    assert (memo["target_kind"], memo["target_value"]) == ("placeholder", "메모를 적으세요")
+    assert (memo["target_kind"], memo["target_value"]) == ("placeholder", "메모를 입력하세요")
 
 
 def test_같은_이름이_여럿이면_하나만_가리키는_방법으로(page):

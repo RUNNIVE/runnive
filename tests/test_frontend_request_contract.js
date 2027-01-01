@@ -311,7 +311,7 @@ function testFindClickTextIsEscapedBeforeInnerHtml() {
     assert(start >= 0 && end > start, 'renderFindClickTexts body not found');
     const body = source.slice(start, end);
     assert(body.includes('${esc(t)}'),
-        '찾아 클릭 OCR 문구가 innerHTML에 그대로 들어가 코드로 실행될 수 있습니다');
+        '화면 인식 클릭 OCR 문구가 innerHTML에 그대로 들어가 코드로 실행될 수 있습니다');
 }
 
 function testMacroImageDataIsEscapedBeforeInnerHtml() {
@@ -321,14 +321,14 @@ function testMacroImageDataIsEscapedBeforeInnerHtml() {
         'renderConditionImagesList body not found');
     const conditionBody = source.slice(conditionStart, conditionEnd);
     assert(conditionBody.includes('src="${esc(src)}"'),
-        '조건 이미지 문자열이 src 속성을 빠져나갈 수 있습니다');
+        '조건 이미지 문자열이 src 속성을 중단할 수 있습니다');
 
     const findStart = source.indexOf('    renderFindClickImages() {');
     const findEnd = source.indexOf('\n    removeFindClickImage(', findStart);
     assert(findStart >= 0 && findEnd > findStart, 'renderFindClickImages body not found');
     const findBody = source.slice(findStart, findEnd);
     assert(findBody.includes('src="${esc(src)}"'),
-        '찾아 클릭 이미지 문자열이 src 속성을 빠져나갈 수 있습니다');
+        '화면 인식 클릭 이미지 문자열이 src 속성을 중단할 수 있습니다');
 }
 
 function testActionModalsReportServerRejection() {
@@ -341,7 +341,7 @@ function testActionModalsReportServerRejection() {
     ];
     for (const 줄 of 조용한_반환) {
         assert(!source.includes(줄),
-            `액션 저장 실패를 말없이 삼키는 곳이 있습니다: ${줄}`);
+            `액션 저장 실패를 알림 없이 삼키는 곳이 있습니다: ${줄}`);
     }
     // 거절 이유를 실제로 보여주는지도 함께 본다.
     assert(

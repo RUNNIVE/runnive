@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ORNel
 # SPDX-License-Identifier: GPL-3.0-only
-"""워크플로 실행 입력 계약 (4.0b).
+"""매크로 실행 입력 계약 (4.0b).
 
-실행에 필요한 입력은 **워크플로 자체**(Script v2의 `input` 문장 → 상태의 `inputs` 목록)에 속한다.
+실행에 필요한 입력은 **매크로 자체**(Script v2의 `input` 문장 → 상태의 `inputs` 목록)에 속한다.
 카탈로그의 `input_schema`는 여기서 만드는 파생값이다. 이 모듈은 그 규칙의 단일 공급원이다:
 
   - 선언 하나가 올바른가(형식·required/default·비밀 기본값 금지·이름 규칙)
@@ -46,10 +46,10 @@ def name_problem(name: Any) -> Optional[str]:
     if len(name) > MAX_NAME_LENGTH:
         return f"입력 이름은 {MAX_NAME_LENGTH}자까지입니다: '{name[:20]}…'"
     if any(ch in name for ch in "{}$"):
-        return f"입력 이름 '{name}'에는 {{ }} $를 쓸 수 없습니다"
+        return f"입력 이름 '{name}'에는 {{ }} $를 사용할 수 없습니다"
     if name.startswith(SECRET_PREFIX):
         return (f"입력 이름 '{name}'은 '{SECRET_PREFIX}'로 시작할 수 없습니다 — "
-                f"그 모양은 🔐 비밀 값 보관함 참조(${{비밀:이름}})입니다")
+                f"그 형식은 🔐 보안 키 보관함 참조(${{비밀:이름}})입니다")
     return None
 
 
@@ -89,14 +89,14 @@ def normalize_declaration(raw: Any) -> Dict[str, Any]:
         raise InputDeclarationError(f"입력 '{name}'의 required는 true 또는 false여야 합니다")
     if required == has_default:
         raise InputDeclarationError(
-            f"입력 '{name}'에는 required와 default 중 정확히 하나를 적으세요"
+            f"입력 '{name}'에는 required와 default 중 정확히 하나를 입력하세요"
             + (" (둘 다 있습니다)" if has_default else " (둘 다 없습니다)"))
     out: Dict[str, Any] = {"name": name, "type": type_name, "required": required}
     if has_default:
         if type_name == "secret":
             raise InputDeclarationError(
-                f"비밀 입력 '{name}'에는 기본값을 둘 수 없습니다 — 저장해 두고 쓸 값이면 "
-                f"${{비밀:이름}}(🔐 비밀 값)을 쓰세요")
+                f"비밀 입력 '{name}'에는 기본값을 둘 수 없습니다 — 저장해 두고 사용할 값이면 "
+                f"${{비밀:이름}}(🔐 보안 키 보관함)을 사용하세요")
         default = raw["default"]
         if not value_matches(type_name, default):
             raise InputDeclarationError(f"입력 '{name}'의 기본값은 {type_name} 형식이어야 합니다")
@@ -104,12 +104,12 @@ def normalize_declaration(raw: Any) -> Dict[str, Any]:
     note = raw.get("note")
     if note is not None:
         if not isinstance(note, str):
-            raise InputDeclarationError(f"입력 '{name}'의 note는 글자여야 합니다")
+            raise InputDeclarationError(f"입력 '{name}'의 note는 텍스트여야 합니다")
         if note:
             out["note"] = note
     unknown = sorted(set(raw) - {"name", "type", "required", "default", "note"})
     if unknown:
-        raise InputDeclarationError(f"입력 '{name}'에 모르는 칸이 있습니다: {', '.join(unknown)}")
+        raise InputDeclarationError(f"입력 '{name}'에 모르는 항목이 있습니다: {', '.join(unknown)}")
     return out
 
 
@@ -138,23 +138,23 @@ def conflicts(declarations: Iterable[Dict[str, Any]], *, variables: Dict[str, An
     for decl in declarations:
         name, type_name = decl["name"], decl["type"]
         if name in engine:
-            out.append((name, f"입력 '{name}'은 엔진이 실행 중에 넣어 주는 이름이라 입력으로 쓸 수 없습니다"))
+            out.append((name, f"입력 '{name}'은 엔진이 실행 중에 추가해 주는 이름이라 입력으로 사용할 수 없습니다"))
             continue
         if name not in variables:
             # 변수로 선언하지 않은 이름에 매크로가 값을 쓰면, 받은 입력이 조용히 덮어써진다.
             # (같은 이름 변수가 선언돼 있으면 '입력 = 시작값, 그 뒤로는 변수'라는 계약이라 괜찮다.)
             if name in filled:
-                out.append((name, f"입력 '{name}'은 매크로가 실행 중에 스스로 채우는 이름입니다 — "
-                                  f"받은 값을 시작값으로 고쳐 쓰려면 같은 이름의 variable을 선언하세요"))
+                out.append((name, f"입력 '{name}'은 매크로 실행 중에 자동으로 저장되는 변수 이름입니다 — "
+                                  f"받은 값을 시작값으로 수정해 사용하려면 같은 이름의 variable을 선언하세요"))
             continue
         current = variables[name]
         if type_name == "secret":
             out.append((name, f"비밀 입력 '{name}'과 같은 이름의 변수가 있습니다 — 변수는 파일·화면에 "
-                              f"저장되는 값이라 비밀 입력을 담을 수 없습니다"))
+                              f"저장되는 값이라 비밀 입력을 저장할 수 없습니다"))
         elif type_name == "text" and not isinstance(current, str):
             out.append((name, f"입력 '{name}'(text)과 같은 이름의 변수가 숫자 변수입니다 — 형식을 맞추세요"))
         elif type_name in ("number", "boolean") and isinstance(current, str):
-            out.append((name, f"입력 '{name}'({type_name})과 같은 이름의 변수가 글자 변수입니다 — 형식을 맞추세요"))
+            out.append((name, f"입력 '{name}'({type_name})과 같은 이름의 변수가 텍스트 변수입니다 — 형식을 맞추세요"))
     return out
 
 
@@ -165,7 +165,7 @@ def resolve_run_inputs(declarations: Iterable[Dict[str, Any]], supplied: Optiona
 
     - 선언에 없는 이름 → unknown_input
     - 값이 없으면 기본값, 기본값도 없으면(required) → missing_input.
-      **빈 글자·0·false로 대신하지 않는다.** required인 text/secret의 빈 글자도 '없음'이다
+      **빈 텍스트·0·false로 대신하지 않는다.** required인 text/secret의 빈 텍스트도 '없음'이다
       (빈 값을 허용하려면 default=""로 선언한다).
     - 형식이 다르면 → invalid_input_type. 추측해서 바꾸지 않는다("10"은 숫자가 아니다).
     - 리허설(mode="rehearsal")에서는 비밀 입력이 없어도 된다 - 실제 입력이 일어나지 않으므로
@@ -179,7 +179,7 @@ def resolve_run_inputs(declarations: Iterable[Dict[str, Any]], supplied: Optiona
     errors: List[Dict[str, str]] = []
     for name in sorted(set(supplied) - set(by_name)):
         errors.append({"code": "unknown_input", "name": str(name),
-                       "message": f"이 워크플로에 선언되지 않은 입력입니다: {name}"})
+                       "message": f"이 매크로에 선언되지 않은 입력입니다: {name}"})
     for decl in decls:
         name, type_name = decl["name"], decl["type"]
         if type_name == "secret":
@@ -223,7 +223,7 @@ def declarations_to_schema(declarations: Iterable[Dict[str, Any]]) -> Dict[str, 
 def schema_to_declarations(schema: Any) -> Tuple[Optional[List[Dict[str, Any]]], Optional[str]]:
     """카탈로그 input_schema → 선언. **손실 없이 옮길 수 있을 때만** 목록을, 아니면 (None, 까닭).
 
-    integer·date·path 형식과 enum은 선언 문법에 아직 없어 옮기지 않는다 - 그런 워크플로는
+    integer·date·path 형식과 enum은 선언 문법에 아직 없어 옮기지 않는다 - 그런 매크로는
     지금처럼 카탈로그만으로 계속 동작한다."""
     if not isinstance(schema, dict) or not schema:
         return None, None

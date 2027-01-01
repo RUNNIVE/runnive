@@ -55,9 +55,9 @@ def test_기다릴_창과_창_안에서가_어긋나면_검사가_알린다(monk
     monkeypatch.setattr(srv, "_launch_target_missing", lambda p: p == "write.exe")
     data = {
         "actions": {"l": {"id": "l", "type": "launch", "name": "워드패드 열기", "path": "write.exe", "wait_title": "워드패드"},
-                    "p": {"id": "p", "type": "paste", "name": "출근 적기"}},
+                    "p": {"id": "p", "type": "paste", "name": "출근 입력"}},
         "cycles": [{"name": "열기", "actions": [{"action_id": "l"}]},
-                   {"name": "적기", "actions": [{"action_id": "p"}],
+                   {"name": "입력", "actions": [{"action_id": "p"}],
                     "window_binding": {"enabled": True, "title_pattern": "메모장"}}],
     }
     notes = srv._check_launch_notices(data)

@@ -85,7 +85,7 @@ class VersionStore:
             try:
                 os.replace(legacy_folder, folder)
             except OSError:
-                # 기록 이동 실패가 워크플로 저장 자체를 막아서는 안 된다. 호출자는
+                # 기록 이동 실패가 매크로 저장 자체를 막아서는 안 된다. 호출자는
                 # 새 폴더를 사용하고, 기존 폴더는 수동 복구할 수 있게 그대로 둔다.
                 pass
         return folder
@@ -161,7 +161,7 @@ class VersionStore:
             if not path or not os.path.isfile(path):
                 return None
             try:
-                with open(path, "r", encoding="utf-8") as handle:
+                with open(path, "r", encoding="utf-8-sig") as handle:      # 메모장이 붙이는 BOM은 남기지 않는다
                     text = handle.read()
             except OSError as exc:
                 raise VersionError("version_source_unreadable",

@@ -99,7 +99,7 @@ class _흉내:
             time.sleep(0.02)
 
     def 실패안내(self):
-        return [m for m in self.말한것 if "알림을 보내지 못했습니다" in m]
+        return [m for m in self.말한것 if "알림을 전송하지 못했습니다" in m]
 
 
 def test_웹훅이_즉시_실패하면_알려준다():

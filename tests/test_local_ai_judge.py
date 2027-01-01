@@ -91,7 +91,7 @@ def _judge(fake, model="gemma3", enabled=True):
     return hj.HeadlessJudge(lambda: settings, capture=lambda region: b"\x89PNG-fake")
 
 
-PAYLOAD = {"checkpoint_id": "c", "prompt": "팝업이 떴나?", "output": {"type": "boolean"},
+PAYLOAD = {"checkpoint_id": "c", "prompt": "팝업이 표시됐나?", "output": {"type": "boolean"},
            "choices": ["예", "아니오"], "variables": {}}
 
 
@@ -126,7 +126,7 @@ def test_판단을_PC_안_AI에게_묻고_그림과_답_모양을_보낸다(olla
     (_m, _p, chat), = [r for r in fake.requests if r[1] == "/api/chat"]
     assert chat["model"] == "gemma3" and chat["stream"] is False and chat["options"]["temperature"] == 0
     assert chat["format"] == hj.answer_schema({"type": "boolean"})
-    assert chat["messages"][0]["images"] and "팝업이 떴나?" in chat["messages"][0]["content"]
+    assert chat["messages"][0]["images"] and "팝업이 표시됐나?" in chat["messages"][0]["content"]
 
 
 def test_다른_주소로_넘기는_응답은_따르지_않는다(ollama):
@@ -139,8 +139,8 @@ def test_그림을_못_보는_모델은_판단에_묻지_않는다(ollama):
     fake = ollama(capabilities=("completion",))
     judge = _judge(fake)
     info = judge.check("local_ai")
-    assert info["logged_in"] and info["vision"] is False and "그림을 볼 수 없어" in info["detail"]
-    with pytest.raises(hj.JudgeError, match="그림을 볼 수 없습니다"):
+    assert info["logged_in"] and info["vision"] is False and "이미지를 볼 수 없어" in info["detail"]
+    with pytest.raises(hj.JudgeError, match="이미지를 볼 수 없습니다"):
         judge.ask("local_ai", dict(PAYLOAD))
     assert not [r for r in fake.requests if r[1] == "/api/chat"]
     # 글만 묻는 일(말로 만들기)에는 쓸 수 있다

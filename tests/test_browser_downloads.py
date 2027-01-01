@@ -51,7 +51,7 @@ def test_관리형_Edge에서_받은_파일이_원래_이름으로_남는다():
         try:
             runner.run(op="goto", url=f"http://127.0.0.1:{server.server_port}/", timeout=20)
         except Exception as exc:     # Edge가 없는 PC(시험 환경)
-            pytest.skip(f"Edge를 띄울 수 없다: {exc}")
+            pytest.skip(f"Edge를 표시할 수 없다: {exc}")
         runner.run(op="click", target_kind="text", target_value="download", timeout=20)
         runner.run(op="exists", target_kind="text", target_value="download", timeout=5)   # 다음 단계에서 저장된다
         runner.close()

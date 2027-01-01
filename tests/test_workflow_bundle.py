@@ -26,7 +26,7 @@ PNG = base64.b64decode(
 
 SCRIPT = '''version 2
 condition "버튼" image threshold=0.8 images ["버튼.png"]
-condition "팝업" agent "팝업이 떴나?" ask=codex_cli,human
+condition "팝업" agent "팝업이 표시됐나?" ask=codex_cli,human
 cycle "일":
     launch "열기" "notepad.exe"
     command "정리" "del /q C:\\\\temp\\\\*.log" timeout=10s
@@ -101,7 +101,7 @@ def test_작업_글이_그림_폴더_밖을_가리키면_읽지_않는다(tmp_pa
     script = f'version 2\ncondition "c" image threshold=0.8 images ["../{outside.name}"]\n'
     assets = tmp_path / "assets"
     assets.mkdir()
-    with pytest.raises(script_format.ScriptParseError, match="그림 폴더 안"):
+    with pytest.raises(script_format.ScriptParseError, match="이미지 폴더 안"):
         script_format.parse_script(script, assets_dir=str(assets))
     manifest_files = {"workflow.ams": script.encode()}
     manifest = {"format": "ornel-bundle", "version": 1, "name": "x",

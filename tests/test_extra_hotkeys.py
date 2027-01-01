@@ -119,7 +119,7 @@ def test_키를_걸고_바꾸면_예전_것을_떼고_쉬는_중_단축키에도
     assert calls == ["pause"]
     monkeypatch.setattr(macro_core, "hotkey_injected_recently", lambda c: True)
     fn()
-    assert calls == ["pause"], "매크로가 보낸 키로는 일시정지하지 않는다"
+    assert calls == ["pause"], "매크로가 전송한 키로는 일시정지하지 않는다"
     server._register_extra_hotkey("pause", "ctrl+alt+o")
     assert len(fake.removed) == 1 and [c for c, _f in fake.added.values()] == ["ctrl+alt+o"]
     assert list(server._IDLE_HOTKEYS["extra"]) == ["ctrl+alt+o"]

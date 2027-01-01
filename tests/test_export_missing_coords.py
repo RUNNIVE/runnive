@@ -70,9 +70,9 @@ def test_좌표가_모자란_액션도_다시_열리고_값이_그대로다():
             coords = [[10, 20]] * 개수
             action = _만든다(atype, coords)
             돌아온것 = _roundtrip(action)
-            assert 돌아온것.get("type") == atype, f"{atype}({개수}개): 종류가 바뀌었습니다"
+            assert 돌아온것.get("type") == atype, f"{atype}({개수}개): 종류가 변경됐습니다"
             assert _좌표(돌아온것) == coords, (
-                f"{atype}({개수}개): 좌표가 {_좌표(돌아온것)}로 바뀌었습니다")
+                f"{atype}({개수}개): 좌표가 {_좌표(돌아온것)}로 변경됐습니다")
 
 
 def test_좌표가_넉넉하면_읽기_좋은_문장으로_적는다():

@@ -33,11 +33,11 @@ def test_검사_단추가_실행_칸에_있고_서버가_흔한_실수를_찾는
     import backend.server as server
     from macro_core import MacroEngine
     monkeypatch.setattr(server, "engine", MacroEngine())
-    server.engine.actions = {"a": {"id": "a", "name": "아무도 안 씀", "type": "key_down", "key": "x", "coords": [(0, 0)]}}
+    server.engine.actions = {"a": {"id": "a", "name": "아무도 안 사용함", "type": "key_down", "key": "x", "coords": [(0, 0)]}}
     server.engine.action_order = ["a"]
     monkeypatch.setattr(server, "_cached_script_source", lambda: None)
     res = server.check_macro()
-    assert res["status"] == "ok" and any("아무도 안 씀" in w for w in res["warnings"]), res
+    assert res["status"] == "ok" and any("아무도 안 사용함" in w for w in res["warnings"]), res
 
 
 def test_트리거에서만_부르는_액션은_쓰는_것이다():
@@ -63,7 +63,7 @@ def test_스텝_번호는_보이는_줄로_센다():
     out = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=30)
     assert out.stdout.strip() == "[1,2,2,3,3,4,4]", out.stderr
     assert JS.count('<span class="step-no">${shownNo[idx]}</span>') == 3   # 사이클 탭 3곳
-    # 홈의 넣은 순서(한 목록)는 frontend/onelist.js가 같은 함수로 번호를 매긴다
+    # 홈의 액션 목록(한 목록)은 frontend/onelist.js가 같은 함수로 번호를 매긴다
     onelist = open(os.path.join(ROOT, "frontend", "onelist.js"), encoding="utf-8").read()
     assert "d.stepDisplayNumbers(raw)" in onelist and "no: shownNo[rawIndex]" in onelist
     assert '<span class="step-no">${idx + 1}</span>' not in JS
@@ -86,8 +86,8 @@ def test_변수_조건은_달러_괄호를_벗긴다():
 
 
 def test_사이클_빠져나가기는_남은_반복도_건너뛴다고_말한다():
-    assert HTML.count('<option value="break_cycle">이 사이클 빠져나가기 (남은 반복도 건너뜀)</option>') == 6   # 그다음 4곳 + 작업 목록을 마친 뒤 + 갈림길 '아니면'의 실행한 뒤
-    assert "지금 사이클 빠져나가기" not in HTML
+    assert HTML.count('<option value="break_cycle">이 사이클 중단 (남은 반복도 건너뜀)</option>') == 6   # 그다음 4곳 + 작업 목록을 마친 뒤 + 조건 분기 '아니면'의 실행한 뒤
+    assert "빠져나가기" not in HTML
 
 
 def test_새_웹_단계는_실패하면_멈춘다():

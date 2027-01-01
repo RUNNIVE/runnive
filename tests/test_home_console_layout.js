@@ -61,8 +61,8 @@ check(!pauseBtn.includes('btn-xl') && !stopBtn.includes('btn-xl'),
     '일시정지·정지가 ▶ 매크로 시작과 같은 크기입니다 - 주 동작이 묻힙니다.');
 
 // 같은 뜻은 한 번만: 실행 상태는 머리의 표시 하나. 메시지 줄이 "대기중"을 되풀이하지 않는다.
-check(/<span id="status-msg"><\/span>/.test(console_), '메시지 줄이 실행 상태("대기중")를 되풀이합니다.');
-check(!/statusMsg\.innerText = "대기중"/.test(js), '다시 연결될 때 메시지 줄에 "대기중"을 다시 씁니다.');
+check(/<span id="status-msg"><\/span>/.test(console_), '메시지 줄이 실행 상태("대기중")를 반복합니다.');
+check(!/statusMsg\.innerText = "대기중"/.test(js), '다시 연결될 때 메시지 줄에 "대기중"을 다시 사용합니다.');
 // 실행 상태 → (바로 옆) 등록된 액션 수 → (오른쪽 끝, 보조) 엔진 연결. 셋은 뜻이 다르다.
 const head = console_.slice(0, console_.indexOf('class="exec-controls"'));
 const at = s => head.indexOf(s);
@@ -70,13 +70,13 @@ check(at('id="run-status"') < at('id="action-count"')
     && at('id="action-count"') < at('class="exec-meta-group"')
     && head.slice(at('class="exec-meta-group"')).includes('id="conn-status"')
     && !head.slice(at('class="exec-meta-group"')).includes('id="action-count"'),
-    '실행 상태·액션 수·엔진 연결의 자리가 뒤섞였습니다(상태 옆에 액션 수, 오른쪽 끝에 엔진).');
+    '실행 상태·액션 수·엔진 연결의 위치가 뒤섞였습니다(상태 옆에 액션 수, 오른쪽 끝에 엔진).');
 check(/\.exec-status-line:has\(#status-msg:empty\)\s*\{\s*display:\s*none/.test(css),
-    '전할 메시지가 없어도 메시지 줄이 자리를 차지합니다.');
+    '전할 메시지가 없어도 메시지 줄이 위치를 차지합니다.');
 
 // 녹화는 액션 추가 판 머리에, 녹화 색으로
 const record = html.match(/<button[^>]*id="btn-record"[^>]*>/)[0];
-check(record.includes('btn-record') && !record.includes('text-red'), '녹화 버튼이 녹화 색(장미색)을 쓰지 않습니다.');
+check(record.includes('btn-record') && !record.includes('text-red'), '녹화 버튼이 녹화 색(장미색)을 사용하지 않습니다.');
 check(home.indexOf('id="btn-record"') < cStart, '녹화 버튼이 액션 추가 쪽에 있지 않습니다.');
 
 // 사이드바: 저장은 파랑이 아니다(▶ 매크로 시작과 경쟁하지 않게), 이동과 파일이 나뉜다
@@ -94,6 +94,6 @@ for (const state of ['running', 'paused', 'recording', 'error']) {
 }
 check(/\n    renderRunStatus\(\)/.test(js), 'renderRunStatus가 없습니다.');
 check(/this\._wsConnected = false;\s*\n\s*this\.renderRunStatus\(\);/.test(js),
-    '서버 연결이 끊겨도 연결 표시가 바뀌지 않습니다.');
+    '서버 연결이 끊겨도 연결 표시가 변경되지 않습니다.');
 
 console.log('home-console-layout tests passed');

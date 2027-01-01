@@ -59,6 +59,6 @@ def test_거절_까닭을_창으로_보낸다(monkeypatch):
     assert server._report_hotkey_start_failure(
         {"status": "error", "message": "실행할 사이클이 없습니다."}) is True
     assert sent[-1] == ("start_failed", {"message": "실행할 사이클이 없습니다."}) and shown == [1]
-    blocked = server.JSONResponse(status_code=409, content={"status": "error", "message": "AI가 바꿨습니다"})
+    blocked = server.JSONResponse(status_code=409, content={"status": "error", "message": "AI가 변경했습니다"})
     assert server._report_hotkey_start_failure(blocked) is True
-    assert sent[-1][1]["message"] == "AI가 바꿨습니다"
+    assert sent[-1][1]["message"] == "AI가 변경했습니다"

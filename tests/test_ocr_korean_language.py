@@ -153,7 +153,7 @@ def test_찾아_클릭이_못_찾으면_실패_보고서가_PC_설정을_원인�
             {"name": "확인 누르기", "target_type": "text", "texts": ["확인"]})
         assert matches == []
         diag = engine._last_find_diag or {}
-        assert diag.get("해야 할 일") == macro_core.korean_ocr_problem(["확인"]), diag
+        assert diag.get("해결 방법") == macro_core.korean_ocr_problem(["확인"]), diag
         assert _about_korean(said), said
 
 
@@ -162,7 +162,7 @@ def test_한글을_읽는_PC에서는_찾아_클릭_보고서가_그대로다():
         macro_core.perform_ocr_boxes = lambda pil: []
         engine, _ = _engine()
         engine._find_all_matches({"name": "x", "target_type": "text", "texts": ["확인"]})
-        assert "해야 할 일" not in (engine._last_find_diag or {}), engine._last_find_diag
+        assert "해결 방법" not in (engine._last_find_diag or {}), engine._last_find_diag
 
 
 def test_화면_글자를_읽어_담을_때도_알린다():

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ORNel
 # SPDX-License-Identifier: GPL-3.0-only
-"""📋 글자 붙여넣기.
+"""📋 텍스트 붙여넣기.
 
 **키보드 액션과 따로 있는 이유**: 키보드 액션은 키 하나(또는 조합)를 누르는 것이지
 글자를 치는 것이 아니다. 특히 **한글은 키 전송으로 입력되지 않는다** - 입력기(IME)를
@@ -87,7 +87,7 @@ def test_없는_파일이면_붙여넣은_척하지_않는다():
         engine._paste_text({"source": "file", "path": r"C:\없는폴더\없는파일.txt"}, None)
     except OSError:
         return
-    raise AssertionError("없는 파일인데 조용히 넘어갔다")
+    raise AssertionError("없는 파일인데 알림 없이 넘어갔다")
 
 
 def test_모르는_원본은_거절한다():
@@ -97,7 +97,7 @@ def test_모르는_원본은_거절한다():
     except ValueError as exc:
         assert "텔레파시" in str(exc), exc
         return
-    raise AssertionError("알 수 없는 원본을 그냥 받았다")
+    raise AssertionError("알 수 없는 원본을 받았다")
 
 
 def test_스크립트로_저장했다_열어도_그대로다():
@@ -130,7 +130,7 @@ def test_서버에_만드는_길이_있다():
     server = _read("backend/server.py")
     assert '@app.post("/api/action/create_paste")' in server, "붙여넣기 액션을 만들 API가 없습니다."
     assert '"/api/action/create_paste",' in server, \
-        "실행 중 편집 잠금 목록에 없습니다 - 매크로가 도는 중에 액션이 끼어들 수 있습니다."
+        "실행 중 편집 잠금 목록에 없습니다 - 매크로 실행 중에 액션이 끼어들 수 있습니다."
 
 
 def test_수정한_값이_버려지지_않는다():
@@ -151,7 +151,7 @@ def test_화면에_버튼과_모달이_있다():
     assert "action.type === 'paste'" in js, "액션 카드의 수정이 붙여넣기 모달을 열지 않습니다."
     assert "_pasteEditingId" in js, "수정 모드가 없습니다."
     # 목록에서 무엇을 붙여넣는 액션인지 보여야 한다.
-    assert "typeLabel = '📋 붙여넣기'" in js, "액션 카드에 붙여넣기 요약이 없습니다."
+    assert "typeLabel = '📋 텍스트 붙여넣기'" in js, "액션 카드에 붙여넣기 요약이 없습니다."
 
 
 def test_도움말이_한글_이야기를_한다():
@@ -160,7 +160,7 @@ def test_도움말이_한글_이야기를_한다():
     start = html.index('id="help-tab"')
     help_html = html[start:]
     # 주제 제목(h4)을 기준으로 본다 - 다른 주제가 이름을 스치듯 언급한 곳을 잡으면 안 된다.
-    heading = '<span class="ui-icon ui-icon-paste" aria-hidden="true"></span> 글자 붙여넣기</h4>'
+    heading = '<span class="ui-icon ui-icon-paste" aria-hidden="true"></span> 텍스트 붙여넣기</h4>'
     assert heading in help_html, "도움말에 붙여넣기 설명이 없습니다."
     assert "한글" in help_html[help_html.index(heading):][:2000], \
         "왜 키보드 액션으로는 한글이 안 되는지 설명이 없습니다."
@@ -193,4 +193,4 @@ def test_클립보드가_계속_안_되면_숨기지_않고_알린다(monkeypatc
         MacroEngine._set_clipboard_text("안녕")
     except OSError:
         return
-    raise AssertionError("끝내 실패했는데 오류를 알리지 않았습니다")
+    raise AssertionError("종료해 실패했는데 오류를 알리지 않았습니다")

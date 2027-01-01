@@ -85,7 +85,7 @@ def test_앞_웹_단계가_이미_저장했으면_바로(monkeypatch):
     eng, _ = _engine()
     eng._last_browser_op_at = time.time() - 1
     eng._last_download = (time.time(), r"C:\Users\me\Downloads\정산.csv")
-    monkeypatch.setattr(eng, "_wait_new_file", lambda *a: pytest.fail("기다릴 필요가 없다"))
+    monkeypatch.setattr(eng, "_wait_new_file", lambda *a: pytest.fail("대기할 필요가 없다"))
     eng._browser_wait_download({"op": "wait_download"}, "받기", "managed")
     assert eng.variables["받은 파일"].endswith("정산.csv")
 
@@ -99,7 +99,7 @@ def test_층마다_같은_동작_이름():
     assert "newest" in server.FILE_LIST_KINDS
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     html = open(os.path.join(root, "frontend", "index.html"), encoding="utf-8").read()
-    assert 'value="wait_download"' in html and 'value="newest"' in html and "파일 받기 기다리기" in html
+    assert 'value="wait_download"' in html and 'value="newest"' in html and "파일 받기 대기" in html
     js = open(os.path.join(root, "frontend", "main.js"), encoding="utf-8").read()
     assert "wait_download: ['br-timeout-row'" in js
 
@@ -148,7 +148,7 @@ def test_관리형_Edge에서_클릭_뒤_받기를_기다린다():
         try:
             runner.run(op="goto", url=f"http://127.0.0.1:{server.server_port}/", timeout=20)
         except Exception as exc:
-            pytest.skip(f"Edge를 띄울 수 없다: {exc}")
+            pytest.skip(f"Edge를 표시할 수 없다: {exc}")
         runner.run(op="click", target_kind="text", target_value="download", timeout=20)
         found, path = runner.run(op="wait_download", timeout=20)
         assert found and path and path.endswith("보고서.csv"), path

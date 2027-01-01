@@ -347,7 +347,7 @@ def test_mcp_복구방법을_사용한_실행은_결과집계용_id를_서버에
     assert client.recovery_recipe_ids == ["recipe-macro", "recipe-workflow"]
 
 
-def test_mcp_워크플로를_검증하고_편집화면과_분리해_저장한다():
+def test_mcp_매크로를_검증하고_편집화면과_분리해_저장한다():
     server = MCPServer(_Client())
     checked = server.handle({
         "jsonrpc": "2.0", "id": 4, "method": "tools/call",
@@ -372,7 +372,7 @@ def test_mcp_간단단계는_가이드없이_한번에_저장한다():
             "inputs": {"프롬프트파일": {"type": "path", "default": "C:\\prompt.txt"}},
             "steps": [
                 {"do": "open_url", "url": "https://chatgpt.com/"},
-                {"do": "wait_for_text", "text": "ChatGPT에게 물어보세요"},
+                {"do": "wait_for_text", "text": "ChatGPT에게 질문하세요"},
                 {"do": "type", "file": "${프롬프트파일}"},
                 {"do": "key", "key": "enter"},
             ],

@@ -18,7 +18,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from macro_core import MacroEngine  # noqa: E402
+from macro_core import MacroEngine, mouse_event_point  # noqa: E402
 from backend.agent_authoring import AgentAuthoringRuntime  # noqa: E402
 from backend.agent_workflows import AgentWorkflowStore  # noqa: E402
 
@@ -117,7 +117,7 @@ def test_F10은_AI_녹화를_멈출_것으로_보고_끝낸다(monkeypatch):
     assert server._something_to_stop() is True           # 예전엔 False - F10이 그냥 돌아왔다
     assert server._end_agent_recording("F10") is True
     assert runtime.get_recording(session_id)["state"] == "preview"
-    assert any("녹화를 끝냈습니다(F10)" in line for line in said)
+    assert any("녹화를 종료했습니다(F10)" in line for line in said)
     assert server._something_to_stop() is False
 
 
@@ -166,3 +166,83 @@ def test_전부_끊기_버튼이_AI_녹화와_AI_브라우저_작업도_끝낸�
     assert runtime.get_recording(session_id)["state"] == "discarded"
     assert any("AI 녹화" in line and "AI 브라우저 작업" in line for line in said)
     json.dumps(result)                                   # 화면으로 돌려줄 수 있는 모양
+
+
+# --- AI가 시작한 녹화도 사람이 시작한 녹화와 같은 것을 뺀다(2026-12-25 2차 디버깅) ---
+
+def test_AI_녹화도_RUNNIVE_창을_누른_클릭을_넣지_않는다(monkeypatch):
+    import inspect
+
+    import mouse
+
+    runtime, _session_id = _runtime()
+    runtime.discard_active()
+    runtime.own_window_check = lambda x, y: x > 900
+    session = runtime.begin_recording("wf.json", 0, countdown_seconds=0)
+    engine = runtime._sessions[session["session_id"]]["engine"]
+    for spot, own in (((950, 10), True), ((100, 10), False)):
+        monkeypatch.setattr(mouse, "get_position", lambda spot=spot: spot)
+        assert engine._pressed_own_window(mouse_event_point(None, mouse)) is own
+    server, _said = _server(monkeypatch, runtime)
+    assert "agent_authoring.own_window_check = _own_main_window_at" in inspect.getsource(server)
+
+
+def test_AI_녹화에서_뺀_옆_단추를_사람과_AI에게_알린다(monkeypatch):
+    for by_user in (True, False):
+        runtime, session_id = _runtime()
+        _wait_state(runtime, session_id, "recording")
+        server, said = _server(monkeypatch, runtime)
+        runtime._sessions[session_id]["engine"]._record_skipped_buttons = True
+        if by_user:
+            assert server._end_agent_recording("F10")
+        else:
+            assert server.agent_stop_recording(session_id)["state"] == "preview"
+        assert len(said) == 1 and "옆 버튼" in said[0]
+        assert "옆 버튼" in runtime.get_recording(session_id)["notice"]
+
+    runtime, session_id = _runtime()
+    _wait_state(runtime, session_id, "recording")
+    server, said = _server(monkeypatch, runtime)
+    assert "notice" not in server.agent_stop_recording(session_id) and said == []
+
+
+def test_정지_키_하나_더로_끝낸_녹화에_조합키가_남지_않는다(monkeypatch):
+    """예비 정지 귀(RawStopKeys)가 단축키 훅보다 먼저 끝낼 수도 있고, 끝나는 것이 AI가 시작한 녹화일 수도 있다."""
+    from backend import input_watch
+
+    runtime, session_id = _runtime()
+    _wait_state(runtime, session_id, "recording")
+    ai_engine = runtime._sessions[session_id]["engine"]
+    server, _said = _server(monkeypatch, runtime)
+    human = MacroEngine()
+    human.is_recording = True
+    monkeypatch.setattr(server, "engine", human)
+    raw = {}
+
+    class _Raw:
+        def __init__(self, on_stop, **_kwargs):
+            raw["stop"] = on_stop
+
+        def start(self):
+            return False
+
+    import keyboard
+    monkeypatch.setattr(keyboard, "hook", lambda *_a, **_k: None)
+    monkeypatch.setattr(input_watch, "RawStopKeys", _Raw)
+    monkeypatch.setattr(input_watch, "guard_mouse_listener", lambda: False)
+    monkeypatch.setattr(server, "_INPUT_WATCH", dict(server._INPUT_WATCH))
+    monkeypatch.setitem(server._EXTRA_STOP_HOTKEY, "combo", "ctrl+alt+q")
+    stopped = []
+    monkeypatch.setitem(server._HOTKEY_HANDLERS, "stop", lambda: stopped.append(True))
+    server._start_input_watch()
+
+    for engine in (human, ai_engine):
+        now = time.time()
+        engine.recorded_steps = [{"type": "key_tap", "key": "a", "timestamp": now - 1}]
+        for key in ("ctrl", "alt"):
+            engine.recorded_steps.append({"type": "key_tap", "key": key, "timestamp": now})
+        engine._pending_key_downs = {"ctrl": [1], "alt": [2]}
+    raw["stop"]()
+    assert stopped == [True]
+    assert [s["key"] for s in human.recorded_steps] == ["a"]
+    assert [s["key"] for s in ai_engine.recorded_steps] == ["a"]

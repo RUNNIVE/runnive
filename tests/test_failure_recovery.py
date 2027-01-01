@@ -44,7 +44,7 @@ def env(monkeypatch):
     assert srv.load_macro(srv.SaveRequest(filename="작업.ams"))["status"] == "loaded"
     srv.engine.last_failure = {"why": WHY, "outcome": "매크로 정지", "dry_run": False, "action_name": "메모장 앞으로"}
     signature = AgentRuntime._failure_details(WHY)["signature"]
-    recipe = recipes.save(failure_signature=signature, workflow_id="작업.ams", patch=PATCH, title="더 기다리기")
+    recipe = recipes.save(failure_signature=signature, workflow_id="작업.ams", patch=PATCH, title="더 대기")
     return srv, folder, recipes, recipe, snapshots
 
 
@@ -119,7 +119,7 @@ def test_적용_뒤_매크로가_바뀌면_그_실행은_성적에_세지_않는
     srv, folder, recipes, recipe, _snapshots = env
     srv.failure_recovery(srv.FailureRecoveryRequest(recipe_id=recipe["recipe_id"], action="apply"), None)
     assert srv._RECIPE_TRIAL.get("fingerprint")
-    srv.engine.cycles[0]["name"] = "고친 사이클"          # 적용 뒤 바뀜(되돌리기와 같은 효과)
+    srv.engine.cycles[0]["name"] = "수정한 사이클"          # 적용 뒤 바뀜(되돌리기와 같은 효과)
     srv._arm_recipe_trial(False)
     assert srv._RECIPE_TRIAL == {}
     srv._settle_recipe_trial()

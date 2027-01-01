@@ -81,7 +81,7 @@ def test_남이_듣고_있는_포트는_뺏지_않는다():
             except OSError:
                 time.sleep(0.05)
         sock = ns["_claim_port"](port)
-        assert sock is None, "남이 쓰는 포트를 뺏었다"
+        assert sock is None, "남이 사용하는 포트를 뺏었다"
     finally:
         남의서버.shutdown()
 
@@ -117,7 +117,7 @@ def test_서버가_안_뜨면_영원히_기다리지_않는다():
     결과 = ns["_wait_for_our_server"](deadline_seconds=1.0)
     걸린시간 = time.monotonic() - 시작
     assert 결과 is False, "없는 서버를 준비됐다고 판단했다"
-    assert 걸린시간 < 10, f"정해둔 시간을 넘겨 기다렸다: {걸린시간:.1f}초"
+    assert 걸린시간 < 10, f"정해둔 시간을 넘겨 대기했다: {걸린시간:.1f}초"
 
 
 def test_에이전트가_띄운_프로세스는_오류창을_띄우지_않는다():
@@ -131,12 +131,12 @@ def test_에이전트가_띄운_프로세스는_오류창을_띄우지_않는다
     try:
         os.environ.pop("ORNEL_LAUNCHED_BY_AGENT", None)
         ns["_fatal"]("제목", "내용")
-        assert len(불림) == 1, "사람이 직접 실행했을 때는 이유를 알려줘야 한다"
+        assert len(불림) == 1, "사용자가 직접 실행했을 때는 이유를 알려줘야 한다"
 
         불림.clear()
         os.environ["ORNEL_LAUNCHED_BY_AGENT"] = "1"
         ns["_fatal"]("제목", "내용")
-        assert 불림 == [], "에이전트가 백그라운드로 띄운 프로세스가 오류창을 띄웠다"
+        assert 불림 == [], "에이전트가 백그라운드로 표시한 프로세스가 오류창을 표시했다"
     finally:
         ctypes.windll.user32.MessageBoxW = 진짜
         os.environ.pop("ORNEL_LAUNCHED_BY_AGENT", None)

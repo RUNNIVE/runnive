@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 ORNel
 // SPDX-License-Identifier: GPL-3.0-only
 // 처음 쓰는 사람 시험 11차(2026-11-22)에서 고친 것의 화면 쪽.
-// - 조건·찾아 클릭: 글자 칸에 적고 ➕ 추가를 안 눌러도 저장 때 넣는다(11차 b)
+// - 조건·화면 인식 클릭: 글자 칸에 적고 ➕ 추가를 안 눌러도 저장 때 넣는다(11차 b)
 // - 사이클 속성: 이미 '창 안에서'로 도는 사이클은 설정이 꺼져 있어도 칸을 보인다(11차 a)
 // - 홈 목록: 창으로 고치는 액션 줄은 그 자리에서 고치는 창(11차 a)
 // - 홈 목록: 매일 시각을 기다리는 무한 반복은 '정한 시각마다 한 번씩'(11차 a)
-// - 정해진 시각마다 실행: 맞춘 뒤 '▶ 지금 켜 두기'를 묻는다(11차 a·b)
+// - 예약 실행: 맞춘 뒤 '▶ 지금 켜 두기'를 묻는다(11차 a·b)
 // - 리허설 질문 창은 Esc·배경 누름으로 닫히지 않는다(11차 b)
 const assert = require('assert');
 const fs = require('fs');
@@ -47,15 +47,15 @@ const c = Object.create(context.ApiClient.prototype);
     c.showToast = () => {};
     c.notify = async () => {};
     await c.saveCondition().catch(() => {});
-    assert(sent, '조건을 보내지 않았다');
-    assert.deepStrictEqual(sent[1].texts, ['300'], '칸에 적은 글자가 빠졌다');
-    assert.strictEqual(get('cond-text-target').value, '', '넣은 뒤 칸을 비운다');
+    assert(sent, '조건을 전송하지 않았다');
+    assert.deepStrictEqual(sent[1].texts, ['300'], '칸에 입력한 텍스트가 빠졌다');
+    assert.strictEqual(get('cond-text-target').value, '', '추가한 뒤 칸을 비운다');
     // 이미 넣었으면 두 번 넣지 않는다(칸이 비어 있음)
     sent = null;
     await c.saveCondition().catch(() => {});
     assert.deepStrictEqual(sent[1].texts, ['300']);
 
-    // ── 찾아 클릭도 같다 ──
+    // ── 화면 인식 클릭도 같다 ──
     c._fcTexts = [];
     c._fcImages = [];
     get('fc-target-type').value = 'text';
@@ -69,8 +69,8 @@ const c = Object.create(context.ApiClient.prototype);
     // ── 사이클 속성의 '창 안에서' 칸 ──
     c.appSettings = { enable_window_binding: false };
     c._syncCycleWbVisibility(true);
-    assert.strictEqual(get('cycle-edit-wb-row').style.display, '', '창 안에서로 도는 사이클인데 칸을 숨겼다');
-    assert.strictEqual(get('cycle-edit-wb-off').style.display, 'none', "창 안에서로 도는 사이클인데 '꺼져 있습니다'");
+    assert.strictEqual(get('cycle-edit-wb-row').style.display, '', '창 안에서로 실행되는 사이클인데 칸을 숨겼다');
+    assert.strictEqual(get('cycle-edit-wb-off').style.display, 'none', "창 안에서로 실행되는 사이클인데 '꺼져 있습니다'");
     c._syncCycleWbVisibility(false);
     assert.strictEqual(get('cycle-edit-wb-row').style.display, 'none');
     assert.strictEqual(get('cycle-edit-wb-off').style.display, '');
@@ -88,7 +88,7 @@ const c = Object.create(context.ApiClient.prototype);
         cycles: [{ actions: [{ action_id: 'k' }, { action_id: 'p' }, { type: 'trigger', cond_index: 0 }] }] };
     const click = data => c._onHomeListClick({ target: { closest: () => ({ dataset: data }) } });
     click({ olAct: 'open-step', ci: '0', raw: '1' });
-    assert.deepStrictEqual(JSON.parse(JSON.stringify(opened)), [[1, true]], '붙여넣기 줄은 그 자리에서 고치는 창');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(opened)), [[1, true]], '붙여넣기 줄은 그 위치에서 수정하는 창');
     click({ olAct: 'open-step', ci: '0', raw: '0' });
     click({ olAct: 'open-step', ci: '0', raw: '2' });
     assert.deepStrictEqual(reveals, [{ kind: 'step', cycleIndex: 0, rawIndex: 0 }, { kind: 'step', cycleIndex: 0, rawIndex: 2 }],
@@ -111,13 +111,13 @@ const c = Object.create(context.ApiClient.prototype);
     };
     const sched = OL.buildOneList(Object.assign({}, base, { global_sequence: [
         { type: 'trigger', condition_index: 0, is_background: false, target_type: 'none' }, { type: 'cycle', cycle_index: 0 }] }), c);
-    assert.strictEqual(sched.repeat.short, '정한 시각마다 한 번씩 (중지할 때까지)', sched.repeat.short);
+    assert.strictEqual(sched.repeat.short, '지정한 시각마다 한 번씩 (중지할 때까지)', sched.repeat.short);
     assert(OL.renderOneListHtml(sched, { placing: true }).includes('다음 시각을 기다립니다'));
     const plain = OL.buildOneList(Object.assign({}, base, { global_sequence: [{ type: 'cycle', cycle_index: 0 }] }), c);
     assert.strictEqual(plain.repeat.short, '중지할 때까지 계속');
-    assert(OL.renderOneListHtml(plain, { placing: true }).includes('맨 위로 돌아가 다시 합니다'));
+    assert(OL.renderOneListHtml(plain, { placing: true }).includes('처음으로 돌아가 다시 실행합니다'));
 
-    // ── 정해진 시각마다 실행: 맞춘 뒤 켜 두기 ──
+    // ── 예약 실행: 맞춘 뒤 켜 두기 ──
     let started = 0;
     let asked = null;
     c.startEngine = async () => { started++; };
@@ -132,7 +132,7 @@ const c = Object.create(context.ApiClient.prototype);
     c.post = async url => (url === 'schedule/quick' ? { status: 'added', label: '주말 10:00' } : { status: 'ok' });
     c.appState = { is_running: false };
     await c.saveQuickSchedule();
-    assert(asked[0].includes('저장만으로는 돌지 않습니다') && asked[1].okText === '▶ 지금 켜 두기', JSON.stringify(asked));
+    assert(asked[0].includes('저장만으로는 실행되지 않습니다') && asked[1].okText === '▶ 지금 켜 두기', JSON.stringify(asked));
     assert.strictEqual(started, 1, '▶ 지금 켜 두기를 눌렀는데 시작하지 않았다');
     c.confirmDialog = async () => false;
     await c.saveQuickSchedule();
@@ -140,13 +140,13 @@ const c = Object.create(context.ApiClient.prototype);
     // 이미 돌고 있으면 묻지 않는다
     let notified = '';
     c.notify = async m => { notified = m; };
-    c.confirmDialog = async () => { throw new Error('돌고 있는데 물었다'); };
+    c.confirmDialog = async () => { throw new Error('실행 중인데 확인했다'); };
     c.appState = { is_running: true };
     await c.saveQuickSchedule();
     assert(notified.includes('다음에 ▶ 시작할 때부터'), notified);
     // 로그인하면 켜기는 Ornel만 켠다고 말한다(재부팅 뒤 이어서 기다린다고 하지 않는다)
     const qs = html.slice(html.indexOf('id="quick-schedule-modal"'), html.indexOf('id="quick-schedule-modal"') + 6000);
-    assert(qs.includes('로그인하면 RUNNIVE만 켜기') && !qs.includes('재부팅돼도 이어서 기다립니다'));
+    assert(qs.includes('로그인하면 RUNNIVE만 켜기') && !qs.includes('재부팅돼도 이어서 대기합니다'));
 
     // ── 리허설 질문 창은 답해야 닫힌다 ──
     assert(/<div id="dryrun-question-modal" class="modal-overlay" data-no-overlay-close="1"/.test(html), '리허설 질문 창이 Esc·배경 누름으로 닫힌다');

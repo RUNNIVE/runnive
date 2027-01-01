@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ORNel
 # SPDX-License-Identifier: GPL-3.0-only
-"""성공 Trace만 기존 .ams 워크플로로 변환한다."""
+"""성공 Trace만 기존 .ams 매크로로 변환한다."""
 
 import os
 import tempfile

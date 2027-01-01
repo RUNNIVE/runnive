@@ -126,8 +126,8 @@ def _untranslated():
 
 def test_처음부터_화면에_있는_한국어는_모두_영어_사전에_있다():
     missing = _untranslated()
-    assert not missing, (f'영어 사전(frontend/i18n/en_screen.js)에 없는 화면 글 {len(missing)}곳 - 영어를 넣거나, '
-                         f'옮기면 안 되는 글이면 data-no-i18n을 붙이세요:\n' + '\n'.join(missing[:30]))
+    assert not missing, (f'영어 사전(frontend/i18n/en_screen.js)에 없는 화면 글 {len(missing)}곳 - 영어를 추가하거나, '
+                         f'이동하면 안 되는 글이면 data-no-i18n을 붙이세요:\n' + '\n'.join(missing[:30]))
 
 
 def test_사전은_en_js_다음_en_screen_js_다음_번역기_순서로_읽는다():

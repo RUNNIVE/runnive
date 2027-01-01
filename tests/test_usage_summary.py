@@ -19,7 +19,7 @@ from backend.run_journal import RunJournal
 from backend.usage_summary import build_usage_summary, summary_text, write_summary_file, cli_main
 
 # 결과에 나오면 안 되는 글자들 - 숫자·날짜와 우연히 겹치지 않게 눈에 띄는 말로 고른다.
-SECRETS = ["거래처정산마감", "연습-단추누르기", "주문서자동입력", "창을찾지못함XYZ", "로그인실패pw999",
+SECRETS = ["거래처정산마감", "연습-버튼누르기", "주문서자동입력", "창을찾지못함XYZ", "로그인실패pw999",
            "첫문제줄QWE", "마우스잡음ABC", "AI보고서흐름", "timeoutCATEGORY", "sigSECRET", "마지막메시지LMN"]
 
 
@@ -42,16 +42,16 @@ def _write_journal(folder, rows, extra_lines=()):
 def _sample_rows():
     t1, t2, t3 = _ts(2026, 10, 12), _ts(2026, 10, 15), _ts(2026, 10, 20)
     return [
-        {"started_at": t1, "ended_at": t1 + 60, "macro": "연습-단추누르기", "initiator": "사람", "outcome": "done"},
-        {"started_at": t1 + 600, "ended_at": t1 + 700, "macro": "거래처정산마감", "initiator": "사람", "outcome": "failed",
+        {"started_at": t1, "ended_at": t1 + 60, "macro": "연습-버튼누르기", "initiator": "사용자", "outcome": "done"},
+        {"started_at": t1 + 600, "ended_at": t1 + 700, "macro": "거래처정산마감", "initiator": "사용자", "outcome": "failed",
          "why": "창을찾지못함XYZ 로그인실패pw999"},
-        {"started_at": t2, "ended_at": t2 + 50, "macro": "거래처정산마감", "initiator": "사람", "outcome": "done",
+        {"started_at": t2, "ended_at": t2 + 50, "macro": "거래처정산마감", "initiator": "사용자", "outcome": "done",
          "issues": {"errors": 1, "skips": 0, "first": "첫문제줄QWE"}},
-        {"started_at": t2 + 100, "ended_at": t2 + 120, "macro": "주문서자동입력", "initiator": "사람",
+        {"started_at": t2 + 100, "ended_at": t2 + 120, "macro": "주문서자동입력", "initiator": "사용자",
          "outcome": "stopped", "stopped_by": "마우스잡음ABC"},
         {"started_at": t3, "ended_at": t3, "macro": "주문서자동입력", "initiator": "명령줄", "outcome": "refused",
          "why": "다른 실행 중 창을찾지못함XYZ"},
-        {"started_at": t3 + 10, "ended_at": t3 + 90, "macro": "거래처정산마감", "initiator": "사람",
+        {"started_at": t3 + 10, "ended_at": t3 + 90, "macro": "거래처정산마감", "initiator": "사용자",
          "outcome": "interrupted", "why": "앱이 꺼져 끝나지 못했습니다"},
     ]
 
@@ -82,7 +82,7 @@ def test_이름과_이유는_결과_어디에도_없다():
     everything = _everything_as_text(summary) + written
     for secret in SECRETS + ["앱이 꺼져 끝나지", "다른 실행 중", folder]:
         assert secret not in everything, secret
-    assert "매크로 1" in written and "AI가 돌린 실행: 2번 (실패 1)" in written
+    assert "매크로 1" in written and "AI가 시작한 실행: 2번 (실패 1)" in written
 
 
 def test_번호는_처음_실행_순서이고_같은_이름은_같은_번호():
@@ -105,7 +105,7 @@ def test_번호는_처음_실행_순서이고_같은_이름은_같은_번호():
     assert t["outcomes"] == {"done": 2, "failed": 1, "stopped": 1, "interrupted": 1, "refused": 1}
     assert summary["period"] == {"first_day": _day(_ts(2026, 10, 12)), "last_day": _day(_ts(2026, 10, 20))}
     text = summary_text(summary)
-    assert "매크로 2 (본인): 실행 3번 - 끝까지 1 · 실패 1 · 끝나지 못함 1" in text
+    assert "매크로 2 (본인): 실행 3번 - 끝까지 1 · 실패 1 · 완료되지 않음 1" in text
     assert "매크로 1 (연습)" in text
 
 
@@ -127,7 +127,7 @@ def test_일지가_없으면_빈_요약이고_파일을_만들지_않는다():
     assert summary["ai_runs"] == {"state": "none", "total": 0, "failed": 0}
     assert summary["period"] == {"first_day": "", "last_day": ""}
     text = summary_text(summary)
-    assert "기간: 기록 없음" in text and "실행 일지: 아직 없음" in text and "AI가 돌린 실행: 기록 없음" in text
+    assert "기간: 기록 없음" in text and "실행 일지: 아직 없음" in text and "AI가 시작한 실행: 기록 없음" in text
     assert os.listdir(folder) == []                      # 읽기만 - 일지도 AI DB도 생기지 않는다
     # 없는 폴더여도 죽지 않는다
     assert build_usage_summary(os.path.join(folder, "없는폴더"))["totals"]["runs"] == 0
@@ -140,7 +140,7 @@ def test_빈_일지와_깨진_줄은_세기만_하고_죽지_않는다():
 
     t = _ts(2026, 10, 14)
     good = {"started_at": t, "ended_at": t + 5, "macro": "거래처정산마감", "outcome": "done"}
-    broken = ['{"started_at": 17', "아무 글자", "[1, 2]", '{"macro": "거래처정산마감", "outcome": "done"}',
+    broken = ['{"started_at": 17', "아무 텍스트", "[1, 2]", '{"macro": "거래처정산마감", "outcome": "done"}',
               '{"started_at": "어제", "macro": "거래처정산마감"}', '{"started_at": null}', ""]
     _write_journal(folder, [good], broken)
     with open(os.path.join(folder, "run_journal.jsonl"), "ab") as handle:
@@ -237,7 +237,7 @@ def test_결과_다섯_가지가_모두_따로_세진다():
     assert m["outcomes"] == {"done": 2, "failed": 1, "stopped": 1, "interrupted": 1, "refused": 1}
     assert m["runs"] == 5                                # 시작 못 함만 뺀다
     text = summary_text(build_usage_summary(folder))
-    assert "끝까지 2 · 실패 1 · 정지 1 · 끝나지 못함 1 · 시작 못 함 1" in text
+    assert "끝까지 2 · 실패 1 · 정지 1 · 완료되지 않음 1 · 시작 실패 1" in text
 
 
 def test_자정을_넘긴_실행은_시작한_날로_센다():

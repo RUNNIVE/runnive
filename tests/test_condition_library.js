@@ -130,13 +130,13 @@ function testSearchAndFilters() {
     assert.deepStrictEqual(c.setFilter('끝났나요'), [5], 'AI 질문으로 못 찾는다');
     assert.deepStrictEqual(c.setFilter('ready'), [2], '변수 이름으로 못 찾는다');
     assert.deepStrictEqual(c.setFilter('09:00'), [3], '시각으로 못 찾는다');
-    assert.deepStrictEqual(c.setFilter('미사용'), [7], 'OCR 글자로 못 찾는다');
+    assert.deepStrictEqual(c.setFilter('미사용'), [7], 'OCR 텍스트로 못 찾는다');
     assert.deepStrictEqual(c.setFilter('ocr'), [1, 7], '종류 이름으로 못 찾는다');
-    assert.deepStrictEqual(c.setFilter('로그인 버튼'), [0], '여러 낱말 검색');
+    assert.deepStrictEqual(c.setFilter('로그인 버튼'), [0], '여러 단어 검색');
     assert.strictEqual(c.el('cond-lib-count').textContent, '1 / 8개 조건');
     assert.deepStrictEqual(c.setFilter('없는말'), []);
     assert(c.el('condition-library').empty().innerHTML.includes('조건을 찾지 못했습니다.'));
-    assert(c.el('condition-library').empty().innerHTML.includes('검색 지우기'));
+    assert(c.el('condition-library').empty().innerHTML.includes('검색 삭제'));
     assert.strictEqual(c.el('condition-library').empty().hidden, false);
 
     assert.deepStrictEqual(c.setFilter('', 'signal'), [4]);
@@ -151,10 +151,10 @@ function testSearchAndFilters() {
     c.resetConditionFilters();
     assert.deepStrictEqual(c.el('condition-library').visible().length, 8, '필터 초기화가 다 되돌리지 않는다');
     c.setFilter('백업'); c.clearConditionSearch();
-    assert.deepStrictEqual(c.el('condition-library').visible().length, 8, '검색 지우기가 다 되돌리지 않는다');
+    assert.deepStrictEqual(c.el('condition-library').visible().length, 8, '검색 삭제가 다 되돌리지 않는다');
     // 검색·필터는 보기만 바꾼다
-    assert.deepStrictEqual(state.conditions, before, '검색·필터가 저장된 조건을 바꿨다');
-    assert.strictEqual(c.posts.length, 0, '검색·필터가 서버에 무언가를 보냈다');
+    assert.deepStrictEqual(state.conditions, before, '검색·필터가 저장된 조건을 변경했다');
+    assert.strictEqual(c.posts.length, 0, '검색·필터가 서버에 무언가를 전송했다');
 
     const none = client({ conditions: [], cycles: [], actions: {} });
     none.renderConditionList(none.appState);
@@ -189,7 +189,7 @@ function stateWith40Uses() {
         actions: [0, 1, 2].flatMap(() => [{ type: 'trigger', cond_index: 0 }, { type: 'trigger_end' }]) }));
     const actions = {};
     for (let i = 0; i < 6; i++) actions[`r${i}`] = { id: `r${i}`, name: `재시도 ${i}`, type: 'single', retry_enabled: true, retry_cond_index: 0 };
-    return { conditions: [{ cond_type: 'variable', name: '많이 쓰는 조건', var_name: 'v', var_operator: '==', var_value: 1 }],
+    return { conditions: [{ cond_type: 'variable', name: '많이 사용하는 조건', var_name: 'v', var_operator: '==', var_value: 1 }],
         cycles, actions, action_order: Object.keys(actions),
         global_sequence: [{ type: 'trigger', condition_index: 0, is_background: false }, { type: 'trigger', condition_index: 0, is_background: true },
             { type: 'trigger', condition_index: 0, is_background: true }, { type: 'trigger', condition_index: 0, is_background: false }] };
@@ -228,10 +228,10 @@ async function testDelete() {
     let pending = c.confirmConditionDelete(0, c.conditionDeleteImpact(state, 0));
     let body = c.el('cond-delete-body').innerHTML;
     assert(body.includes('사이클 트리거 2개') && body.includes('전체 실행 트리거 2개 (대기 1 · 백그라운드 1)'));
-    assert(body.includes('액션 재시도 1개') && body.includes('옛 형식 백그라운드 감시 1개'));
+    assert(body.includes('액션 재시도 1개') && body.includes('이전 형식 백그라운드 감시 1개'));
     assert(!body.includes('영향 6개 보기'), '적을 때는 접지 않는다');
     assert.strictEqual(c.el('cond-delete-ok').textContent, '조건과 연결 항목 삭제');
-    assert.strictEqual(focused, c.el('cond-delete-cancel'), '지우는 창은 취소에서 시작해야 한다');
+    assert.strictEqual(focused, c.el('cond-delete-cancel'), '삭제하는 창은 취소에서 시작해야 한다');
     // Esc는 취소
     c.el('cond-delete-modal').fire('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
     assert.strictEqual(await pending, false);
@@ -239,7 +239,7 @@ async function testDelete() {
 
     pending = c.confirmConditionDelete(7, c.conditionDeleteImpact(state, 7));
     assert.strictEqual(c.el('cond-delete-ok').textContent, '조건 삭제');
-    assert(c.el('cond-delete-body').innerHTML.includes('어디에서도 쓰지 않습니다'));
+    assert(c.el('cond-delete-body').innerHTML.includes('어디에서도 사용하지 않습니다'));
     c.el('cond-delete-ok').fire('click');
     assert.strictEqual(await pending, true);
 
@@ -247,8 +247,8 @@ async function testDelete() {
     const before = clone(state);
     c.confirmConditionDelete = async () => false;
     await c.deleteCondition(0);
-    assert.strictEqual(c.posts.length, 0, '취소했는데 삭제를 보냈다');
-    assert.deepStrictEqual(state, before, '취소했는데 상태가 바뀌었다');
+    assert.strictEqual(c.posts.length, 0, '취소했는데 삭제를 전송했다');
+    assert.deepStrictEqual(state, before, '취소했는데 상태가 변경됐다');
 
     // 확인하면 그 번호로 보내고, [되돌리기]가 달린 알림 - 누르면 이 탭의 실행 취소
     c.confirmConditionDelete = async () => true;
@@ -256,7 +256,7 @@ async function testDelete() {
     assert.deepStrictEqual(clone(c.posts), [{ p: 'condition/delete', b: { index: 1 } }]);
     const toast = c.toasts.pop();
     assert(toast.m.includes('‘완료 글자’ 조건을 삭제했습니다'));
-    assert.strictEqual(toast.opt.actionLabel, '되돌리기');
+    assert.strictEqual(toast.opt.actionLabel, '실행 취소');
     toast.opt.onAction();
     assert.deepStrictEqual(clone(c.undos), ['condition']);
 }
@@ -268,11 +268,11 @@ function testDisabledTypes() {
     c.renderConditionCreateMenu();
     const menu = c.el('cond-create-menu').innerHTML;
     for (const t of ['time', 'signal']) {
-        assert(new RegExp(`data-type="${t}" disabled aria-disabled="true"`).test(menu), `${t}가 꺼져 있는데 고를 수 있다`);
+        assert(new RegExp(`data-type="${t}" disabled aria-disabled="true"`).test(menu), `${t}가 꺼져 있는데 선택할 수 있다`);
         assert(menu.includes(`data-settings-for="${t}"`), `${t}에 설정 열기가 없다`);
     }
     for (const t of ['image', 'text', 'variable', 'agent']) {
-        assert(new RegExp(`data-type="${t}" onclick`).test(menu), `${t}를 고를 수 없다`);
+        assert(new RegExp(`data-type="${t}" onclick`).test(menu), `${t}를 선택할 수 없다`);
     }
     assert(menu.includes('화면과 상태') && menu.includes('시간과 외부 신호'));
     let opened = null;
@@ -286,11 +286,11 @@ function testDisabledTypes() {
     const html = c.el('condition-library').innerHTML;
     assert(html.includes('data-cidx="3"') && html.includes('data-cidx="4"'));
     assert(html.includes('api.openEditConditionModal(3)') && html.includes('api.openEditConditionModal(4)'));
-    assert(html.includes('api.sendSignalNow(4)'), '신호 조건의 지금 보내기가 사라졌다');
+    assert(html.includes('api.sendSignalNow(4)'), '신호 조건의 지금 바로 전송이 사라졌다');
 
     const on = client(state);
     on.renderConditionCreateMenu();
-    assert(!on.el('cond-create-menu').innerHTML.includes('disabled'), '켜 두었는데 막혀 있다');
+    assert(!on.el('cond-create-menu').innerHTML.includes('disabled'), '켜 두었는데 차단돼 있다');
 }
 
 // ── 6. 줄 누르기: 버튼·메뉴에서 온 누름은 줄로 올라가지 않는다 ─────────────────
@@ -308,11 +308,11 @@ function scaleState() {
     const types = ['image', 'text', 'variable', 'time', 'signal', 'agent'];
     const conditions = Array.from({ length: 200 }, (_, i) => {
         const t = types[i % 6];
-        const name = i % 17 === 0 ? `아주 긴 한국어 조건 이름 ${i} — 로그인 화면의 확인 버튼이 다시 나타나는지 기다리기`
+        const name = i % 17 === 0 ? `아주 긴 한국어 조건 이름 ${i} — 로그인 화면의 확인 버튼이 다시 나타나는지 대기`
             : i % 13 === 0 ? `Very long English condition name ${i} waiting for the checkout confirmation dialog` : `조건 ${t} ${i}`;
         const base = { cond_type: t, name };
         if (t === 'image') return { ...base, images: i % 50 === 0 ? [] : ['iVBORw0KGgo' + 'A'.repeat(4000) + i], threshold: 0.8, search_regions: i % 4 ? [[0, 0, 640, 480]] : [] };
-        if (t === 'text') return { ...base, texts: i % 49 === 1 ? [] : [`글자${i}`, 'OK'], search_regions: [] };
+        if (t === 'text') return { ...base, texts: i % 49 === 1 ? [] : [`텍스트${i}`, 'OK'], search_regions: [] };
         if (t === 'variable') return { ...base, var_name: `v${i}`, var_operator: '>=', var_value: i };
         if (t === 'time') return { ...base, time_mode: 'daily', scheduled_time: '09:00:00' };
         if (t === 'signal') return { ...base, signal_name: `신호${i}`, signal_expect: 'ok' };

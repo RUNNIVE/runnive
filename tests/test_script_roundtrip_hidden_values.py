@@ -53,9 +53,9 @@ def test_스크립트에서_횟수를_고치면_그_값이_적용된다():
     # 본문을 고쳐 횟수가 실행에 쓰이게 됐는데 meta가 옛 값을 들고 있으면, 조용히 고르지 않고 멈춰 알린다.
     try:
         script_format.parse_script(edited, assets_dir=assets)
-        assert False, "실행에 쓰이게 된 meta 칸이 조용히 받아들여졌습니다"
+        assert False, "실행에 사용되게 된 meta 칸이 알림 없이 받아들여졌습니다"
     except script_format.ScriptParseError as exc:
-        assert "loop_count" in exc.raw_message and "지우면" in exc.raw_message
+        assert "loop_count" in exc.raw_message and "삭제하면" in exc.raw_message
     edited = edited.replace('meta cycle "사이클" {"loop_count":3}\n', "")
     back = script_format.parse_script(edited, assets_dir=assets)
     assert back["cycles"][0]["loop_mode"] == "count"

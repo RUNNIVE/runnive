@@ -39,7 +39,7 @@ def test_사람_엔진의_창구는_사본에도_붙는다():
     copy = set(re.findall(r"runtime_engine\.(\w+_callback) = ", _make_engine_source()))
     assert "notify_alert_callback" in main and "failure_callback" in main      # 모으기가 실제로 잡는지
     missing = sorted(main - copy - set(HUMAN_ONLY))
-    assert not missing, f"사람 ▶ 엔진에만 붙은 창구: {missing} - 사본(_make_engine)에도 붙이거나 HUMAN_ONLY에 까닭을 적으세요"
+    assert not missing, f"사용자 ▶ 엔진에만 붙은 창구: {missing} - 사본(_make_engine)에도 붙이거나 HUMAN_ONLY에 이유를 입력하세요"
     stale = sorted(set(HUMAN_ONLY) - main)
     assert not stale, f"HUMAN_ONLY에 더는 없는 이름: {stale}"
 

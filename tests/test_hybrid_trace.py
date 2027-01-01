@@ -62,7 +62,7 @@ def test_종료한_trace에는_새_행동을_덧붙일_수_없다():
         except TraceError as exc:
             assert exc.code == "trace_closed"
         else:
-            raise AssertionError("닫은 실행 기록이 바뀌었습니다")
+            raise AssertionError("닫은 실행 기록이 변경됐습니다")
 
 
 def test_판단_선택지에_섞인_비밀값은_trace에_원문으로_남기지_않는다():

@@ -68,7 +68,7 @@ def test_키보드_액션도_한_영_키는_한_영_전용_키로():
     import macro_core
     src = inspect.getsource(macro_core.MacroEngine)
     start = src.index('elif atype == "key_down":')
-    body = src[start:src.index("self._sleep_with_check(interval, self.use_antiban)", start)]
+    body = src[start:src.index("self._finish_action_run(", start)]
     assert body.index("is_hangul_toggle_key(key_val)") < body.index("types_as_character(key_val)")
     assert "self._send_input(window_utils.tap_hangul_key)" in body
 

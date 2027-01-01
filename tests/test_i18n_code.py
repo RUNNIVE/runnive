@@ -24,8 +24,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'tools', 'i18n'))
 import jslits  # noqa: E402
 
-FILES = ('main', 'blocks', 'record_review', 'flowchart', 'onelist', 'app_browser', 'overlay', 'term_tips')
+FILES = ('main', 'blocks', 'record_review', 'record_scenes', 'record_scene_tools', 'record_timeline', 'rehearsal_data', 'rehearsal_workspace', 'rehearsal_compare', 'rehearsal_generation', 'flowchart', 'onelist', 'app_browser', 'overlay', 'term_tips', 'help_fold', 'action_time', 'notice_box')
 HANGUL = re.compile('[가-힣]')
+# 검사하지 않는 파일: 번역기, AI에게 복사해 주는 글, 아이콘 규칙(글을 찾는 단어).
+NOT_SCREEN = {'i18n', 'macro_prompt_template', 'ui_icons'}
+# 아직 영어가 없는 파일: 모의 실행(글 39곳, 2026-12-31에 셈). 영어 화면을 켜기 전에 옮기고 FILES로 보낸다.
+NOT_YET = {'scene_rehearsal'}
 
 
 def _literals():
@@ -52,12 +56,25 @@ def _uncovered():
     return json.loads(out.stdout)
 
 
+def test_한국어가_든_화면_코드는_모두_검사한다():
+    """새 파일을 FILES에 안 넣어 '소요 시간' 설명이 영어 화면에서 한국어로 남았다(2026-12-31)."""
+    folder = os.path.join(ROOT, 'frontend')
+    left = []
+    for name in sorted(f[:-3] for f in os.listdir(folder) if f.endswith('.js')):
+        if name in FILES or name in NOT_SCREEN | NOT_YET:
+            continue
+        with open(os.path.join(folder, name + '.js'), encoding='utf-8') as handle:
+            if any(HANGUL.search(x['text']) for x in jslits.scan(handle.read())):
+                left.append(name)
+    assert left == [], 'tests/test_i18n_code.py의 FILES에 추가하세요'
+
+
 def test_화면_코드가_만드는_한국어는_영어_사전에_있다():
     with open(os.path.join(ROOT, 'tests', 'i18n_code_allow.json'), encoding='utf-8') as handle:
         allowed = set(json.load(handle)['keys'])
     missing = [e for e in _uncovered() if e['key'] not in allowed]
-    assert not missing, (f'영어 사전(frontend/i18n/en_code.js)에 없는 화면 코드 글 {len(missing)}곳 - 영어를 넣거나, 화면 글이 '
-                         f'아니면 tests/i18n_code_allow.json에 넣으세요:\n'
+    assert not missing, (f'영어 사전(frontend/i18n/en_code.js)에 없는 화면 코드 글 {len(missing)}곳 - 영어를 추가하거나, 화면 글이 '
+                         f'아니면 tests/i18n_code_allow.json에 추가하세요:\n'
                          + '\n'.join(f"{e['where']} [{e['type']}] {e['key']!r}" for e in missing[:30]))
 
 

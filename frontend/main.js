@@ -30,9 +30,15 @@ function jsq(value) {
 // 홈 목록에서 줄을 누르면 그 자리에서 고치는 창을 여는 액션 종류 - openEditActionModal이 좌표 편집기(화면을 덮음)가
 // 아니라 전용 창으로 여는 것들과 같다. 새 전용 창을 만들면 여기에도 넣는다(tests/test_r11_fixes_ui.js).
 const HOME_EDIT_IN_PLACE = new Set(['find_click', 'capture_value', 'text_edit', 'launch', 'run_command', 'file_op',
-    'screenshot', 'notify', 'window_ctl', 'process_ctl', 'browser', 'close_window', 'paste', 'ui_element']);
+    'screenshot', 'notify', 'window_ctl', 'process_ctl', 'browser', 'close_window', 'paste', 'ui_element', 'ai_task']);
 
 class ApiClient {
+    /** 목록에 보일 글. 자르지 않고 다 보인다 - 아주 긴 글(예: 10만 자 붙여넣기)만 앞부분과 남은 글자 수를 적는다. */
+    static shownText(value, limit = 300) {
+        const text = String(value ?? '');
+        return text.length > limit ? `${text.slice(0, limit)} (이하 ${(text.length - limit).toLocaleString('ko-KR')}자)` : text;
+    }
+
     // 새로 만드는 '나타날 때까지 기다리기'의 최대 대기(초). 0(끝없이)이면 시간 초과 동작이 일어나지 않는다(테스터 점검 H3·H4).
     static NEW_TRIGGER_TIMEOUT_SECONDS = 30;
 
@@ -143,6 +149,12 @@ class ApiClient {
         }, 5000);
         this._simpleRecordTimer = setInterval(() => this.renderSimpleRecordingStatus(), 1000);
         window.addEventListener('focus', () => { if (this._recScreenCheck) this.endRecScreenCheck(false); });
+        // 편집을 저장하는 동안(_postActionEdit)은 단축키도 막는다. 타임라인의 처리기보다 먼저 받아야 해서 여기서 단다.
+        window.addEventListener('keydown', e => {
+            if (!this._editingAction?.locked || _topOpenModal()?.id !== 'action-edit-modal') return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
         window.addEventListener('focus', () => {
             // 최근 작업 목록은 켤 때 한 번 읽어, 앱이 켜진 동안 AI·다른 곳에서 저장한 매크로가 '전체 보기 (0)'·'저장된 파일이
             // 없습니다'로 남았다(처음 쓰는 사람 시험 4차). 창으로 돌아올 때 다시 읽는다(10초에 한 번까지).
@@ -152,6 +164,8 @@ class ApiClient {
                 this.refreshRecentFiles();
             }
         });
+        // 사용자가 고친 숫자 칸만 검사한다(numbersOk). 화면이 채운 값은 input 신호를 내지 않는다.
+        document.addEventListener('input', e => { if (e.target?.type === 'number') e.target._typed = e.target.value; }, true);
         document.addEventListener('keydown', (e) => {
             // ⌘ 명령 팔레트. 앱 창이 앞에 있을 때만 동작하면 되므로 전역 훅이 필요 없다
             // (F7 대상 탐색기 고정과 다른 점이다 - 그건 남의 창 위에서 누른다).
@@ -161,8 +175,9 @@ class ApiClient {
             };
             if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
                 e.preventDefault();
+                // 다른 창이 떠 있으면 팔레트가 그 뒤에 열려, Enter가 안 보이는 명령을 실행했다.
                 if (paletteOpen()) this.closeCommandPalette();
-                else this.openCommandPalette();
+                else if (!_topOpenModal()) this.openCommandPalette();
                 return;
             }
             if (e.key === 'Escape' && /^WAITING_/.test(this.appState?.state || '')
@@ -190,9 +205,12 @@ class ApiClient {
             if ((e.ctrlKey || e.metaKey) && e.target instanceof Element && e.target.closest('#block-workspace-container')) return;
             if ((e.ctrlKey || e.metaKey) && !e.altKey) {
                 const el = document.activeElement;
-                const typing = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA'
-                                      || el.isContentEditable);
+                const typing = _typesText(el);
                 const key = (e.key || '').toLowerCase();
+                if ((key === 'z' || key === 'y') && (typing ? el.id === 'script-editor'
+                    && this._scriptHistoryEnds(key === 'y' || e.shiftKey ? 'redo' : 'undo') : this._anyModalOpen())) {
+                    e.preventDefault(); return;         // 창 뒤에 가린 매크로·스크립트 글은 되돌리지 않는다
+                }
                 if (!typing && key === 'z' && !e.shiftKey) {
                     e.preventDefault(); this.undo(); return;
                 }
@@ -298,6 +316,8 @@ class ApiClient {
         // response would erase text the user wrote while the server was answering.
         if (requestSeq !== this._scriptExportSeq || editEpoch !== this._scriptEditEpoch) return false;
         if (data && data.status === 'ok') {
+            // 글을 갈아 끼워도 브라우저의 되돌리기 기록은 남는다 - 거기까지 되돌리면 버린 글이 새 글에 겹쳐 되살아난다.
+            if (textarea.value !== data.script) Object.assign(this, { _scriptLoadedText: data.script, _scriptTypedSinceLoad: false });
             textarea.value = data.script;
             this.scriptBaseText = data.script;
             this.scriptBaseFingerprint = data.fingerprint || null;
@@ -323,10 +343,11 @@ class ApiClient {
         const submittedText = textarea.value;
         const submittedEditEpoch = this._scriptEditEpoch;
         try {
-            const data = await this.post('script/import', {
+            const data = await this._postOpenMacro('script/import', {
                 script: submittedText,
                 expected_fingerprint: this.scriptBaseFingerprint,
-            });
+            }, '저장하지 않은 녹화 편집은 사라집니다. 스크립트를 적용할까요?', '버리고 적용');
+            if (data?.status === 'cancelled') return false;
             if (data && data.status === 'conflict') {
                 this.scriptConflict = true;
                 this.renderScriptValidation({ status: 'conflict', message: data.message });
@@ -345,7 +366,7 @@ class ApiClient {
                 if (typedAfterSubmit) {
                     // The submitted snapshot did land, but text typed while it was in flight did
                     // not. Keep that newer text dirty and validate it against the new fingerprint.
-                    if (statusMsg) statusMsg.innerText = '먼저 보낸 스크립트만 적용됨 · 새 입력은 아직 적용 안 됨';
+                    if (statusMsg) statusMsg.innerText = '먼저 전송한 스크립트만 적용됨 · 새 입력은 아직 적용 안 됨';
                     this.scheduleScriptValidation();
                     return false;
                 }
@@ -388,6 +409,7 @@ class ApiClient {
         textarea.dataset.liveValidationReady = '1';
         textarea.addEventListener('input', () => {
             this._scriptEditEpoch += 1;
+            this._scriptTypedSinceLoad = true;
             const errorBox = document.getElementById('script-error-box');
             if (errorBox) errorBox.style.display = 'none';
             this.scriptDirty = textarea.value !== this.scriptBaseText;
@@ -396,10 +418,7 @@ class ApiClient {
         textarea.addEventListener('keydown', event => {
             if (event.key !== 'Tab') return;
             event.preventDefault();
-            const start = textarea.selectionStart;
-            const end = textarea.selectionEnd;
-            textarea.setRangeText('\t', start, end, 'end');
-            textarea.dispatchEvent(new Event('input', { bubbles: true }));
+            document.execCommand('insertText', false, '\t');     // setRangeText는 브라우저의 되돌리기 기록을 끊어 Tab 앞의 글을 되돌릴 수 없다
         });
     }
 
@@ -439,7 +458,7 @@ class ApiClient {
         if (applyBtn) applyBtn.disabled = !this.scriptDirty || this.scriptConflict
             || data.valid === false || data.status === 'checking';
 
-        if (data.status === 'checking') { box.textContent = '검사 중...'; return; }
+        if (data.status === 'checking') { box.textContent = '검사 중'; return; }
         if (data.status === 'conflict') {
             box.textContent = data.message || '외부 변경과 충돌했습니다.';
             return;
@@ -495,11 +514,12 @@ class ApiClient {
         let res = await this.post(endpoint, body);
         if (res?.code === 'changed_on_disk') {
             const ok = await this.confirmDialog(`${res.message}\n\n그래도 지금 편집기 내용으로 덮어쓸까요?`,
-                { title: '파일이 밖에서 바뀌었습니다', okText: '덮어쓰기', danger: true });
-            if (!ok) return { status: 'cancelled', message: '저장하지 않았습니다. 바뀐 파일을 다시 열어 확인하세요.' };
+                { title: '파일이 밖에서 변경됐습니다', okText: '덮어쓰기', danger: true });
+            if (!ok) return { status: 'cancelled', message: '저장하지 않았습니다. 변경된 파일을 다시 열어 확인하세요.' };
             res = await this.post(endpoint, { ...body, force: true });
         }
         // 저장은 됐지만 AI 작업 계약(성공 확인 조건·결과 변수)과 어긋난다 - 다음 AI 실행 전에 알아야 한다.
+        if (res?.status === 'saved' && endpoint === 'engine/save') window.RecordScenes?.saved(this);
         if (res?.status === 'saved' && res.contract_warning) {
             await this.notify(res.contract_warning, '🤖 AI 작업 정보와 어긋납니다');
         }
@@ -533,10 +553,11 @@ class ApiClient {
             if (!discard) return;
         }
         const errorBox = document.getElementById('script-error-box');
-        const data = await this.post('script/import', {
+        const data = await this._postOpenMacro('script/import', {
             filename,
             expected_fingerprint: this.appState?.macro_fingerprint || null,
-        });
+        }, '저장하지 않은 녹화 편집은 사라집니다. 스크립트를 적용할까요?', '버리고 적용');
+        if (data?.status === 'cancelled') return;
         if (data && data.status === 'imported') {
             errorBox.style.display = 'none';
             await this.getAppState();
@@ -647,6 +668,8 @@ class ApiClient {
                 }
                 const statusMsg = document.getElementById('status-msg');
                 statusMsg.innerText = data.message;
+                // Claude Code: 최소화한 녹화 편집 때문에 실행이 막히면 아래 기록에만 남아 눈에 띄지 않았다.
+                if (/녹화 편집/.test(String(data.message || ''))) globalThis.RecordTimeline?.nudge?.(data.message);
                 statusMsg.style.color = "var(--text-primary)";
                 const recordingCount = String(data.message || '').match(/\((\d+)개 이벤트 캡처됨\)/);
                 if (recordingCount && !this.appState?.recording_paused) {
@@ -737,6 +760,12 @@ class ApiClient {
             } else if (data.type === 'ui_command') {
                 // 백엔드(전역 핫키)가 요청한 UI 동작. F9로 시작할 때 "중단 지점부터 재개"
                 // 확인창을 ▶ 버튼과 똑같이 띄우기 위한 경로다 - 모달은 프론트에만 있다.
+                if (data.command === 'scene_schedule_blocked') {
+                    if (!window.RecordScenes?.blockStart?.(true)) this.notify('장면 미리보기가 열려 있어 예약 실행을 시작하지 못했습니다. 미리보기를 닫고 다시 시작하세요.');
+                    return;
+                }
+                if (['open_resume_confirm','open_run_options','start_failed'].includes(data.command)
+                    && window.RecordScenes?.blockStart?.()) return;
                 if (data.command === 'open_resume_confirm') this.openResumeConfirmModal();
                 else if (data.command === 'open_run_options') this.openRunOptionsModal({ kind: 'start' });
                 else if (data.command === 'open_record_preview') this.openRecordPreview();
@@ -773,7 +802,12 @@ class ApiClient {
         }
     }
 
+    /** 매크로 전체를 읽거나 바꾸거나 실행하는 요청 - 블록에서 고친 것(0.6초 뒤에 보낸다)을 먼저 끝내야 하는 것들. */
+    static NEEDS_BLOCK_EDITS = /^(engine\/(save|start|load|new|undo|redo|versions\/restore|failure\/recovery)|script\/(export|import)|macro\/(check|autosave_recover)|bundle\/|action\/test_)/;
+
     async post(endpoint, body = {}, opts = {}) {
+        // 블록에서 값을 고치고 바로 저장하면 '저장 완료'인데 파일에는 옛 값이 남았다. 저장·실행하는 길이 전부 여기를 지난다.
+        if (!opts.blockSync && ApiClient.NEEDS_BLOCK_EDITS.test(endpoint)) await globalThis.OrnelBlocks?.flush?.();
         try {
             const headers = { 'Content-Type': 'application/json' };
             // Only blocks.js's sync tree passes blockSync (via its syncPost wrapper) - tags the
@@ -808,7 +842,7 @@ class ApiClient {
                 data = {
                     status: 'error',
                     reason: 'invalid_response',
-                    message: '서버가 올바른 응답을 보내지 않았습니다.'
+                    message: '서버가 올바르게 응답하지 않았습니다.'
                 };
             }
             if (!res.ok) {
@@ -827,7 +861,7 @@ class ApiClient {
                 // 화면을 실제 상태로 되돌린다.
                 await this.getAppState();
             }
-            if (data && ['not_started', 'already_running', 'agent_run_active'].includes(data.reason)) {
+            if (data && ['not_started', 'already_running', 'agent_run_active'].includes(data.reason) && data.reason !== opts.handles) {
                 await this.reportRequestFailure(data, '실행 시작 실패', '매크로를 시작하지 못했습니다.');
             }
             if (data?.reason === 'invalid_response' && opts.reportError !== false) {
@@ -846,6 +880,77 @@ class ApiClient {
             }
             return data;
         }
+    }
+
+    /** 사용자가 적은 숫자. 세 자리마다 쉼표를 넣은 수(1,000)도 받는다(엔진의 숫자만 추출과 같다). 숫자가 아니면 NaN. */
+    userNumber(text) {
+        const raw = String(text ?? '').trim();
+        const plain = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(raw) ? raw.replace(/,/g, '') : raw;
+        return /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(plain) ? Number(plain) : NaN;
+    }
+
+    /** 창에 보이는 숫자 입력란을 훑어, 잘못 적힌 첫 칸에 커서를 두고 알린다. 모두 맞으면 true.
+     *  빈칸·글자·음수를 parseInt(...) || 1로 읽으면 사용자가 적지 않은 값이 말없이 저장된다. 예시(placeholder)가 있는
+     *  칸은 비워도 된다. 좌표·크기·번호와 whole에 적은 id는 정수만 받는다. 고치지 않은 칸은 저장된 값이 규칙에 맞지 않아도
+     *  (좌표 100.5 등) 막지 않는다 - 이름만 고치려던 저장이 막힌다. */
+    numbersOk(modalId, whole = []) {
+        const modal = document.getElementById(modalId);
+        const WHOLE = /^(edit-coord-|edit-drag-[se][xy]$|edit-scroll-|edit-retry-max$|cycle-edit-wb-|wc-(x|y|width|height)$|te-(group|start|length)$|br-port$)/;
+        for (const el of modal?.querySelectorAll?.('input[type="number"]') || []) {
+            let hidden = el.disabled;
+            for (let up = el; up && up !== modal && !hidden; up = up.parentElement) hidden = up.hidden || getComputedStyle(up).display === 'none';
+            if (hidden || el._typed !== el.value) continue;
+            const raw = String(el.value ?? '').trim();
+            if (raw === '' && !el.validity?.badInput && el.placeholder) continue;
+            const value = raw === '' ? NaN : Number(raw);
+            const integer = WHOLE.test(el.id) || whole.includes(el.id) || /edit-pt-[xy]/.test(el.className);
+            const kind = integer ? '정수' : '숫자';
+            const low = el.min !== '' && value < Number(el.min), high = el.max !== '' && value > Number(el.max);
+            if (Number.isFinite(value) && !low && !high && (!integer || Number.isInteger(value))) continue;
+            const name = this._numberFieldName(el);
+            this.showToast(high ? `‘${name}’에 ${el.max} 이하의 ${kind}를 입력하세요.`
+                : el.min !== '' ? `‘${name}’에 ${el.min} 이상의 ${kind}를 입력하세요.` : `‘${name}’에 ${kind}를 입력하세요.`);
+            const fold = el.closest?.('details');
+            if (fold) fold.open = true;
+            el.focus?.();
+            el.select?.();
+            return false;
+        }
+        return true;
+    }
+
+    /** 숫자 칸의 값. 고친 칸은 numbersOk가 먼저 검사하므로, 고치지 않은 100.5를 100으로 자르지 않고 그대로 읽는다. */
+    _numberIn(el, fallback = 0) {
+        const value = parseFloat(el?.value);
+        return Number.isFinite(value) ? value : fallback;
+    }
+
+    /** 반복 방식을 횟수로 바꿨을 때, 시간으로 적었던 0.5 같은 값이 남아 있으면 1로 바꿔 보인다. */
+    wholeForCount(id, mode) {
+        const el = document.getElementById(id);
+        if (el && mode === 'count' && !(Number.isInteger(Number(el.value)) && Number(el.value) >= 1)) el.value = '1';
+    }
+
+    _numberFieldName(el) {
+        const text = node => (node?.textContent || '').replace(/[▸▾\s]+/g, ' ').trim().replace(/\s*:$/, '');     // ▸ = 설명 펼치기 버튼
+        const own = el.getAttribute('aria-label') || text(document.querySelector(`label[for="${el.id}"]`));
+        if (own) return own;
+        for (let prev = el.previousElementSibling; prev; prev = prev.previousElementSibling) {
+            if (/^(LABEL|SPAN)$/.test(prev.tagName) && text(prev)) return text(prev);
+        }
+        return text(el.closest('.settings-row')?.querySelector('label')) || el.id;
+    }
+
+    /** 트리거·실행 순서의 '변수 변경' 칸. 이름이 비었거나 값이 숫자가 아니면 알리고 false. */
+    variableEditOk(prefix) {
+        const at = part => document.getElementById(`${prefix}-var-edit-${part}`);
+        const bad = !at('name').value.trim() ? ['name', '변수 이름을 입력하세요.']
+            : at('operator').value !== 'expr' && Number.isNaN(this.userNumber(at('value').value))
+                ? ['value', '값에는 숫자를 입력해 주세요. ${변수}를 사용하려면 연산을 "수식"으로 선택하세요.'] : null;
+        if (!bad) return true;
+        this.showToast(bad[1]);
+        at(bad[0]).focus?.();
+        return false;
     }
 
     _requestErrorMessage(data, fallback = '요청을 처리하지 못했습니다.') {
@@ -926,6 +1031,7 @@ class ApiClient {
         const changed = previous && ['macro_fingerprint', 'opened_file', 'opened_seq'].some(key =>
             previous[key] !== undefined && state[key] !== undefined && previous[key] !== state[key]);
         if (changed) window.SceneRehearsal?.invalidateMacro?.();
+        if (!previous || changed) window.RecordScenes?.refreshLinks(state);
     }
 
     /** state_patch → 덧붙인 state_update 모양(changed: 바뀐 칸 이름들). 덧붙일 수 없으면 전체를 다시 받고 null. */
@@ -989,12 +1095,12 @@ class ApiClient {
                 // 🛟 안전 모드는 명령 프롬프트 없이 - 여기 단추, ⚙️ 설정 → 진단, Ctrl을 누른 채 켜기, 연달아 꺼지면 켤 때 묻기(2026-11-28).
                 const answer = await this._openCommonModal({
                     title: '🧯 지난번 RUNNIVE가 제대로 닫히지 않았습니다',
-                    message: `지난번에 켠 RUNNIVE(${when})가 제대로 닫히지 않았습니다 - 강제 종료·충돌·정전·업데이트 때 그렇습니다.`
-                        + (s.previous_crash.native_crash ? '\n프로그램이 통째로 멈춘(충돌) 기록이 있습니다.' : '')
+                    message: `지난번에 켠 RUNNIVE(${when})가 제대로 닫히지 않았습니다 - 강제 종료·충돌·정전·업데이트가 원인일 수 있습니다.`
+                        + (s.previous_crash.native_crash ? '\n프로그램이 전체 정지한(충돌) 기록이 있습니다.' : '')
                         + (s.previous_crash.error_count ? `\n그 사이 처리하지 못한 오류 ${s.previous_crash.error_count}건이 기록됐습니다.` : '')
-                        + '\n\n한 번 그런 것이라면 그대로 쓰셔도 됩니다. 오류 보고를 보내 주시면 고치는 데 큰 도움이 됩니다(매크로·화면은 들어가지 않습니다).'
-                        + '\n\n켜자마자 또 꺼지거나 이상하면 안전 모드로 켜 보세요. 예약·매크로 단축키 같은 것을 끈 채 켜고, 이번 한 번만 그렇습니다.'
-                        + ' 연달아 켜자마자 꺼지면 다음에 켤 때 RUNNIVE가 먼저 물어봅니다.',
+                        + '\n\n한 번만 발생했다면 계속 사용해도 됩니다. 오류 보고를 전송해 주시면 오류를 수정하는 데 도움이 됩니다(매크로와 화면은 포함하지 않습니다).'
+                        + '\n\n시작 직후 다시 종료되면 안전 모드로 시작하세요. 안전 모드는 예약과 매크로 단축키를 끄고 시작하며, 이번 한 번만 적용됩니다.'
+                        + ' 시작 직후 종료가 연속으로 발생하면 다음에 시작할 때 안전 모드로 시작할지 확인합니다.',
                     okText: '오류 보고 만들기', cancelText: '닫기',
                     extraText: s.safe_mode ? '' : '🛟 안전 모드로 다시 켜기', extraValue: 'safe',
                 });
@@ -1005,8 +1111,8 @@ class ApiClient {
             if ((s.whats_new || []).length && !this._whatsNewShown) {
                 this._whatsNewShown = true;
                 const text = s.whats_new.map(item => `${item.version}\n` + item.lines.map(line => `• ${line}`).join('\n')).join('\n\n');
-                await this.notify(`RUNNIVE가 업데이트됐습니다.\n\n${text}\n\n자세한 것은 ❓ 도움말에 있습니다. 예전에 만든 매크로를 처음 돌릴 때는 바뀐 규칙을 상태줄에 한 번 알려 드립니다.`,
-                    '📰 이번에 바뀐 것');
+                await this.notify(`RUNNIVE가 업데이트됐습니다.\n\n${text}\n\n자세한 내용은 ❓ 도움말에서 확인하세요. 예전에 만든 매크로를 처음 실행할 때 변경된 규칙을 상태줄에 한 번 표시합니다.`,
+                    '📰 변경 사항');
                 await this.post('app/notice/dismiss', { kind: 'whats_new' });
             }
         } finally {
@@ -1024,26 +1130,26 @@ class ApiClient {
             return;
         }
         if (!res.path) {
-            await this.notify('보고 파일을 만들지 못했습니다. 잠시 뒤 다시 눌러 보세요.\n계속 안 되면 ⚙️ 설정 → 진단의 [진단 ZIP 만들기]를 써 보세요.',
+            await this.notify('보고 파일을 만들지 못했습니다. 잠시 뒤 다시 눌러 보세요.\n해결되지 않으면 ⚙️ 설정 → 진단의 [진단 ZIP 만들기]를 사용해 보세요.',
                 '🧯 오류 보고');
             return;
         }
         const place = res.where === 'downloads' ? "'다운로드' 폴더" : 'RUNNIVE 저장 폴더';
         const contactOnly = !res.mail_to && !!res.contact_url;
-        const lines = [`${place}에 보고 파일 ${res.file_name}을 만들었습니다.${res.copied && !contactOnly ? ' 파일은 복사해 두었습니다.' : ''}`, '', '보내는 법'];
+        const lines = [`${place}에 보고 파일 ${res.file_name}을 만들었습니다.${res.copied && !contactOnly ? ' 파일은 복사해 두었습니다.' : ''}`, '', '전송 방법'];
         if (res.mail_to && res.mail_app) {
             lines.push(`① [📧 메일 쓰기]를 누르면 ${res.mail_app}에 받는 사람·제목·내용이 채워진 새 메일이 열립니다.`
-                + ` 다른 메일(네이버·Gmail 등)을 쓰시면 새 메일의 받는 사람에 ${res.mail_to}을 적으세요.`);
+                + ` 다른 메일(네이버·Gmail 등)을 사용하시면 새 메일의 받는 사람에 ${res.mail_to}을 입력하세요.`);
         } else if (res.mail_to) {
-            lines.push(`① 쓰시는 메일(네이버·Gmail 등)에서 새 메일을 쓰고, 받는 사람에 ${res.mail_to}을 적으세요.`);
+            lines.push(`① 사용하시는 메일(네이버·Gmail 등)에서 새 메일을 작성하고, 받는 사람에 ${res.mail_to}을 입력하세요.`);
         } else if (contactOnly) {
-            lines.push('① [💬 문의 창 열기]를 누르면 보고 글을 복사하고 문의 창을 엽니다. 거기에 붙여 넣으세요.');
+            lines.push('① [💬 문의 창 열기]를 누르면 보고 글을 복사하고 문의 창을 엽니다. 문의 창에 붙여 넣으세요.');
         }
         lines.push(res.copied && !contactOnly
-            ? '② 메일 본문 칸을 누르고 Ctrl+V를 누르면 파일이 첨부됩니다. 첨부되지 않으면 [📂 파일 보기]로 연 폴더에서 파일을 메일 창으로 끌어다 놓으세요.'
-            : '② [📂 파일 보기]로 연 폴더에서 그 파일을 끌어다 놓거나, \'파일 첨부\'에서 고르세요.');
-        lines.push('③ 무엇을 하던 중이었는지 한두 줄 적고 보내세요.', '',
-            '보고 파일에는 매크로와 화면이 들어 있지 않으며, 비밀번호 같은 값·이름·경로는 가려져 있습니다. RUNNIVE는 아무것도 직접 보내지 않습니다.');
+            ? '② 메일 본문 입력란을 누르고 Ctrl+V를 누르면 파일이 첨부됩니다. 첨부되지 않으면 [📂 파일 보기]를 누르고, 열린 폴더의 파일을 메일 창으로 드래그하세요.'
+            : '② [📂 파일 보기]를 눌러 열린 폴더의 파일을 드래그하거나, \'파일 첨부\'에서 선택하세요.');
+        lines.push('③ 무엇을 하던 중이었는지 한두 줄 적고 전송하세요.', '',
+            '보고 파일에는 매크로와 화면이 포함되지 않으며, 비밀번호 같은 값·이름·경로는 가려져 있습니다. RUNNIVE는 아무것도 직접 전송하지 않습니다.');
         const primary = res.mail_to && res.mail_app ? { text: '📧 메일 쓰기', target: 'mail' }
             : contactOnly ? { text: '💬 문의 창 열기', target: 'contact' }
             : { text: '📂 파일 보기', target: 'folder' };
@@ -1066,18 +1172,19 @@ class ApiClient {
 
     /** 🛟 안전 모드로 다시 켜기 / 보통으로 다시 켜기 - 명령 프롬프트 없이(서버 /api/app/relaunch). */
     async relaunchApp(safe) {
+        if (globalThis.RecordTimeline?.dirty?.()) return this.notify('녹화 편집을 먼저 저장하거나 닫아 주세요.');
         const ok = await this.confirmDialog(safe
             ? 'RUNNIVE를 끄고 안전 모드로 다시 켭니다.\n\n안전 모드에서는 AI 이어가기 예약·텔레그램 답하기·매크로 단축키·브라우저 미리 켜기가 꺼집니다.'
                 + ' 매크로는 그대로 남아 있으며 만들기·실행도 됩니다.\n이번 한 번만 적용되며 다음에 켜면 원래대로 돌아옵니다.'
-            : 'RUNNIVE를 끄고 보통으로 다시 켭니다. 꺼 두었던 예약과 매크로 단축키 등이 다시 켜집니다.',
-            { title: safe ? '🛟 안전 모드로 다시 켜기' : '보통으로 다시 켜기', okText: '다시 켜기', cancelText: '취소' });
+            : 'RUNNIVE를 종료하고 일반 모드로 다시 시작합니다. 꺼져 있던 예약과 매크로 단축키가 다시 켜집니다.',
+            { title: safe ? '🛟 안전 모드로 다시 켜기' : '안전 모드 끄고 다시 켜기', okText: '다시 켜기', cancelText: '취소' });
         if (!ok) return;
         const res = await this.post('app/relaunch', { safe_mode: !!safe });
         if (res?.status !== 'ok') {
             await this.reportRequestFailure(res, '다시 켜기', '다시 켜지 못했습니다.');
             return;
         }
-        this.showToast('다시 켜는 중입니다. 잠시 뒤 새 창이 뜹니다.');
+        this.showToast('다시 켜는 중입니다. 잠시 뒤 새 창이 표시됩니다.');
     }
 
     /** 🛟 안전 모드로 켜졌으면 화면 맨 위 띠로 늘 알린다 - 무엇이 꺼졌고, 이번 한 번뿐이며, 어떻게 돌아가는지. */
@@ -1086,15 +1193,15 @@ class ApiClient {
         const banner = document.getElementById('safe-mode-banner');
         const text = document.getElementById('safe-mode-banner-text');
         const button = document.getElementById('safe-mode-relaunch-btn');
-        if (button) button.textContent = on ? '보통으로 다시 켜기' : '🛟 안전 모드로 다시 켜기';
+        if (button) button.textContent = on ? '안전 모드 끄고 다시 켜기' : '🛟 안전 모드로 다시 켜기';
         const settingText = document.getElementById('safe-mode-setting-text');
         if (settingText) settingText.textContent = on
-            ? '지금 안전 모드로 실행 중입니다. 누르면 꺼 두었던 예약과 매크로 단축키 등을 다시 켜고 보통으로 시작합니다.'
+            ? '지금 안전 모드로 실행 중입니다. 누르면 안전 모드를 종료하고 다시 시작합니다. 예약과 매크로 단축키도 다시 켜집니다.'
             : '예약·텔레그램 답하기·매크로 단축키·브라우저 미리 켜기를 끈 채 다시 켭니다. 이번 한 번만 적용되며 다음에 켜면 원래대로 돌아옵니다.';
         if (!banner || !text) return;
         banner.hidden = !on;
         if (!on) return;
-        const why = { ctrl: 'Ctrl 키를 누른 채 켜서 ', crash_loop: '지난 두 번 연달아 켜자마자 꺼져서 ' }[s.safe_mode_reason] || '';
+        const why = { ctrl: 'Ctrl 키를 누른 채 켜서 ', crash_loop: '지난 두 번 연속으로 시작 직후 종료되어 ' }[s.safe_mode_reason] || '';
         text.textContent = `🛟 ${why}안전 모드로 켜져 있습니다 — AI 이어가기 예약·텔레그램 답하기·매크로 단축키·브라우저 미리 켜기가 꺼져 있습니다.`
             + ' 이번 한 번만 적용되며 다시 켜면 원래대로 돌아옵니다.';
     }
@@ -1109,13 +1216,15 @@ class ApiClient {
         }
         // changed: 바뀐 칸 이름들(state_patch). 모르는 칸이 하나라도 바뀌었으면 예전처럼 전부 다시 그린다.
         const LIGHT = new Set(['state_revision', 'macro_fingerprint', 'is_dirty', 'can_undo', 'can_redo', 'undo_scopes',
-            'actions', 'action_order', 'cycles', 'current_cycle_idx', 'conditions', 'variables', 'variable_initial',
+            'actions', 'action_order', 'cycles', 'current_cycle_idx', 'conditions', 'variables', 'variable_initial', 'action_times',
             'execution_status', 'recorded_event_count', 'recording_elapsed_sec', 'pending_record_count']);
         if (changed && [...changed].some(key => !LIGHT.has(key))) changed = null;
         const any = (...keys) => !changed || keys.some(key => changed.has(key));
-        const steps = any('actions', 'action_order', 'cycles', 'current_cycle_idx');
+        const steps = any('actions', 'action_order', 'cycles', 'current_cycle_idx', 'action_times');
         const conds = any('conditions');
         const vars = any('variables', 'variable_initial');
+        const version = document.getElementById('settings-version');
+        if (version && s.version_label && version.textContent !== s.version_label) version.textContent = s.version_label;
         if (s.previous_crash || (s.whats_new || []).length) this._maybeShowStartupNotices(s);
         // 💾 저장이 쓸 파일은 서버가 정한다 - 실행 취소로 불러오기를 되돌리거나 버전을 되돌리면 바뀐다.
         if (s.opened_file !== undefined && (s.opened_file || null) !== (this.currentFilename || null)) {
@@ -1138,14 +1247,7 @@ class ApiClient {
         document.getElementById('action-count').innerText = totalActions;
         if (any('execution_status', 'recorded_event_count', 'recording_elapsed_sec', 'pending_record_count')) this.renderRunStatus();
 
-        // 탭마다 따로 도는 실행 취소·다시 실행 버튼
-        const scopes = s.undo_scopes || {};
-        document.querySelectorAll('[data-undo-scope]').forEach(btn => {
-            btn.disabled = !scopes[btn.dataset.undoScope]?.can_undo;
-        });
-        document.querySelectorAll('[data-redo-scope]').forEach(btn => {
-            btn.disabled = !scopes[btn.dataset.redoScope]?.can_redo;
-        });
+        this.renderUndoButtons();
 
         // Update capture button states
         if (!changed) this.updateCaptureButtonStates(s.state);
@@ -1172,6 +1274,7 @@ class ApiClient {
 
         // Render global settings
         if (!changed) this.renderGlobalSettings(s);
+        else if (steps) this._renderWhenVisible('global', 'global-times', () => this.renderGlobalTimes(this.appState));
 
         // 간단 모드는 현재 고급 모델의 안전한 한 줄 투영이다. 다른 편집기에서 바꿔도
         // 별도 동기화 없이 같은 state_update로 즉시 다시 그린다.
@@ -1220,7 +1323,8 @@ class ApiClient {
 
     /** 처음 안내 ① - 앱에 든 안전한 예제를 저장 폴더에 놓고 연다(이미 있으면 그것을 연다). */
     async openFirstExample() {
-        const res = await this.post('onboarding/example', {});
+        const res = await this._postOpenMacro('onboarding/example', {});
+        if (res?.status === 'cancelled') return;
         if (!res || res.status !== 'loaded') {
             await this.notify(res?.message || '예제를 열지 못했습니다.', '예제 열기');
             return;
@@ -1237,6 +1341,7 @@ class ApiClient {
     /** 도움말 '시작하기'의 [예제 열기](테스터 경로 점검 N4). 첫 화면 안내는 ✕를 누르거나 무엇이든 만들면 사라져서,
      *  그 뒤에는 예제를 열 길이 없었다. 작업 중인 내용이 있으면 불러오기처럼 먼저 저장할지 묻는다. */
     async openExampleFromHelp() {
+        await globalThis.OrnelBlocks?.flush?.();
         if (this.hasUnsavedWork()) {
             this._pendingLoadFilename = null;
             this._pendingNewMacro = false;
@@ -1404,14 +1509,15 @@ class ApiClient {
             row.className = 'simple-step-row';
             row.dataset.visibleIndex = String(visibleIndex);
             row.dataset.stepIndex = String(physicalIndex);
-            row.draggable = !readOnly;
+            
             row.innerHTML = `
-                <span class="simple-step-index" title="끌어서 순서 변경">${visibleIndex + 1}</span>
+                <span class="simple-step-index" draggable="${!readOnly}" title="드래그해서 순서 변경">${visibleIndex + 1}</span>
                 <label title="이 동작 켜기/끄기"><input type="checkbox" ${enabled ? 'checked' : ''} ${readOnly ? 'disabled' : ''}
                     onchange="api.simpleSetEnabled(${physicalIndex}, this.checked)"></label>
                 <div class="simple-step-main" onclick="api.simpleEditAction(${jsq(actionId)})">
                     <strong class="simple-step-title">${esc(action.name || description.typeLabel)}</strong>
                     <span class="simple-step-detail">${esc(`${description.typeLabel}${description.details ? ` · ${description.details}` : ''}`)}</span>
+                    ${enabled ? this.actionTimeHtml('step', step, s) : ''}
                 </div>
                 <label class="simple-step-wait" title="이 동작 뒤 대기 시간">
                     <span>뒤에 대기</span>
@@ -1427,6 +1533,8 @@ class ApiClient {
                     <button class="btn-icon" title="동작 복제" aria-label="동작 복제" ${readOnly ? 'disabled' : ''} onclick="api.simpleDuplicateStep(${physicalIndex})">⧉</button>
                     <button class="btn-icon text-red" title="실행 순서에서 제거" aria-label="실행 순서에서 제거" ${readOnly ? 'disabled' : ''} onclick="api.simpleDeleteStep(${physicalIndex})">×</button>
                 </div>`;
+            row.dataset.aid = actionId;
+            window.RecordScenes?.decorate(row, actionId);
             if (!readOnly) this.bindSimpleDrag(row);
             list.appendChild(row);
         });
@@ -1477,7 +1585,7 @@ class ApiClient {
             button.disabled = document.querySelector('.simple-mode-shell')?.classList.contains('simple-readonly') || starting;
         }
         if (label) label.textContent = recording ? '녹화 종료' : (starting ? '녹화 준비 중' : '녹화 시작');
-        if (icon) icon.textContent = recording ? '■' : (starting ? '…' : '●');
+        if (icon) icon.textContent = recording ? '■' : '●';
         if (!recording) {
             this._simpleRecordingClock = null;
             this._simpleRecordedCount = 0;
@@ -1518,9 +1626,10 @@ class ApiClient {
 
     async simpleToggleRecord() {
         if (!this.appState?.is_recording && !await this.ensureSimpleWritable()) return;
+        if (!this.appState?.is_recording && window.RecordScenes) return window.RecordScenes.choose(this);
         const res = await this.post('engine/toggle_record');
         if (!this._requestSucceeded(res, ['starting', 'recording', 'stopped'])) {
-            await this.reportRequestFailure(res, '녹화 실패', '녹화를 시작하거나 끝내지 못했습니다.');
+            await this.reportRequestFailure(res, '녹화 실패', '녹화를 시작하거나 종료하지 못했습니다.');
         }
     }
 
@@ -1550,14 +1659,14 @@ class ApiClient {
         const last = rows[rows.length - 1];
         const input = last?.querySelector('.simple-wait-value');
         if (!input) {
-            this.showToast('기다리기는 동작 뒤에 붙습니다. 먼저 동작을 하나 넣으세요.');
+            this.showToast('대기는 동작 뒤에 붙습니다. 먼저 동작을 하나 추가하세요.');
             return;
         }
         input.focus();
         input.select?.();
         last.classList.add('simple-flash');
         setTimeout(() => last.classList.remove('simple-flash'), 1600);
-        this.showToast("기다리기는 바로 앞 동작의 '뒤에 대기'에 적고 ✓를 누릅니다. 시작 전에 무언가를 기다리려면 '＋ 조건 추가'.");
+        this.showToast("대기는 바로 앞 동작의 '뒤에 대기'에 입력하고 ✓를 누릅니다. 시작 전에 무언가를 기다리려면 '＋ 조건 추가'.");
     }
 
     toggleSimpleActionMenu() {
@@ -1577,7 +1686,13 @@ class ApiClient {
     }
 
     async simpleUpdateWait(stepIndex, row) {
-        const interval = Number(row?.querySelector('.simple-wait-value')?.value);
+        const field = row?.querySelector('.simple-wait-value');
+        const interval = parseFloat(field?.value);
+        if (!(interval >= 0)) {          // 빈칸을 0초로 저장하지 않는다
+            this.showToast('대기 시간에 0 이상의 숫자를 입력하세요.');
+            field?.focus();
+            return;
+        }
         const intervalUnit = row?.querySelector('.simple-wait-unit')?.value || 's';
         const res = await this.post('simple/step/wait', { step_index: stepIndex, interval, interval_unit: intervalUnit });
         if (this._requestSucceeded(res, 'updated')) await this.getAppState();
@@ -1597,7 +1712,7 @@ class ApiClient {
         const modal = document.getElementById('global-cycle-modal');
         const list = document.getElementById('global-cycle-modal-list');
         if (!modal || !list || this.appState?.simple_mode?.read_only) return;
-        modal.querySelector('.modal-title').textContent = '실행 전에 기다릴 조건';
+        modal.querySelector('.modal-title').textContent = '실행 전 대기 조건';
         // 이 창은 '사이클 추가'와 같이 쓴다 - 사이클 찾기·넣을 자리·설명 줄은 여기서 뜻이 없다.
         modal.querySelectorAll('.gx-picker-search, .gx-picker-pos, .gx-picker-desc').forEach(e => { e.hidden = true; });
         list.innerHTML = '';
@@ -1605,7 +1720,7 @@ class ApiClient {
         const timeBtn = document.createElement('button');
         timeBtn.type = 'button';
         timeBtn.className = 'btn btn-secondary simple-pick-time';
-        timeBtn.textContent = '⏰ 정한 시각까지 기다리기 (예: 매일 9시)';
+        timeBtn.textContent = '⏰ 지정한 시각까지 대기 (예: 매일 9시)';
         timeBtn.onclick = () => this.openSimpleNewCondition('time');
         list.appendChild(timeBtn);
         const conditions = this.appState?.conditions || [];
@@ -1690,7 +1805,25 @@ class ApiClient {
     helpTopicRef(subtab, title) {
         const pane = this._helpIndex?.[subtab];
         const topic = pane?.topics?.[title];
-        return topic ? `${pane.label} › ${topic.n}. ${title}` : null;
+        return topic ? `${pane.label} › ${topic.code} ${title}` : null;
+    }
+
+    /** 도움말 주제 번호 "묶음-칸-주제"(예: 3-2-5) - 카드 머리의 번호와 같다. ❔ 접힌 설명의 '도움말 3-2-5' 바로 가기가 쓴다. */
+    helpTopicCode(subtab, title) {
+        return this._helpIndex?.[subtab]?.topics?.[title]?.code || null;
+    }
+
+    /** 칸 이름과 같은 이름의 도움말 주제 [칸, 제목] - 없으면 null(❔ 바로 가기가 칸 이름으로 주제를 찾는다). */
+    helpTopicByName(name) {
+        const norm = text => String(text || '').split(' — ')[0].replace(/\([^)]*\)/g, '').replace(/[^\p{L}\p{N}]+/gu, '');
+        const want = norm(name);
+        if (want.length < 4) return null;
+        for (const [subtab, pane] of Object.entries(this._helpIndex || {})) {
+            for (const title of Object.keys(pane.topics)) {
+                if (norm(title) === want) return [subtab, title];
+            }
+        }
+        return null;
     }
 
     // ── 🔙 낱말 설명 → 도움말 → 하던 작업 그대로(2026-11-28) ─────────────────────────
@@ -1747,6 +1880,7 @@ class ApiClient {
     returnToWork() {
         const spot = this._workSpot;
         this._workSpot = null;
+        this._clearHelpSpot();
         const overlay = document.getElementById('help-tab');
         if (overlay) overlay.style.display = 'none';
         this._showBackToWork(false);
@@ -1794,8 +1928,11 @@ class ApiClient {
     }
 
     /** 도움말 칸을 열고 그 제목의 카드를 펼쳐 보여 준다(낱말 설명의 도움말 줄). fromWork면 '하던 작업으로' 단추를 띄운다. */
-    openHelpTopicByTitle(subtab, title, { fromWork = false } = {}) {
+    openHelpTopicByTitle(subtab, title, { fromWork = false, focus = '' } = {}) {
         this.openHelp(subtab);
+        // 창(액션 편집·설정 등) 안의 ❔·낱말 설명에서 왔으면 그 창 위로 띄운다 - 창은 그대로 두고, 닫으면 다시 보인다.
+        document.getElementById('help-tab')?.classList.toggle('help-over-work', !!fromWork);
+        this._clearHelpSpot();
         this._showBackToWork(fromWork && !!this._workSpot);
         const topic = this._helpIndex?.[subtab]?.topics?.[title];
         if (!topic) return;
@@ -1805,6 +1942,17 @@ class ApiClient {
         card.classList.remove('help-topic-flash');
         void card.offsetWidth;                       // 같은 카드를 다시 열어도 깜빡이게
         card.classList.add('help-topic-flash');
+        // 보고 온 낱말(예: '변환 불가')을 설명하는 줄을 칠해 둔다 - 긴 목록에서 다시 찾지 않게. 도움말을 닫으면 지운다.
+        const plain = el => (el?.textContent || '').replace(/\s+/g, ' ').trim();
+        const spot = focus && [...card.querySelectorAll('li')].find(li => plain(li.querySelector('b')).includes(focus));
+        if (spot) {
+            spot.classList.add('help-spot');
+            spot.scrollIntoView?.({ block: 'center' });
+        }
+    }
+
+    _clearHelpSpot() {
+        document.querySelectorAll('.help-spot').forEach(el => el.classList.remove('help-spot'));
     }
 
     closeHelp() {
@@ -1825,6 +1973,7 @@ class ApiClient {
         root.dataset.guideReady = '1';
         // 🔙 낱말 설명에서 왔으면 어떻게 닫든(✕·Esc·바깥 누르기) 하던 자리로 돌아간다 - 닫는 길이 여럿이라 창이 숨는 순간을 본다.
         new MutationObserver(() => {
+            if (root.style.display === 'none') root.classList.remove('help-over-work');
             if (root.style.display === 'none' && this._workSpot) this.returnToWork();
         }).observe(root, { attributes: true, attributeFilter: ['style'] });
         // 마우스 옆의 '뒤로' 단추, Alt+←도 '하던 작업으로'.
@@ -1837,9 +1986,15 @@ class ApiClient {
         window.addEventListener('keydown', event => { if (event.altKey && event.key === 'ArrowLeft') backFromHelp(event); });
         const topics = [];
         this._helpIndex = {};
+        const groups = [...root.querySelectorAll('.help-nav-group')];
         root.querySelectorAll('.help-nav-item').forEach(button => {
             const pane = document.getElementById(button.dataset.subtab + '-pane');
             if (!pane) return;
+            // 번호 "묶음-칸": 목차 묶음 순서와 그 묶음 안 칸 순서(예: 매크로의 부품 › 액션 종류별 안내 = 3-2).
+            const group = button.closest('.help-nav-group');
+            const paneCode = group
+                ? `${groups.indexOf(group) + 1}-${[...group.querySelectorAll('.help-nav-item')].indexOf(button) + 1}`
+                : '';
             const label = button.textContent.trim();
             const labelIcon = button.querySelector('.ui-icon')?.outerHTML || '';     // 칸 머리에도 목차와 같은 아이콘
             // 낱말 설명이 "도움말 › 칸 › 번호. 제목"으로 가리킬 수 있게 - 이름은 그림 글자를 빼고 적는다.
@@ -1860,14 +2015,15 @@ class ApiClient {
                 }
             }
             cards.forEach((c, i) => {
-                // 카드 번호 - 낱말 설명의 "8. 상태 표시"와 같은 번호가 보이게.
+                // 카드 번호 "묶음-칸-주제"(예: 3-2-5) - 낱말 설명·❔ 접힌 설명의 "도움말 3-2-5"와 같은 번호가 보이게.
+                const code = paneCode ? `${paneCode}-${i + 1}` : String(i + 1);
                 const num = document.createElement('span');
                 num.className = 'help-topic-num';
-                num.textContent = String(i + 1);
+                num.textContent = code;
                 num.setAttribute('aria-hidden', 'true');
                 c.textBox.parentElement.prepend(num);
                 const heading = c.textBox.querySelector('h4');
-                index.topics[heading.textContent.replace(/\s+/g, ' ').trim()] = { n: i + 1, card: c };
+                index.topics[heading.textContent.replace(/\s+/g, ' ').trim()] = { n: i + 1, code, card: c };
             });
             for (const c of cards) {
                 c.preview.textContent = this._helpFirstSentence(c.body);
@@ -1994,7 +2150,7 @@ class ApiClient {
             const at = Math.max(0, lower.indexOf(terms[0]));
             const start = Math.max(0, at - 40);
             const text = t.plain.slice(start, start + 150);
-            return (start > 0 ? '…' : '') + text + (start + 150 < t.plain.length ? '…' : '');
+            return text;
         };
         const shown = hits.slice(0, 40);
         results.innerHTML = '<p class="help-search-summary">"' + esc(query.trim()) + '" — 주제 '
@@ -2113,7 +2269,7 @@ class ApiClient {
         const dirty = !!(s && s.is_dirty === true);
         badge.hidden = !dirty;
         const button = badge.parentElement;
-        if (button) button.title = dirty ? '저장하지 않은 변경이 있습니다 — 눌러서 파일에 저장합니다' : '지금 매크로를 파일에 저장합니다';
+        if (button) button.title = dirty ? '저장하지 않은 변경이 있습니다 — 눌러서 파일에 저장합니다' : '현재 매크로를 파일에 저장합니다';
     }
 
     /** ⏰ 로그인 뒤 예약 다시 켜기를 알리고 기다리는 동안 화면 맨 위 띠와 [이번엔 켜지 않기](서버 _schedule_resume_worker). */
@@ -2124,14 +2280,14 @@ class ApiClient {
         const macro = s && s.schedule_resume_pending;
         banner.hidden = !macro;
         text.textContent = macro
-            ? `⏰ 잠시 뒤 ‘${String(macro).replace(/\.(json|ams)$/i, '')}’ 예약을 다시 켜 둡니다 — 정한 시각까지 기다리기만 합니다.`
+            ? `⏰ 잠시 뒤 ‘${String(macro).replace(/\.(json|ams)$/i, '')}’ 예약을 다시 켜 둡니다 — 지정한 시각까지 대기하기만 합니다.`
             : '';
     }
 
     async cancelScheduleResume() {
         const res = await this.post('schedule/resume/cancel', {});
         if (res?.status !== 'ok') {
-            await this.reportRequestFailure(res, '예약 다시 켜기', '그만두지 못했습니다.');
+            await this.reportRequestFailure(res, '예약 다시 켜기', '취소하지 못했습니다.');
             return;
         }
         this.showToast(res.cancelled ? '이번엔 다시 켜지 않습니다 — 켜려면 열어서 ▶ 매크로 시작.' : '이미 지나갔습니다.');
@@ -2145,8 +2301,8 @@ class ApiClient {
         const off = document.getElementById('schedule-resume-off');
         if (text) {
             text.textContent = armed
-                ? `‘${armed.replace(/\.(json|ams)$/i, '')}’ — Windows에 로그인해 RUNNIVE가 켜지면 1분 동안 알린 뒤 저절로 다시 시작합니다(정한 시각까지 기다리기부터).`
-                : '없음 — 예약 매크로의 ⏰ 정해진 시각마다 실행 창에서 켭니다. 켜 두면 재부팅 뒤 로그인할 때 이 예약을 저절로 다시 시작합니다.';
+                ? `‘${armed.replace(/\.(json|ams)$/i, '')}’ — Windows에 로그인해 RUNNIVE가 켜지면 1분 동안 알린 뒤 자동으로 다시 시작합니다(지정한 시각까지 대기부터).`
+                : '없음 — 예약 매크로의 ⏰ 예약 실행 창에서 켭니다. 켜 두면 재부팅 뒤 로그인할 때 이 예약을 자동으로 다시 시작합니다.';
         }
         if (off) off.style.display = armed ? '' : 'none';
     }
@@ -2163,7 +2319,7 @@ class ApiClient {
         // 켤 때 저절로 함께 켜진 '로그인하면 Ornel 켜기'를 끌 때도 같이 끌지 묻는다(2026-11-22 12차 b) - 다른 일(AI 이어가기 예약 등)에 쓸 수 있어 묻기만.
         const st = await this.get('settings/start-at-signin').catch(() => null);
         if (st?.enabled) {
-            const both = await this.confirmDialog('로그인하면 RUNNIVE 켜기도 끌까요?\n\n예약을 다시 켜려고 함께 켜졌을 수 있습니다. ⏰ AI 이어가기 예약처럼 다른 일에 쓰고 있으면 그대로 두세요.',
+            const both = await this.confirmDialog('로그인하면 RUNNIVE 켜기도 끌까요?\n\n예약을 다시 켜려고 함께 켜졌을 수 있습니다. ⏰ AI 이어가기 예약처럼 다른 일에 사용하고 있으면 그대로 두세요.',
                 { title: '🔁 로그인하면 RUNNIVE 켜기', okText: '같이 끄기', cancelText: '그대로 두기' });
             if (both) {
                 await this.setStartAtSignIn(false);
@@ -2178,10 +2334,11 @@ class ApiClient {
     _scheduleStatusText(s) {
         const st = s || this.appState || {};
         const file = st.opened_file || this.currentFilename || '';
-        const live = !!st.is_running || !!(st.agent_run && file && st.agent_run.macro === file);
+        const rehearsing = !!st.is_dry_run;      // 리허설은 예약을 켜지 않는다
+        const live = !rehearsing && !!st.is_running || !!(st.agent_run && file && st.agent_run.macro === file);
         const armed = !!file && String(this.appSettings?.schedule_resume || '') === file;
-        return `${live ? '⏰ 켜져 있음 — 그 시각을 기다리는 중' : '⏰ 아직 꺼져 있음 — ▶ 매크로 시작(또는 ▶ 지금 켜 두기)으로 켜야 돕니다'}`
-            + (armed ? ' · 🔁 재부팅 뒤에도 저절로 다시 켬' : ' · 재부팅되면 꺼진 채 남음');
+        return `${live ? '⏰ ON — 예약 시각까지 대기 중' : rehearsing ? '⏰ OFF — 리허설 중' : '⏰ OFF — ▶ 매크로 시작을 누르면 ON으로 변경됩니다'}`
+            + (armed ? ' · 🔁 재부팅 후 자동으로 ON' : ' · 재부팅 후 OFF');
     }
 
     /** 좌표·키를 기다리는 동안 화면 맨 위 띠. 무엇을 하면 되는지와 끝내는 단추. */
@@ -2190,14 +2347,14 @@ class ApiClient {
         const text = document.getElementById('capture-banner-text');
         if (!banner || !text) return;
         const says = {
-            WAITING_SINGLE: '👆 누를 곳에 마우스를 두고 F8 - 좌클릭 위치를 잡는 중',
-            WAITING_RIGHT_CLICK: '👆 누를 곳에 마우스를 두고 F8 - 우클릭 위치를 잡는 중',
-            WAITING_MIDDLE_CLICK: '🖱 누를 곳에 마우스를 두고 F8 - 휠 클릭 위치를 잡는 중',
-            WAITING_MULTI: '👆 F8로 여러 곳을 찍는 중 - 다 찍었으면 끝내기',
-            WAITING_DRAG_START: '🖐 드래그 시작점에서 F8',
-            WAITING_DRAG_END: '🖐 드래그 끝점으로 옮겨 F8',
-            WAITING_SCROLL: '↕️ 휠을 굴리면 그대로 추가됩니다',
-            WAITING_KEY: '⌨️ 추가할 키를 누르세요. 입력을 기다리는 동안 다른 편집은 잠시 막힙니다.',
+            WAITING_SINGLE: '👆 클릭할 위치로 마우스를 이동한 후 F8을 누르세요 (좌클릭)',
+            WAITING_RIGHT_CLICK: '👆 클릭할 위치로 마우스를 이동한 후 F8을 누르세요 (우클릭)',
+            WAITING_MIDDLE_CLICK: '🖱 클릭할 위치로 마우스를 이동한 후 F8을 누르세요 (휠 클릭)',
+            WAITING_MULTI: '👆 클릭할 위치마다 F8을 누르세요. 모두 지정했으면 종료 (Esc)를 누르세요',
+            WAITING_DRAG_START: '🖐 드래그를 시작할 위치로 마우스를 이동한 후 F8을 누르세요',
+            WAITING_DRAG_END: '🖐 드래그를 끝낼 위치로 마우스를 이동한 후 F8을 누르세요',
+            WAITING_SCROLL: '↕️ 마우스 휠을 스크롤하면 바로 추가됩니다',
+            WAITING_KEY: '⌨️ 추가할 키를 누르세요. 입력을 기다리는 동안 다른 편집은 잠시 차단됩니다.',
         }[state];
         banner.hidden = !says;
         text.textContent = says || '';
@@ -2246,7 +2403,7 @@ class ApiClient {
 
     async saveKeyEntry() {
         const text = (document.getElementById('key-entry-text')?.value || '').trim();
-        if (!text) { this.showToast('누를 키를 적거나 아래 단추에서 고르세요.'); return; }
+        if (!text) { this.showToast('누를 키를 입력하거나 아래 버튼에서 선택하세요.'); return; }
         const res = await this.post('action/create_key', {
             cycle_index: this.appState ? (this.appState.current_cycle_idx || 0) : 0,
             text,
@@ -2309,7 +2466,7 @@ class ApiClient {
         this.renderSimpleRecordingStatus();
     }
 
-    /** 홈의 '넣은 순서' - 새 액션이 들어가는 사이클(current_cycle_idx)의 스텝을 사이클 탭과 같은 번호로 보이고
+    /** 홈의 '액션 목록' - 새 액션이 들어가는 사이클(current_cycle_idx)의 스텝을 사이클 탭과 같은 번호로 보이고
      *  ↑↓로 옮긴다. 트리거 끝·녹화 묶음 같은 구조용 칸은 줄이 없으니, 옮길 때도 **보이는 이웃 줄**을 넘는다. */
     renderHomeOrder(s) {
         const list = document.getElementById('home-order-list');
@@ -2319,7 +2476,7 @@ class ApiClient {
         const ci = s ? s.current_cycle_idx : -1;
         const cycle = cycles[ci];
         if (!cycle) { list.innerHTML = ''; where.textContent = ''; return; }
-        // 홈에서 보던 '새 액션이 들어갈 사이클'을 기억한다 - 사이클 탭에서 다른 사이클을 열면 그 사이클로 바뀐 채 돌아와,
+        // 홈에서 보던 '새 액션을 추가할 사이클'을 기억한다 - 사이클 탭에서 다른 사이클을 열면 그 사이클로 바뀐 채 돌아와,
         // 다음에 만든 알림이 되풀이 사이클 안으로 들어갈 뻔했다(2026-11-22 10차 b). 홈으로 돌아오면 되돌린다(_restoreHomeTarget).
         if (this._openedFromHome()) this._homeTarget = { ci, seq: s.opened_seq, n: cycles.length };
         const name = esc(cycle.name || `사이클 ${ci + 1}`);
@@ -2332,40 +2489,46 @@ class ApiClient {
         });
         cycles.forEach((_c, i) => { if (!flowOrder.includes(i)) flowOrder.push(i); });
         const pick = cycles.length > 1
-            ? ` <select class="input-field home-order-cycle" aria-label="새 액션이 들어갈 사이클" onchange="api.selectHomeOrderCycle(this.value)">${
+            ? ` <span data-tip="add.cycle">추가할 사이클:</span> <select class="input-field home-order-cycle" aria-label="새 액션을 추가할 사이클" onchange="api.selectHomeOrderCycle(this.value)">${
                 flowOrder.map(i => `<option value="${i}"${i === ci ? ' selected' : ''}>${esc(cycles[i].name || `사이클 ${i + 1}`)}</option>`).join('')}</select>`
             : '';
-        // '새 액션을 목록에 넣기'를 끄면 액션 탭에만 만든다(트리거의 '액션 하나 실행'·재시도에서만 부를 액션).
+        // '새 액션을 목록에 추가'를 끄면 액션 탭에만 만든다(트리거의 '액션 하나 실행'·재시도에서만 부를 액션).
         // 꺼 둔 것을 잊지 않게 이 줄 전체가 경고로 바뀐다.
         const placing = s.place_new_actions !== false;
-        const toggle = `<label class="home-order-place"><input type="checkbox" id="home-order-place" ${placing ? 'checked' : ''} onchange="api.setActionPlacement(this.checked)"> 새 액션을 목록에 넣기</label>`;
+        const toggle = `<label class="home-order-place"><input type="checkbox" id="home-order-place" ${placing ? 'checked' : ''} onchange="api.setActionPlacement(this.checked)"> 새 액션을 목록에 추가</label>`.replace('<label ', '<label data-tip="add.place" ');
         where.classList.toggle('is-warning', !placing);
         // 한 목록(frontend/onelist.js): 매크로 전체를 위에서 아래로. 보기만 하고, 줄을 누르면 고치는 자리(사이클·전체 실행 탭)로 간다.
         const OL = (typeof window !== 'undefined' && window.OrnelOneList) || null;
         const model = OL ? OL.buildOneList(s, this) : null;
-        // 새 액션이 들어갈 사이클이 실행 흐름에 없으면 만들어도 실행되지 않는다 - 그 자리에서 말한다.
+        // 새 액션을 추가할 사이클이 실행 흐름에 없으면 만들어도 실행되지 않는다 - 그 자리에서 말한다.
         const lost = model && model.drawable && model.target && !model.target.placed && !model.target.triggered
             ? ` <b class="home-order-lost">⚠ 이 사이클은 실행 순서에 없어 실행되지 않습니다.</b>` : '';
         // 되풀이 사이클 뒤에 줄을 넣는 길(10차 b): 새 액션은 늘 사이클 '안' 끝에 들어가므로, 사이클 뒤에 빈 사이클을 만들어 그리로 보낸다.
         const targetRepeats = !!(model && model.target && model.target.repeat);
         const after = model && model.hasContent
-            ? ` <button type="button" class="btn btn-ghost btn-sm" onclick="api.addBoxAfterTarget()" title="이 사이클 바로 뒤에 빈 사이클을 만들어 새 액션을 그곳에 넣습니다${targetRepeats ? ' — 되풀이가 끝난 뒤에 넣을 때' : ''}">＋ 이 사이클 뒤에 새 사이클</button>`
+            ? ` <button type="button" class="btn btn-ghost btn-sm" onclick="api.addBoxAfterTarget()" title="이 사이클 뒤에 새 사이클을 만들고, 새 액션을 새 사이클에 추가합니다${targetRepeats ? ' — 반복이 끝난 뒤에 추가할 때' : ''}">＋ 다음 사이클 추가</button>`
             : '';
-        const repeatNote = targetRepeats ? ` <span class="home-order-lost">이 사이클은 되풀이되므로 여기 추가한 줄도 함께 반복됩니다. 되풀이가 끝난 뒤에 넣으려면 ‘＋ 이 사이클 뒤에 새 사이클’을 누르세요.</span>` : '';
+        const repeatNote = targetRepeats ? ` <span class="home-order-lost">이 사이클은 반복됩니다. 새 액션도 함께 반복됩니다.</span>` : '';
         where.innerHTML = placing
             // 문장마다 <span>으로 감싼다 - 단추 사이에 끼면 🌐 영어 사전(i18n.js)이 문장 통째로 옮기지 못한다.
-            ? `${toggle} <span>새로 만든 액션은 <b>'${name}'</b> 맨 끝에 들어갑니다.</span>${pick}${after}${repeatNote}${lost} <span>줄을 누르면 바로 고치고, ↑↓로 순서를 바꿉니다(붙여넣기·알림 등은 이 자리에서 편집 창이 열립니다). <b>한 줄만 되풀이</b>하려면 그 줄의 🔁${OL && OL.canPickMany(model) ? ', 여러 줄은 목록 아래 ‘🔁 여러 줄 묶어 되풀이’를 누르세요' : '를 누르세요'}.</span>`
-            : `${toggle} <span>⚠ 지금은 새 액션을 <b>목록에 넣지 않고</b> 액션 탭에만 만듭니다 — 트리거의 '액션 하나 실행'이나 재시도에서 고르세요. 다 만들었으면 다시 켜세요.</span>`;
+            ? `${toggle}${pick}${after}${repeatNote}${lost}`
+            : `${toggle} <span>⚠ 새 액션을 액션 관리 탭에만 저장합니다. 이 목록에는 추가되지 않아 실행되지 않습니다.</span>`;
         if (!model) { list.innerHTML = ''; return; }
         this._homeListModel = model;
         // 내용이 있는 매크로를 열면 목록이 먼저 보이게 액션 추가 단추들 위로 올린다 - 맨 아래라 스크롤해야 보였다
         // (2026-11-14 처음 쓰는 사람 시험 5차). 빈 새 매크로는 단추가 먼저다. 자리만 바꾼다(style.css .action-groups.has-macro).
         list.closest?.('.action-groups')?.classList.toggle('has-macro', model.hasContent);
         this._syncHomeAdd(model.hasContent, s.opened_seq);
+        // 한 화면의 주 단추는 하나: 빈 매크로에서는 화면 녹화, 액션이 있으면 매크로 시작.
+        [['btn-record', !model.hasContent], ['btn-start', model.hasContent]].forEach(([id, main]) => {
+            const btn = document.getElementById(id);
+            btn?.classList?.toggle('btn-primary', main);
+            btn?.classList?.toggle('btn-secondary', !main);
+        });
         const title = document.getElementById('home-panel-title');
         if (title) {
             const file = String(this.currentFilename || '').replace(/\.(json|ams)$/i, '');
-            title.textContent = model.hasContent ? (file ? `지금 매크로: ${file}` : '지금 매크로') : '액션 추가';
+            title.textContent = model.hasContent ? (file ? `현재 매크로: ${file}` : '현재 매크로') : '액션 추가';
         }
         // 여러 줄 묶어 되풀이: 고르는 중이면(this._homePick) 줄마다 체크칸. 고른 사이클이 사라졌으면 고른 것만 비운다.
         if (this._homePick) {
@@ -2415,10 +2578,10 @@ class ApiClient {
         else if (act === 'transfer') {
             const note = this._homeTransferNote(num('ci'), num('to'));
             this._homeListEdit('cycle/step/transfer', { cycle_index: num('ci'), step_index: num('raw'),
-                to_cycle_index: num('to'), to_end: btn.dataset.end === '1' }, 'moved', '줄을 옮기지 못했습니다.', note ? () => note : null);
+                to_cycle_index: num('to'), to_end: btn.dataset.end === '1' }, 'moved', '줄을 이동하지 못했습니다.', note ? () => note : null);
         } else if (act === 'split') {
-            this._homeListEdit('cycle/split', { cycle_index: num('ci'), step_index: num('raw') }, 'split', '사이클을 나누지 못했습니다.',
-                res => `사이클을 나눴습니다. ${res.note || '새 사이클의 ‘반복·대기 고치기’에서 이 부분만 되풀이하도록 설정하세요.'}`);
+            this._homeListEdit('cycle/split', { cycle_index: num('ci'), step_index: num('raw') }, 'split', '사이클을 분리하지 못했습니다.',
+                res => `사이클을 분리했습니다. ${res.note || '새 사이클의 ‘반복·대기 수정’에서 이 부분만 반복하도록 설정하세요.'}`);
         } else if (act === 'rename') {
             this._homeListRename(btn, num('ci'));
         } else if (act === 'repeat-row') {
@@ -2429,7 +2592,7 @@ class ApiClient {
             if (OL && OL.pickRange(this._homeListModel, one)) this._homePickSet(one, '.ol-pick-count');
             else this._homeListRepeatRow(num('ci'), num('raw'));
         } else if (act === 'merge') {
-            this._homeListEdit('cycle/merge', { cycle_index: num('ci') }, 'merged', '사이클을 합치지 못했습니다.', () => '위 사이클과 합쳤습니다.');
+            this._homeListEdit('cycle/merge', { cycle_index: num('ci') }, 'merged', '사이클을 병합하지 못했습니다.', () => '위 사이클과 병합했습니다.');
         } else if (act === 'move-flow') this.moveGlobalItem(num('index'), num('dir'));
         else if (act === 'edit-cond') this.openEditConditionModal(num('cond'));
         else if (act === 'add-wait' || act === 'add-branch') this._homeListAddTrigger(num('ci'), act === 'add-branch');
@@ -2467,7 +2630,7 @@ class ApiClient {
             await this.notify((res && res.message) || failTitle, failTitle);
             return null;
         }
-        if (toast) this.showToast(toast(res), { actionLabel: '↩ 되돌리기', onAction: () => this.undo('cycle') });
+        if (toast) this.showToast(toast(res), { actionLabel: '↩ 실행 취소', onAction: () => this.undo('cycle') });
         return res;
     }
 
@@ -2495,7 +2658,7 @@ class ApiClient {
             const name = input.value.trim();
             if (save && name && name !== old) {
                 const res = await this.post('cycle/edit', { cycle_index: cycleIndex, name }, { tab: 'cycle' });
-                if (!res || res.status === 'error') await this.notify((res && res.message) || '이름을 바꾸지 못했습니다.', '이름 고치기');
+                if (!res || res.status === 'error') await this.notify((res && res.message) || '이름을 변경하지 못했습니다.', '이름 수정');
             }
             this.renderHomeOrder(this.appState);
         };
@@ -2544,7 +2707,7 @@ class ApiClient {
         req.loop_count = times;
         const name = String(pick.name || '').trim();
         if (name) req.name = name;
-        const title = cur.rows.length > 1 ? '여러 줄 묶어 되풀이' : '이 줄만 되풀이';
+        const title = cur.rows.length > 1 ? '여러 줄 묶어 반복' : '이 줄만 반복';
         this._homePickBusy = true;
         let res;
         try { res = await this.post('cycle/isolate', req, { tab: 'cycle' }); } finally { this._homePickBusy = false; }
@@ -2554,10 +2717,10 @@ class ApiClient {
         }
         this._homePickSet(null);
         await this.getAppState();
-        const what = res.count > 1 ? `고른 ${res.count}줄을` : '이 줄을';
+        const what = res.count > 1 ? `선택한 ${res.count}줄을` : '이 줄을';
         const cycleIndex = res.cycle_index;
-        this.showToast(`${what} ${times}번 되풀이합니다.${res.note ? ` ${res.note}` : ''}`, {
-            actionLabel: '↩ 되돌리기', onAction: () => this.undo('cycle'),
+        this.showToast(`${what} ${times}번 반복합니다.${res.note ? ` ${res.note}` : ''}`, {
+            actionLabel: '↩ 실행 취소', onAction: () => this.undo('cycle'),
             // 기다리는 시간·바퀴 사이 쉬기는 원래 '사이클 실행 설정' 창에서 - 그 사이 자리가 바뀌었을 수 있어 사이클 번호로 다시 찾는다
             moreLabel: '자세히', onMore: () => {
                 const at = (this.appState?.global_sequence || []).findIndex(it => it && (it.type || 'cycle') === 'cycle' && it.cycle_index === cycleIndex);
@@ -2569,7 +2732,7 @@ class ApiClient {
     /** 🔁 이 줄만 되풀이의 예전 길(고를 수 없는 사이클일 때만): 서버가 그 줄을 따로 사이클로 나누고(이미 혼자면 그대로),
      *  이어서 그 사이클의 반복 창을 '횟수 지정'으로 연다. 보통은 위의 막대(_homePickDone)로 간다. */
     async _homeListRepeatRow(cycleIndex, rawIndex) {
-        const title = '이 줄만 되풀이';
+        const title = '이 줄만 반복';
         const res = await this.post('cycle/isolate', { cycle_index: cycleIndex, step_index: rawIndex }, { tab: 'cycle' });
         if (!this._requestSucceeded(res, 'isolated')) {
             await this.notify((res && res.message) || `${title}를 하지 못했습니다.`, title);
@@ -2577,7 +2740,7 @@ class ApiClient {
         }
         if (res.changed) {
             await this.getAppState();           // 창이 새 사이클의 줄을 읽도록 나뉜 뒤의 상태를 먼저 받는다
-            this.showToast('이 줄을 따로 사이클로 나눴습니다. 되풀이 횟수를 정하세요. 창을 취소해도 나눈 상태는 남으며, 원래대로 돌리려면 ↩ 되돌리기를 누르세요.', { actionLabel: '↩ 되돌리기', onAction: () => this.undo('cycle') });
+            this.showToast('이 액션을 새 사이클로 분리했습니다. 반복 횟수를 정하세요. 창을 취소해도 분리한 상태가 유지되며, 되돌리려면 ↩ 실행 취소를 누르세요.', { actionLabel: '↩ 실행 취소', onAction: () => this.undo('cycle') });
         }
         this.openCycleStepModal(res.sequence_index, null, true);
         // '바꾼 것이 없나'의 기준은 창이 뜬 직후에 잡힌다(_modalBaseline - MutationObserver). 그 전에 '횟수 지정 · 2'로 채우면 기준이
@@ -2604,11 +2767,11 @@ class ApiClient {
         if ((from.window || '') !== (to.window || '')) {
             parts.push(to.window ? `이제 ‘창 안에서: ${to.window}’로 실행됩니다` : `이제 ‘창 안에서: ${from.window}’ 밖에서 실행됩니다`);
         }
-        if ((from.repeat || '') !== (to.repeat || '')) parts.push(`되풀이는 ${from.repeat || '한 번'} → ${to.repeat || '한 번'}`);
-        return parts.length ? `줄을 ‘${to.name}’ 사이클로 옮겼습니다 — ${parts.join(', ')}.` : '';
+        if ((from.repeat || '') !== (to.repeat || '')) parts.push(`반복은 ${from.repeat || '한 번'} → ${to.repeat || '한 번'}`);
+        return parts.length ? `줄을 ‘${to.name}’ 사이클로 이동했습니다 — ${parts.join(', ')}.` : '';
     }
 
-    /** ⏳ 기다리기 넣기 / 🔀 갈림길 넣기: 사이클 탭의 트리거 추가 창을 그대로 쓴다(넣을 자리도 그 창에서 고른다). */
+    /** ⏳ 조건 대기 추가 / 🔀 조건 분기 추가: 사이클 탭의 트리거 추가 창을 그대로 쓴다(넣을 자리도 그 창에서 고른다). */
     _homeListAddTrigger(cycleIndex, branch) {
         if (!this.appState?.cycles?.[cycleIndex]) return;
         const sel = document.getElementById('cycle-select');
@@ -2626,22 +2789,22 @@ class ApiClient {
         if (step && step.type === 'trigger') {
             const { cond, ci } = this.triggerIssues(step, 'cycle', s);
             const name = cond ? this.conditionDisplayName(cond, ci) : '없는 조건';
-            if (step.check_once) return `🔀 갈림길: ${name}`;
+            if (step.check_once) return `🔀 조건 분기: ${name}`;
             // 시간 조건은 이름 대신 언제까지인지를 말한다("⏳ 매일 09:00까지 기다리기") - 이름은 '조건 1'일 때가 많다.
             if (cond && cond.cond_type === 'time') {
                 const t = String(cond.scheduled_time || '00:00:00').replace(/^(\d{1,2}:\d{2}):00$/, '$1');
-                return `⏳ ${cond.time_mode === 'daily' ? `${ApiClient.weekdayLabel(cond.weekdays)} ${t}` : `${cond.scheduled_date || '날짜 없음'} ${t}`}까지 기다리기`;
+                return `⏳ ${cond.time_mode === 'daily' ? `${ApiClient.weekdayLabel(cond.weekdays)} ${t}` : `${cond.scheduled_date || '날짜 없음'} ${t}`}까지 대기`;
             }
-            return `⏳ 기다리기: ${name}`;
+            return `⏳ 조건 대기: ${name}`;
         }
         if (step && step.type === 'variable_edit') return `🔢 ${this.describeVarStep(step)}`;
         const aid = typeof step === 'string' ? step : step && step.action_id;
         const action = aid && s.actions ? s.actions[aid] : null;
         if (!action) return '없는 액션';
         if (action.type === 'window_ctl' && action.op === 'wait') {
-            // '창 뜨기 기다리기 — ⏳ 창이 뜰 때까지 기다리기 · …'처럼 같은 말이 겹치지 않게 하는 일만 적는다. 이름을 바꿨으면 앞에 붙인다.
+            // '창 표시 대기 — ⏳ 창 표시 대기 · …'처럼 같은 말이 겹치지 않게 하는 일만 적는다. 이름을 바꿨으면 앞에 붙인다.
             const text = `⏳ ${this._windowWaitText(action)}`;
-            const auto = /^(창 뜨기 기다리기|창 크기·위치 조절)( \d+)?$/.test(action.name || '');
+            const auto = /^(창 표시 대기|창 뜨기 기다리기|창 크기·위치 조절)( \d+)?$/.test(action.name || '');
             return action.name && !auto ? `${action.name} — ${text}` : text;
         }
         const { typeLabel, details } = this.describeAction(action);
@@ -2654,10 +2817,10 @@ class ApiClient {
         const who = action.title_pattern || action.process_name || '대상 미지정';
         let secs = this._pyFloat(action.timeout ?? 10) * this._engineUnitSeconds(action.timeout_unit);
         if (!Number.isFinite(secs) || secs <= 0) secs = 10;
-        return `‘${who}’ 창이 뜰 때까지 (최대 ${this._fmtSeconds(Math.min(secs, 600))})`;
+        return `‘${who}’ 창이 표시될 때까지 (최대 ${this._fmtSeconds(Math.min(secs, 600))})`;
     }
 
-    /** ⏳ N초 기다리기: 새 줄을 만들지 않고 새 액션이 들어갈 사이클의 **마지막 줄 '그다음 대기'에 더한다**(AI 간단 단계의 wait·
+    /** ⏳ 대기 시간 설정: 새 줄을 만들지 않고 새 액션을 추가할 사이클의 **마지막 줄 '그다음 대기'에 더한다**(AI 간단 단계의 wait·
      *  간단 모드의 기다리기와 같은 규칙) - 그래서 그 줄을 옮기면 기다림도 함께 옮겨진다. 줄이 없으면 거절한다(서버도 거절한다). */
     async addSecondsWait() {
         const s = this.appState;
@@ -2665,7 +2828,7 @@ class ApiClient {
         const steps = s?.cycles?.[ci]?.actions;
         const MARKERS = new Set(['trigger_end', 'record_group_start', 'record_group_end']);
         if (!steps || !steps.some(st => !(st && MARKERS.has(st.type)))) {
-            await this.notify('아직 줄이 없습니다. 기다리기는 바로 앞 줄 뒤에 붙으므로 먼저 액션을 하나 추가하세요.', '⏳ N초 기다리기');
+            await this.notify('아직 줄이 없습니다. 대기는 바로 앞 줄 뒤에 붙으므로 먼저 액션을 하나 추가하세요.', '⏳ 대기 시간 설정');
             return;
         }
         const boxName = s.cycles[ci].name || `사이클 ${ci + 1}`;
@@ -2675,8 +2838,8 @@ class ApiClient {
         let afterRepeat = false;
         if (repeats) {
             afterRepeat = await this.confirmDialog(
-                `‘${boxName}’는 되풀이하는 사이클입니다. 언제 기다릴까요?\n\n• 되풀이가 다 끝난 뒤 한 번: 마지막 바퀴가 끝나고 다음 사이클로 가기 전에 한 번만\n• 바퀴마다: 이 사이클의 마지막 줄 뒤에 매번`,
-                { title: '⏳ N초 기다리기', okText: '되풀이가 다 끝난 뒤 한 번', cancelText: '바퀴마다' });
+                `‘${boxName}’는 반복하는 사이클입니다. 언제 대기할까요?\n\n• 반복이 다 끝난 뒤 한 번: 마지막 회차가 끝나고 다음 사이클로 가기 전에 한 번만\n• 회차마다: 이 사이클의 마지막 줄 뒤에 매번`,
+                { title: '⏳ 대기 시간 설정', okText: '반복이 다 끝난 뒤 한 번', cancelText: '회차마다' });
         }
         const lastStep = [...steps].reverse().find(st => st && !MARKERS.has(st.type));
         const lastAction = lastStep?.action_id ? s.actions?.[lastStep.action_id] : null;
@@ -2684,22 +2847,22 @@ class ApiClient {
             ? this._pyFloat(lastStep.interval ?? 1) * this._engineUnitSeconds(lastStep.interval_unit) : NaN;
         const current = afterRepeat ? Number(items[0].after_loop_wait || 0) : nowSecs;
         const raw = await this.promptInput({
-            title: '⏳ N초 기다리기',
+            title: '⏳ 대기 시간 설정',
             message: afterRepeat
-                ? `‘${boxName}’ 되풀이가 다 끝난 뒤 몇 초 기다릴까요?${current > 0 ? ` 지금은 ${this._fmtSeconds(current)}입니다.` : ''}`
-                : `‘${boxName}’의 마지막 줄${lastAction?.name ? ` ‘${lastAction.name}’` : ''}이 끝난 뒤 몇 초 기다릴까요?${Number.isFinite(current) ? ` 지금은 ${this._fmtSeconds(current)}입니다(줄마다 기본 1초).` : ''} 입력한 시간으로 적용되며, 그 줄을 옮기면 대기 시간도 함께 이동합니다.`,
-            label: '새로 정할 시간(초)', value: '2', okText: '이 시간으로 정하기',
+                ? `‘${boxName}’ 반복이 다 끝난 뒤 몇 초 대기할까요?${current > 0 ? ` 지금은 ${this._fmtSeconds(current)}입니다.` : ''}`
+                : `‘${boxName}’의 마지막 줄${lastAction?.name ? ` ‘${lastAction.name}’` : ''}이 끝난 뒤 몇 초 대기할까요?${Number.isFinite(current) ? ` 지금은 ${this._fmtSeconds(current)}입니다(줄마다 기본 1초).` : ''} 입력한 시간으로 적용되며, 줄을 이동하면 대기 시간도 함께 이동합니다.`,
+            label: '새로 정할 시간(초)', value: '2', okText: '이 시간으로 설정',
         });
         if (raw === null || raw === undefined) return;
         const seconds = Number(String(raw).trim().replace(/\s*초$/, ''));
         if (!Number.isFinite(seconds) || seconds <= 0) {
-            await this.notify('기다릴 시간은 0보다 큰 숫자(초)로 적어 주세요.', '⏳ N초 기다리기');
+            await this.notify('대기 시간은 0보다 큰 숫자(초)로 입력해 주세요.', '⏳ 대기 시간 설정');
             return;
         }
-        await this._homeListEdit('cycle/step/add_wait', { cycle_index: ci, seconds, after_repeat: afterRepeat }, 'updated', '기다리기를 넣지 못했습니다.',
+        await this._homeListEdit('cycle/step/add_wait', { cycle_index: ci, seconds, after_repeat: afterRepeat }, 'updated', '대기를 추가하지 못했습니다.',
             res => res.after_repeat
-                ? `‘${res.cycle_name || boxName}’ 되풀이가 다 끝난 뒤 ${this._fmtSeconds(Number(res.seconds))} 기다립니다.`
-                : `‘${res.action_name || '마지막 줄'}’ 뒤에 ${this._fmtSeconds(Number(res.seconds))} 기다립니다.`);
+                ? `‘${res.cycle_name || boxName}’ 반복이 다 끝난 뒤 ${this._fmtSeconds(Number(res.seconds))} 대기합니다.`
+                : `‘${res.action_name || '마지막 줄'}’ 뒤에 ${this._fmtSeconds(Number(res.seconds))} 대기합니다.`);
     }
 
     /** 트리거의 짝 trigger_end 자리(없으면 트리거 자리). 트리거가 스텝을 감싸도 깊이를 세어 찾는다. */
@@ -2734,13 +2897,13 @@ class ApiClient {
         await this.setActionPlacement(false);
         document.querySelector('.nav-item[data-tab="home"]')?.click();
         setTimeout(() => document.getElementById('home-order')?.scrollIntoView({ block: 'center' }), 50);
-        this.showToast('홈에서 만드는 새 액션은 목록에 넣지 않습니다. 다 만들었으면 홈의 넣은 순서에 있는 \'새 액션을 목록에 넣기\'를 다시 켜세요.');
+        this.showToast('홈에서 만드는 새 액션은 목록에 추가하지 않습니다. 다 만들었으면 홈의 액션 목록에 있는 \'새 액션을 목록에 추가\'를 다시 켜세요.');
     }
 
     async setActionPlacement(place) {
         const res = await this.post('actions/placement', { place: !!place });
         if (!this._requestSucceeded(res, 'ok')) {
-            await this.reportRequestFailure(res, '설정 실패', '새 액션을 넣을지 바꾸지 못했습니다.');
+            await this.reportRequestFailure(res, '설정 실패', '새 액션을 추가할지 변경하지 못했습니다.');
             await this.getAppState();
         }
     }
@@ -2802,7 +2965,7 @@ class ApiClient {
         const isOpen = () => getComputedStyle(modal).display !== 'none';
         if (!isOpen()) { await this._finishNewActionPick(); return; }
         const ok = modal.querySelector('.modal-footer .btn-primary');
-        if (ok) ok.innerText = '만들어서 고르기';
+        if (ok) ok.innerText = '만들어서 선택';
         // 만들기 창이 닫히면(만들었든 취소했든) 트리거 창으로 돌아간다. 🌐 웹페이지 고르기는 창을 잠시 내릴 뿐이다.
         const watch = new MutationObserver(() => {
             if (isOpen() || this._webPicking) return;
@@ -2846,7 +3009,7 @@ class ApiClient {
         document.getElementById(p.selectId)?.focus?.();
         const name = this.appState?.actions?.[p.createdId]?.name || '새 액션';
         // '사이클'·'트리거'는 처음 쓰는 사람이 모르는 말이었다(2026-11-22 11차 b).
-        this.showToast(`‘${name}’을(를) 만들어 골랐습니다 — 목록 줄로는 넣지 않고 여기서만 씁니다. 이 창을 저장해야 반영됩니다.`);
+        this.showToast(`‘${name}’을(를) 만들어 선택했습니다 — 액션 목록에는 추가하지 않고 여기서만 사용합니다. 이 창을 저장해야 반영됩니다.`);
     }
 
     selectHomeOrderCycle(value) {
@@ -2857,15 +3020,15 @@ class ApiClient {
         this.post('cycle/select', { cycle_index: i });
     }
 
-    /** ＋ 이 사이클 뒤에 새 사이클 - 새 액션이 들어갈 사이클 바로 뒤에 빈 사이클을 만들고 그리로 넣게 한다(서버 cycle/add_after). */
+    /** ＋ 다음 사이클 추가 - 새 액션을 추가할 사이클 바로 뒤에 빈 사이클을 만들고 그리로 넣게 한다(서버 cycle/add_after). */
     async addBoxAfterTarget() {
         const ci = this.appState?.current_cycle_idx;
         if (!Number.isInteger(ci)) return;
         await this._homeListEdit('cycle/add_after', { cycle_index: ci }, 'added', '새 사이클을 만들지 못했습니다.',
-            res => `새 사이클 ‘${res.name}’을(를) 만들었습니다. 이제 새 액션은 여기에 들어갑니다.`);
+            res => `새 사이클 ‘${res.name}’을(를) 만들었습니다. 이제 새 액션은 이 사이클에 추가됩니다.`);
     }
 
-    /** 홈으로 돌아오면, 홈에서 보던 '새 액션이 들어갈 사이클'로 되돌린다(같은 매크로·같은 사이클 수일 때만). */
+    /** 홈으로 돌아오면, 홈에서 보던 '새 액션을 추가할 사이클'로 되돌린다(같은 매크로·같은 사이클 수일 때만). */
     _restoreHomeTarget() {
         const t = this._homeTarget, s = this.appState;
         if (!t || !s || t.seq !== s.opened_seq || t.n !== (s.cycles || []).length) return;
@@ -2886,13 +3049,13 @@ class ApiClient {
         const nextIdx = steps.findIndex((st, i) => i > firstIdx && idOf(st));
         if (!(first && first.type === 'launch' && nextIdx > 0)) return this.quickBindWindow(ci);
         const ok = await this.confirmDialog(
-            `맨 앞 ‘${first.name || '프로그램 실행'}’은(는) 창을 여는 줄이라, 함께 묶으면 시작할 때 그 창이 아직 없어 멈춥니다.\n\n`
-            + '그 다음 줄부터 사이클을 나눠, 나눈 사이클만 그 창 안에서 하게 할까요?',
-            { title: '🪟 창 안에서만 입력하게', okText: '나눠서 묶기', cancelText: '취소' });
+            `맨 앞 ‘${first.name || '프로그램 실행'}’은(는) 창을 여는 줄이라, 함께 연결하면 시작할 때 창이 없어 정지합니다.\n\n`
+            + '다음 액션부터 새 사이클로 분리하고, 새 사이클만 창에 연결할까요?',
+            { title: '🪟 창 안에서만 입력하게', okText: '분리해서 묶기', cancelText: '취소' });
         if (!ok) return;
         const res = await this.post('cycle/split', { cycle_index: ci, step_index: nextIdx });
         if (res?.status !== 'split' || !Number.isInteger(res.index)) {
-            await this.reportRequestFailure(res, '🪟 창 안에서', '사이클을 나누지 못했습니다.');
+            await this.reportRequestFailure(res, '🪟 창 안에서', '사이클을 분리하지 못했습니다.');
             return;
         }
         await this.getAppState();
@@ -2931,9 +3094,9 @@ class ApiClient {
         if (!stale.length) return;
         const { c, ci } = stale[0];
         const ok = await this.confirmDialog(
-            `프로그램을 ‘${exe(before.path)}’에서 ‘${exe(after.path)}’(으)로 바꿨습니다. 그런데 사이클 ‘${c.name || ci + 1}’은(는) 아직 `
-            + `‘${c.window_binding.title_pattern}’ 창 안에서만 누르고 입력합니다 — 그대로 두면 새 프로그램 창을 못 찾아 멈춥니다.\n\n새 프로그램 창에 맞게 바꿀까요?`,
-            { title: '🪟 창 안에서도 바꿀까요?', okText: '창 이름 바꾸기', cancelText: '그대로 두기' });
+            `프로그램을 ‘${exe(before.path)}’에서 ‘${exe(after.path)}’(으)로 변경했습니다. 그런데 사이클 ‘${c.name || ci + 1}’은(는) 아직 `
+            + `‘${c.window_binding.title_pattern}’ 창 안에서만 누르고 입력합니다 — 그대로 두면 새 프로그램 창을 찾지 못해 정지합니다.\n\n새 프로그램 창에 맞게 변경할까요?`,
+            { title: '🪟 창 안에서도 변경할까요?', okText: '창 이름 변경', cancelText: '그대로 두기' });
         if (!ok) return;
         await this.quickBindWindow(ci, { launch: after, dropProcess: true });
     }
@@ -2950,16 +3113,16 @@ class ApiClient {
         }
         const guess = (dropProcess ? '' : wb.title_pattern) || this._guessWindowTitle(launch);
         const answer = await this.promptInput({
-            title: '🪟 어느 창 안에서만 할까요?',
-            message: `‘${cycle.name || '이 사이클'}’의 클릭·입력을 이 창 안에서만 합니다 — 다른 창이 앞에 와도 엉뚱한 곳에 써지지 않습니다.\n`
-                + '창 제목에 들어 있는 낱말을 적으세요(예: 메모장 → ‘제목 없음 - 메모장’이 잡힙니다). 영어 Windows에서도 쓰려면 ‘메모장|Notepad’처럼 이어 적습니다.',
-            label: '창 제목에 들어 있는 낱말', value: guess, placeholder: '예: 메모장', okText: '정하기',
-            extraText: '자세한 설정…', extraValue: '__more__',
+            title: '🪟 어느 창 안에서만 실행할까요?',
+            message: `‘${cycle.name || '이 사이클'}’의 클릭·입력을 이 창 안에서만 합니다 — 다른 창이 앞에 와도 잘못된 위치에 입력되지 않습니다.\n`
+                + '창 제목에 포함된 단어를 입력하세요(예: 메모장 → ‘제목 없음 - 메모장’을 찾습니다). 영어 Windows에서도 사용하려면 ‘메모장|Notepad’처럼 | 기호로 구분해 입력합니다.',
+            label: '창 제목에 포함된 단어', value: guess, placeholder: '예: 메모장', okText: '정하기',
+            extraText: '자세한 설정', extraValue: '__more__',
         });
         if (answer === null) return;
         if (answer === '__more__') return this.openBoxWindowSetting(ci);
         const title = String(answer || '').trim();
-        if (!title) { await this.notify('창 제목에 들어 있는 낱말을 적어 주세요.', '🪟 창 안에서'); return; }
+        if (!title) { await this.notify('창 제목에 포함된 단어를 입력해 주세요.', '🪟 창 안에서'); return; }
         if (!await this.enableWindowBindingFeature()) return;
         // 프로그램을 바꿔 다시 정할 때는 옛 프로그램 이름(예: notepad.exe)을 지운다 - 남으면 새 창을 영영 못 찾는다(19차 b).
         const edit = { cycle_index: ci, window_binding: { ...wb, enabled: true, title_pattern: title, ...(dropProcess ? { process_name: '' } : {}) } };
@@ -2969,7 +3132,7 @@ class ApiClient {
             await this.reportRequestFailure(res, '🪟 창 안에서', '창을 정하지 못했습니다.');
             return;
         }
-        this.showToast(`🪟 ‘${title}’ 창 안에서만 누르고 입력합니다. 프로그램 이름·창 위치 맞추기 같은 자세한 것은 그 사이클의 🔧 속성에서.`);
+        this.showToast(`🪟 ‘${title}’ 창 안에서만 누르고 입력합니다. 프로그램 이름·창 위치 맞추기 같은 세부 설정은 사이클의 🔧 속성에서 변경하세요.`);
     }
 
     async openBoxWindowSetting(ci) {
@@ -2994,7 +3157,7 @@ class ApiClient {
         this.appSettings = res.settings;
         this.applyAppSettings();
         // 창을 열기만 했는데 '켰습니다'라 프로그램 전체 설정이 바뀐 줄 알았다(2026-11-22 14차 b) - 칸을 보이게 했을 뿐이라고 말한다.
-        this.showToast("🪟 '창 안에서' 칸을 보이게 했습니다 — 창 제목을 정하고 저장해야 이 사이클에 적용됩니다(⚙️ 설정 → 일반에서 칸을 다시 감출 수 있습니다).");
+        this.showToast("🪟 '창 안에서' 칸을 표시했습니다 — 창 제목을 정하고 저장해야 이 사이클에 적용됩니다(⚙️ 설정 → 일반에서 칸을 다시 감출 수 있습니다).");
         return true;
     }
 
@@ -3062,16 +3225,16 @@ class ApiClient {
         let details = '';
         const coords = action.coords || [];
         if (action.type === 'single' && coords.length >= 1) {
-            typeLabel = action.double === true ? '더블클릭' : '단일 좌클릭';
+            typeLabel = action.double === true ? '더블클릭' : '좌클릭';
             details = `(${coords[0][0]}, ${coords[0][1]})`;
         } else if (action.type === 'right' && coords.length >= 1) {
-            typeLabel = '단일 우클릭';
+            typeLabel = '우클릭';
             details = `(${coords[0][0]}, ${coords[0][1]})`;
         } else if (action.type === 'middle' && coords.length >= 1) {
             typeLabel = '휠 클릭';
             details = `(${coords[0][0]}, ${coords[0][1]})`;
         } else if (action.type === 'record') {
-            typeLabel = '화면녹화';
+            typeLabel = '화면 녹화';
             details = `${coords.length}개 좌표`;
             const spd = Number(action.playback_speed || 1);
             if (spd !== 1) details += ` · ${spd}배속`;
@@ -3091,36 +3254,36 @@ class ApiClient {
             typeLabel = '스크롤 아래로';
             details = coords.length > 0 ? `(${coords[0][0]}, ${coords[0][1]})` : '';
         } else if (action.type === 'key_down') {
-            typeLabel = '키보드 입력';
+            typeLabel = '키보드';
             // 조합키까지 보인다 - 예전엔 Ctrl+S가 '키: s'로만 보여 Ctrl이 저장됐는지 불안했다(2026-11-08 처음 쓰는 사람 시험).
             details = `키: ${ApiClient.keyComboLabel(action.key, action.modifiers)}`;
         } else if (action.type === 'paste') {
-            typeLabel = '📋 붙여넣기';
+            typeLabel = '📋 텍스트 붙여넣기';
             if (action.source === 'file') {
                 const path = action.path || '';
                 // 경로가 길면 파일 이름만 보여준다 - 카드 한 줄을 경로가 다 먹으면
                 // 정작 어느 액션인지가 안 보인다.
-                const short = path.length > 34 ? '…' + path.slice(-32) : path;
+                const short = path;
                 details = `파일 ${short || '경로 미지정'}`;
             } else {
                 // 줄바꿈은 ↵로 보인다 - 글 끝에 줄바꿈을 넣었는지 목록에서 알 수 없었다(2026-11-22 처음 쓰는 사람 시험 14차 a).
                 const text = (action.text || '').replace(/\r?\n/g, '↵').replace(/[ \t]+/g, ' ').trim();
-                const short = text.length > 30 ? text.slice(0, 30) + '…' + (text.endsWith('↵') ? '↵' : '') : text;
-                details = short ? `"${short}"` : '글자 미지정';
+                const short = ApiClient.shownText(text);
+                details = short ? `"${short}"` : '텍스트 미지정';
             }
         } else if (action.type === 'ui_element') {
-            typeLabel = action.op === 'set_value' ? '🧩 앱 입력칸 값 넣기' : '🧩 앱 요소 누르기';
+            typeLabel = action.op === 'set_value' ? '🧩 앱 입력란에 값 입력' : '🧩 앱 요소 조작';
             const role = action.element_role || '요소';
             details = action.element_name ? `${role} '${action.element_name}'`
                 : (action.element_id ? `${role} (ID ${action.element_id})` : '대상 미지정');
             if (action.op === 'set_value') {
                 const text = (action.value || '').replace(/\s+/g, ' ').trim();
-                details += text ? ` ← "${text.length > 20 ? text.slice(0, 20) + '…' : text}"` : ' ← 빈 값';
+                details += text ? ` ← "${ApiClient.shownText(text)}"` : ' ← 빈 값';
             }
         } else if (action.type === 'close_window') {
             typeLabel = '🪟 창 닫기';
             if (action.target === 'foreground') {
-                details = '지금 맨 앞에 있는 창';
+                details = '현재 맨 앞에 있는 창';
             } else if (action.target === 'bound') {
                 details = '이 사이클에 연결된 창';
             } else {
@@ -3130,11 +3293,11 @@ class ApiClient {
                 details = parts.join(' · ') || '대상 미지정';
             }
         } else if (action.type === 'capture_value') {
-            typeLabel = '📥 값 담기';
+            typeLabel = '📥 변수에 값 저장';
             const sourceLabels = {
                 clipboard: '클립보드',
-                screen_text: '화면 글자(OCR)',
-                timestamp: '지금 시각',
+                screen_text: '화면 텍스트(OCR)',
+                timestamp: '현재 시각',
                 literal: '직접 입력',
                 qr: 'QR 코드',
                 barcode: '바코드',
@@ -3147,58 +3310,57 @@ class ApiClient {
             }
             if (action.on_multiple === 'all') details += ' · 여러 개 전부';
         } else if (action.type === 'text_edit') {
-            typeLabel = '✂️ 글자 손질';
+            typeLabel = '✂️ 텍스트 가공';
             const opLabels = {
-                trim: '앞뒤 공백 없애기', upper: '대문자로', lower: '소문자로',
-                replace: '찾아 바꾸기', extract: '정규식으로 뽑기', number: '숫자만 뽑기',
-                substring: '잘라내기', split: '나누기', length: '글자 수', count: '개수 세기',
+                trim: '앞뒤 공백 제거', upper: '대문자로', lower: '소문자로',
+                replace: '찾아 바꾸기', extract: '정규식으로 추출', number: '숫자만 추출',
+                substring: '잘라내기', split: '분리', length: '글자 수', count: '개수 세기',
             };
             const op = opLabels[action.op] || action.op || '?';
             details = `${op} → 변수 "${action.var_name || '?'}"`;
             // 재료를 안 보여주면 목록만 보고는 어느 값을 손보는 액션인지 알 수 없다.
             if (action.source_text) {
-                const src = action.source_text.length > 24
-                    ? `${action.source_text.slice(0, 24)}…` : action.source_text;
+                const src = ApiClient.shownText(action.source_text);
                 details += ` · 재료 ${src}`;
             }
-            if (action.on_no_match === 'stop') details += ' · 못 찾으면 정지';
+            if (action.on_no_match === 'stop') details += ' · 인식되지 않으면 정지';
         } else if (action.type === 'browser') {
             typeLabel = '🌐 웹페이지 조작';
             const opLabels = {
-                goto: '주소 이동', click: '클릭', fill: '입력', read: '글자 읽기',
+                goto: '주소 이동', click: '클릭', fill: '입력', read: '텍스트 읽기',
                 wait_for: '나타날 때까지 대기', exists: '있는지 확인', eval: '스크립트 실행',
-                wait_download: '파일 받기 기다리기',
+                wait_download: '파일 받기 대기',
             };
             const managed = action.backend === 'managed' || action.backend === 'app';
             // 종류는 화면의 고르는 목록과 같은 한글로, 이름이 비면 '첫 ○○' - 'heading ""'처럼 영어와 빈 따옴표가 보여
             // 이름을 안 적어서 잘못된 줄 알았다(2026-11-23 19차 a).
-            const roleWords = { button: '버튼', link: '링크', textbox: '입력칸', searchbox: '검색칸', checkbox: '체크 상자',
-                radio: '선택 단추', combobox: '목록 상자', option: '목록 안 항목', tab: '탭', menuitem: '메뉴 항목', heading: '제목', img: '그림' };
+            const roleWords = { button: '버튼', link: '링크', textbox: '입력란', searchbox: '검색란', checkbox: '체크 상자',
+                radio: '선택 버튼', combobox: '목록 상자', option: '목록 안 항목', tab: '탭', menuitem: '메뉴 항목', heading: '제목', img: '이미지' };
             const role = roleWords[action.target_role] || action.target_role || '?';
             const managedTarget = action.target_kind === 'role'
                 ? (String(action.target_value || '').trim() ? `${role} "${action.target_value}"` : `페이지의 첫 ${role}`)
                 : (action.target_value || '');
             const where = action.op === 'goto' ? action.url
                 : (action.op === 'eval' ? (action.script || '') : (managed ? managedTarget : action.selector));
-            const shown = (where || '').length > 34 ? `${where.slice(0, 34)}…` : (where || '대상 미지정');
+            const shown = ApiClient.shownText(where) || '대상 미지정';
             const where2 = { managed: '🧭 RUNNIVE Edge · ', app: '🪟 앱 브라우저 · ' }[action.backend] || '';
             details = `${where2}${opLabels[action.op] || action.op || '?'}: ${shown}`;
             if (action.var_name) details += ` · 결과→"${action.var_name}"`;
             if (action.url_filter) details += ` · 탭 "${action.url_filter}"`;
             if (action.port && action.port !== 9222) details += ` · 포트 ${action.port}`;
             if (action.on_error === 'stop') details += ' · 실패하면 정지';
-            if (action.on_error === 'ask') details += ' · 실패하면 물어보기';
+            if (action.on_error === 'ask') details += ' · 실패하면 사용자에게 확인';
         } else if (action.type === 'window_ctl' && action.op === 'wait') {
-            // ⏳ 창이 뜰 때까지 기다리기 - 창을 다루지 않으므로 '창 크기·위치 조절'로 부르지 않는다.
-            typeLabel = '⏳ 창이 뜰 때까지 기다리기';
+            // ⏳ 창 표시 대기 - 창을 다루지 않으므로 '창 크기·위치 조절'로 부르지 않는다.
+            typeLabel = '⏳ 창 표시 대기';
             details = `${this._windowWaitText(action)}`;
-            if (action.on_error === 'stop') details += ' · 안 뜨면 정지';
-            if (action.on_error === 'ask') details += ' · 안 뜨면 물어보기';
+            if (action.on_error === 'stop') details += ' · 표시되지 않으면 정지';
+            if (action.on_error === 'ask') details += ' · 표시되지 않으면 사용자에게 확인';
         } else if (action.type === 'window_ctl') {
             typeLabel = '🪟 창 크기·위치 조절';
             const opLabels = {
                 minimize: '최소화', maximize: '최대화', restore: '복원',
-                focus: '맨 앞으로', move: '위치·크기 옮기기',
+                focus: '맨 앞으로', move: '위치·크기 변경',
             };
             const targetLabels = { foreground: '맨 앞 창', bound: '연결된 창' };
             let who = targetLabels[action.target];
@@ -3213,7 +3375,7 @@ class ApiClient {
         } else if (action.type === 'process_ctl') {
             typeLabel = '⚙️ 프로그램 확인·종료';
             const opLabels = {
-                running: '돌고 있는지 확인', wait_exit: '끝날 때까지 대기', kill: '강제 종료',
+                running: '실행 중인지 확인', wait_exit: '끝날 때까지 대기', kill: '강제 종료',
             };
             details = `${opLabels[action.op] || action.op || '?'}: ${action.process_name || '이름 미지정'}`;
             if (action.var_name) details += ` · 결과→"${action.var_name}"`;
@@ -3221,16 +3383,16 @@ class ApiClient {
                 details += ` · 최대 ${action.timeout}초`;
             }
             if (action.on_error === 'stop') details += ' · 시간 초과면 정지';
-            if (action.on_error === 'ask') details += ' · 시간 초과면 물어보기';
+            if (action.on_error === 'ask') details += ' · 시간 초과면 사용자에게 확인';
         } else if (action.type === 'screenshot') {
             typeLabel = '📸 화면 저장';
             const areaLabels = { screen: '화면 전체', region: '지정 영역', window: '연결된 창' };
             details = `${areaLabels[action.area] || '화면 전체'} → ${action.path || '경로 미지정'}`;
             if (action.var_name) details += ` · 경로→"${action.var_name}"`;
         } else if (action.type === 'notify') {
-            typeLabel = '🔔 알림';
+            typeLabel = '🔔 알림 전송';
             const message = action.message || '';
-            details = message.length > 40 ? `"${message.slice(0, 40)}…"` : `"${message}"`;
+            details = `"${ApiClient.shownText(message)}"`;
             const ways = [];
             if (action.desktop) ways.push('PC 화면');
             if (action.remote !== false) ways.push('원격');
@@ -3238,9 +3400,9 @@ class ApiClient {
             if (action.sound) ways.push('소리');
             if (ways.length) details += ` · ${ways.join(' · ')}`;
         } else if (action.type === 'file_op') {
-            typeLabel = '📁 파일 작업';
+            typeLabel = '📁 파일·폴더 작업';
             const opLabels = {
-                exists: '있는지 확인', copy: '복사', move: '옮기기/이름 바꾸기',
+                exists: '있는지 확인', copy: '복사', move: '이동/이름 변경',
                 delete: '삭제', mkdir: '폴더 만들기', read: '읽기', write: '쓰기',
                 append: '이어 쓰기', list: '목록', size: '크기',
             };
@@ -3250,29 +3412,36 @@ class ApiClient {
             if (action.overwrite) details += ' · 덮어씀';
             if (action.var_name) details += ` · 결과→"${action.var_name}"`;
             if (action.on_error === 'stop') details += ' · 실패하면 정지';
-            if (action.on_error === 'ask') details += ' · 실패하면 물어보기';
+            if (action.on_error === 'ask') details += ' · 실패하면 사용자에게 확인';
         } else if (action.type === 'launch') {
             typeLabel = '▶️ 프로그램 실행';
             details = action.path || '경로 미지정';
             if (action.args) details += ` ${action.args}`;
             if (Number(action.wait_window) > 0) {
-                details += ` · ${action.wait_title ? `‘${action.wait_title}’ 창` : '새 창'}이 뜰 때까지 최대 ${Number(action.wait_window)}초`;
+                details += ` · ${action.wait_title ? `‘${action.wait_title}’ 창` : '새 창'}이 표시될 때까지 최대 ${Number(action.wait_window)}초`;
             }
         } else if (action.type === 'run_command') {
             typeLabel = '🖥 명령 실행';
             const command = action.command || '';
-            details = command.length > 40 ? `${command.slice(0, 40)}…` : (command || '명령 미지정');
-            details += action.shell === 'cmd' ? ' · cmd' : ' · PowerShell';
+            details = ApiClient.shownText(command) || '명령 미지정';
+            details += ' · ' + ({ cmd: 'cmd', bash: 'Git Bash', pwsh: 'PowerShell 7' }[action.shell] || 'PowerShell');
             if (action.wait === false) {
-                details += ' · 안 기다림';
+                details += ' · 대기 안 함';
             } else {
                 if (action.output_var) details += ` · 결과→"${action.output_var}"`;
                 if (action.exit_code_var) details += ` · 코드→"${action.exit_code_var}"`;
                 if (action.on_error === 'stop') details += ' · 실패하면 정지';
-                if (action.on_error === 'ask') details += ' · 실패하면 물어보기';
+                if (action.on_error === 'ask') details += ' · 실패하면 사용자에게 확인';
             }
+        } else if (action.type === 'ai_task') {
+            typeLabel = '🤖 AI에게 작업 요청';
+            const prompt = (action.prompt || '').replace(/\s+/g, ' ').trim();
+            details = (action.provider === 'codex_cli' ? 'Codex' : 'Claude Code') + ' · '
+                + (ApiClient.shownText(prompt) || '내용 없음');
+            if (action.allow_edits) details += ' · 파일 수정 허용';
+            if (action.output_var) details += ` · 답→"${action.output_var}"`;
         } else if (action.type === 'find_click') {
-            typeLabel = '🔍 찾아 클릭';
+            typeLabel = '🔍 화면 인식 클릭';
             const cm = action.click_mode === 'all' ? '전부' : '하나';
             if (action.target_type === 'text') {
                 const txts = action.texts || [];
@@ -3286,9 +3455,9 @@ class ApiClient {
         } else {
             // 좌표가 없는 클릭·드래그(AI가 만들었거나 깨진 액션)는 위 갈래를 빗나간다 - 예전엔 프로그램 속 이름("SINGLE")과
             // 빈 목록("[]")이 그대로 보였다.
-            typeLabel = ({ single: '단일 좌클릭', right: '단일 우클릭', middle: '휠 클릭', multi: '다중 클릭', drag: '드래그' })[action.type]
+            typeLabel = ({ single: '좌클릭', right: '우클릭', middle: '휠 클릭', multi: '다중 클릭', drag: '드래그' })[action.type]
                 || '알 수 없는 액션';
-            details = coords.length ? `${coords.length}개 좌표` : '좌표 없음 - 다시 찍어 주세요';
+            details = coords.length ? `${coords.length}개 좌표` : '좌표 없음 - 다시 지정해 주세요';
         }
         if (action.coord_space === 'relative' && details) {
             // 창 기준 좌표는 값이 작아서(예: (150, 100)) 절대 좌표로 오해하기 쉽다 - 표시로 구분.
@@ -3300,15 +3469,29 @@ class ApiClient {
         return { typeLabel, details };
     }
 
+    // ── 소요 시간(frontend/action_time.js) ── 액션이 나오는 화면은 모두 여기를 거쳐 같은 말·같은 값으로 보인다.
+    _timeCtx(s) { return { times: s?.action_times, label: a => this.describeAction(a).typeLabel }; }
+
+    /** kind: 'bare'(액션 한 번, 대기 제외) · 'step'(사이클의 한 줄) · 'cycle' · 'item'(실행 순서의 한 줄). 계산기가 없으면 ''. */
+    actionTimeText(kind, what, s, withLabel = true) {
+        const T = window.ActionTime;
+        if (!T || !what) return '';
+        const v = { bare: T.actionOnce, step: (x, c) => T.stepTime(x, s, c), cycle: (x, c) => T.cycleTime(x, s, c), item: (x, c) => T.itemTime(x, s, c) }[kind](what, this._timeCtx(s));
+        return withLabel ? `소요 시간 ${T.text(v)}` : T.text(v);
+    }
+
+    actionTimeHtml(kind, what, s, withLabel = true) {
+        const T = window.ActionTime;
+        if (!T || !what) return '';
+        const v = { bare: T.actionOnce, step: (x, c) => T.stepTime(x, s, c), cycle: (x, c) => T.cycleTime(x, s, c), item: (x, c) => T.itemTime(x, s, c) }[kind](what, this._timeCtx(s));
+        const why = T.why(v, { bare: 'bare', step: 'action' }[kind] || 'cycle');
+        return `<span class="act-time" title="${esc(why)}">${withLabel ? '소요 시간 ' : ''}${esc(T.text(v))}</span>`;
+    }
+
     // How many cycles (and how many times total) reference this action_id - shared
     // by the action summary table and block mode's "사용 현황 보기" context menu.
     countActionUsage(s, actionId) {
-        return (s.cycles || [])
-            .map((c, i) => {
-                const count = (c.actions || []).filter(st => typeof st !== 'string' && st.action_id === actionId).length;
-                return { name: c.name || `사이클 ${i + 1}`, count };
-            })
-            .filter(u => u.count > 0);
+        return (this.actionUsageMap(s).get(actionId) || []).map(({ name, count }) => ({ name, count }));
     }
 
     renderActionSummaryTable(s) {
@@ -3355,21 +3538,29 @@ class ApiClient {
 
     // 액션 id → 그 액션을 쓰는 사이클들 [{ cycleIdx, name, count, steps:[스텝 번호...] }].
     // 스텝 수백 개 × 액션 수백 개를 매번 곱하지 않도록 상태 하나당 한 번만 센다.
+    // 트리거가 부르는 액션('→ 액션 실행')도 쓰는 것이다(record_scene_tools.js uses()와 같은 규칙 - 동작이 '액션 실행'일 때만). 전체 실행 트리거는 사이클이 없어 cycleIdx가 null이다.
     actionUsageMap(s) {
         if (this._usageCache && this._usageCache.state === s) return this._usageCache.map;
         const map = new Map();
-        (s?.cycles || []).forEach((c, ci) => {
-            (c.actions || []).forEach((st, si) => {
-                const aid = typeof st === 'string' ? st : (st && !st.type ? st.action_id : null);
-                if (!aid) return;
+        const add = (st, si, ci, name) => {
+            const runsTasks = [st?.after_trigger, st?.not_detected_action].includes('sequence');
+            const called = st?.type === 'trigger' ? [
+                st.target_type === 'action' ? st.action_id : null,
+                ...(runsTasks ? [...(st.sequence_tasks || []), ...(st.nd_sequence_tasks || [])] : [])
+                    .map(task => (task?.target_type === 'action' ? task.target_id : null)),
+            ] : [typeof st === 'string' ? st : st?.action_id];
+            new Set(called.filter(Boolean)).forEach(aid => {
                 if (!map.has(aid)) map.set(aid, []);
                 const list = map.get(aid);
                 let u = list.find(x => x.cycleIdx === ci);
-                if (!u) { u = { cycleIdx: ci, name: c.name || `사이클 ${ci + 1}`, count: 0, steps: [] }; list.push(u); }
+                if (!u) { u = { cycleIdx: ci, name, count: 0, steps: [] }; list.push(u); }
                 u.count += 1;
                 u.steps.push(si);
             });
-        });
+        };
+        (s?.cycles || []).forEach((c, ci) => (c.actions || []).forEach((st, si) => add(st, si, ci, c.name || `사이클 ${ci + 1}`)));
+        [...(s?.global_sequence || []).filter(item => item?.type === 'trigger'), ...(s?.global_monitors || [])]
+            .forEach((item, i) => add({ ...item, type: 'trigger' }, i, null, '전체 실행 트리거'));
         this._usageCache = { state: s, map };
         return map;
     }
@@ -3420,9 +3611,9 @@ class ApiClient {
         });
         const typeOpts = [['', '모든 유형'], ...[...types.entries()].sort((a, b) => a[1].localeCompare(b[1], 'ko'))];
         const failed = this._failedActionId(s);
-        const useOpts = [['', '사용처 전체'], ['used', '사이클에서 쓰는 것'], ['unused', '어느 사이클에도 안 쓰는 것'],
-            ['shared', '여러 사이클이 함께 쓰는 것']];
-        if (failed) useOpts.push(['failed', '최근 실행에서 실패한 것']);
+        const useOpts = [['', '사용처 전체'], ['used', '사이클에서 사용함'], ['unused', '어느 사이클에서도 사용되지 않음'],
+            ['shared', '여러 사이클에서 사용함']];
+        if (failed) useOpts.push(['failed', '최근 실행에서 실패함']);
         (s.cycles || []).forEach((c, i) => useOpts.push([`cycle:${i}`, `사이클: ${c.name || `사이클 ${i + 1}`}`]));
         const fill = (sel, opts) => {
             const sig = JSON.stringify(opts);
@@ -3490,21 +3681,21 @@ class ApiClient {
         const curName = s.cycles?.[cur]?.name || `사이클 ${cur + 1}`;
         const head = `<div class="lib-row lib-headrow" role="row">
             <span></span><span role="columnheader">유형</span><span role="columnheader">이름</span>
-            <span role="columnheader">내용</span><span role="columnheader">쓰는 사이클</span><span></span><span></span></div>`;
+            <span role="columnheader">내용</span><span role="columnheader" title="액션을 한 번 실행하는 시간. 액션 뒤의 대기 시간은 사이클마다 달라 포함하지 않습니다.">소요 시간</span><span role="columnheader">사용하는 사이클</span><span></span><span></span></div>`;
         const html = rows.map(r => {
             const { aid, idx, action, desc, uses } = r;
             const name = action.name || desc.typeLabel;
             const failed = aid === failedAid;
             const t = touched.get(aid);
             let usageHtml = '<span class="use-none">미사용</span>';
-            if (uses.length) {
-                const all = uses.map(u => `${u.name}${u.count > 1 ? ` ×${u.count}` : ''}`).join(', ');
-                usageHtml = uses.slice(0, 2).map(u =>
-                    `<button type="button" class="use-chip" title="${esc(u.name)}(으)로 이동" onclick="event.detail > 1 || api.goToActionUsage(${jsq(aid)}, ${u.cycleIdx})">${esc(u.name)}${u.count > 1 ? ` ×${u.count}` : ''}</button>`).join('')
-                    + (uses.length > 2 ? `<span class="use-more" title="${esc(all)}">+${uses.length - 2}</span>` : '');
+            if (uses.length === 1) {
+                const u = uses[0];
+                usageHtml = `<button type="button" class="use-chip" title="${esc(u.name)}(으)로 이동" onclick="event.detail > 1 || api.goToActionUsage(${jsq(aid)}, ${u.cycleIdx})">${esc(u.name)}${u.count > 1 ? ` ×${u.count}` : ''}</button>`;
+            } else if (uses.length > 1) {
+                usageHtml = `<span><button type="button" class="use-multi" aria-haspopup="true" data-tip-uses="${esc(aid)}">여러 사이클</button>에서 사용함</span>`;
             }
             const status = failed ? '<span class="fail-tag" title="마지막 실행이 이 액션에서 실패했습니다">최근 실패</span>'
-                : (t ? `<span class="recent-tag" title="앱을 켠 뒤(이번 세션) 바뀐 액션 - 저장되지 않아 다시 열면 사라집니다">${esc(this.formatRelativeTime(Math.floor(t / 1000)))} 수정</span>` : '');
+                : (t ? `<span class="recent-tag" title="앱을 켠 뒤(이번 세션) 변경된 액션 - 저장되지 않아 다시 열면 사라집니다">${esc(this.formatRelativeTime(Math.floor(t / 1000)))} 수정</span>` : '');
             const memo = action.memo ? `<span class="lib-memo" title="${esc(action.memo)}">📝</span>` : '';
             // 줄의 버튼은 **한 번 누른 것만** 실행한다. 더블클릭은 브라우저에 click이 두 번 오는데
             // (event.detail 1 → 2), 그대로 두면 🧪가 두 번 실행되고 ➕가 같은 액션을 두 번 붙였다.
@@ -3515,6 +3706,7 @@ class ApiClient {
                 <span class="lib-type" title="${esc(desc.typeLabel)}">${esc(desc.typeLabel)}</span>
                 <span class="lib-name"><button type="button" class="lib-name-btn" title="수정 (더블클릭해도 열립니다)" onclick="event.detail > 1 || api.openEditActionModal(${idx}, true)">${esc(name)}</button>${memo}</span>
                 <span class="lib-summary" title="${esc(desc.details)}">${esc(desc.details)}</span>
+                <span class="lib-time">${this.actionTimeHtml('bare', action, s, false)}</span>
                 <span class="lib-usage">${usageHtml}</span>
                 <span class="lib-status">${status}</span>
                 <span class="lib-actions">
@@ -3522,14 +3714,15 @@ class ApiClient {
                     <button class="btn-icon" title="현재 사이클(${esc(curName)}) 끝에 추가" onclick="event.detail > 1 || api.sendActionToCurrentCycle(${jsq(aid)})">➕</button>
                     ${this.cardMenuHtml(`lib-${idx}`, [
                         `<button onclick="api.openEditActionModal(${idx}, true)">✏️ 수정</button>`,
-                        `<button onclick="api.duplicateAction(${jsq(aid)})">📄 복제 (따로 고칠 사본)</button>`,
-                        uses.length ? `<button onclick="api.goToActionUsage(${jsq(aid)})">↪ 쓰는 사이클로 이동</button>` : '',
+                        `<button onclick="api.duplicateAction(${jsq(aid)})">📄 복제 (따로 수정할 사본)</button>`,
+                        uses.length ? `<button onclick="api.goToActionUsage(${jsq(aid)})">↪ 사용하는 사이클로 이동</button>` : '',
                         `<button class="text-red" onclick="api.deleteAction(${jsq(aid)})">🗑️ 삭제</button>`,
                     ])}
                 </span>
             </div>`;
         }).join('');
         list.innerHTML = head + html;
+        if (window.RecordScenes) list.querySelectorAll('.lib-row[data-aid]').forEach(row => window.RecordScenes.decorate(row, row.dataset.aid));
         this._initPoolSortable(list, !manual);
         this._flashDuplicatedRow(list);
     }
@@ -3560,10 +3753,20 @@ class ApiClient {
     }
 
     // 라이브러리의 사용처 칩·메뉴 → 그 사이클을 열고 그 액션을 쓰는 스텝을 잠깐 표시한다.
+    /** '여러 사이클'에 마우스를 올렸을 때의 목록(term_tips.js가 부른다). 이름을 누르면 그 사이클로 간다. */
+    actionUsageTip(aid) {
+        const uses = this.actionUsageMap(this.appState).get(aid) || [];
+        return {
+            title: `이 액션을 사용하는 위치 ${uses.length}곳`,
+            items: uses.map(u => ({ label: u.name, count: u.count > 1 ? `${u.count}번` : '', go: () => this.goToActionUsage(aid, u.cycleIdx) })),
+        };
+    }
+
     goToActionUsage(aid, cycleIdx) {
         const uses = this.actionUsageMap(this.appState).get(aid) || [];
-        const target = cycleIdx ?? uses[0]?.cycleIdx;
+        const target = cycleIdx === undefined ? uses[0]?.cycleIdx : cycleIdx;
         if (target === undefined) return;
+        if (target === null) { document.querySelector('.nav-item[data-tab="global"]')?.click(); return; }
         this._flashAid = aid;
         document.querySelector('.nav-item[data-tab="cycle"]')?.click();
         this.selectCycleFromNav(target);
@@ -3576,26 +3779,34 @@ class ApiClient {
             : [...document.querySelectorAll('.modal-overlay')].filter(m => getComputedStyle(m).display !== 'none').pop();
         const body = modal?.querySelector('.modal-body');
         if (!body) return;
+        // 녹화 편집 창은 이 안내를 제목 옆(.rec-usage-slot)으로 옮겨 둔다 - 어디에 있든 하나만 남긴다.
         body.querySelector(':scope > .usage-note')?.remove();
+        modal.querySelector('.rec-usage-slot .usage-note')?.remove();
         const uses = this.actionUsageMap(this.appState).get(aid) || [];
         const note = document.createElement('div');
         note.className = 'usage-note' + (uses.length >= 2 ? ' is-shared' : '');
         if (!uses.length) {
-            note.textContent = '어느 사이클에서도 쓰지 않는 액션입니다.';
+            note.textContent = '어느 사이클에서도 사용하지 않는 액션입니다.';
         } else if (uses.length === 1) {
-            note.innerHTML = `<b>${esc(uses[0].name)}</b>에서 쓰는 액션입니다.${uses[0].count > 1 ? ` (${uses[0].count}번)` : ''}`;
+            note.innerHTML = `<b>${esc(uses[0].name)}</b>에서 사용하는 액션입니다.${uses[0].count > 1 ? ` (${uses[0].count}번)` : ''}`;
         } else {
             // 사이클이 수십 개면 이름을 다 늘어놓는 안내가 편집 칸보다 커진다 - 대표 몇 개만 두고
             // 나머지는 눌렀을 때만 펼친다. "고치면 모두에 반영"이라는 경고는 항상 보인다.
             const label = u => `${u.name}${u.count > 1 ? ` ×${u.count}` : ''}`;
             const SHOW = 3;
             const rest = uses.length - SHOW;
-            note.innerHTML = `<div><b>${uses.length}개 사이클에서 사용 중</b> — 여기서 고치면 모두에 반영됩니다.</div>
+            note.innerHTML = `<div><b>${uses.length}개 사이클에서 사용 중</b> — 여기서 수정하면 모두에 반영됩니다.</div>
                 <div class="usage-note-names">${esc(uses.slice(0, SHOW).map(label).join(' · '))}${rest > 0 ? ` · 외 ${rest}개` : ''}</div>
                 ${rest > 0 ? `<button type="button" class="usage-note-toggle" aria-expanded="false" onclick="api.toggleUsageNoteList(this)">전체 사용처 보기</button>
                 <ul class="usage-note-all" hidden>${uses.map(u => `<li>${esc(label(u))}</li>`).join('')}</ul>` : ''}`;
         }
-        body.prepend(note);
+        const slot = modal.querySelector('.rec-usage-slot:not([hidden])');
+        if (slot) {
+            note.title = note.textContent.replace(/\s+/g, ' ').trim();
+            slot.append(note);
+        } else {
+            body.prepend(note);
+        }
     }
 
     toggleUsageNoteList(btn) {
@@ -3632,7 +3843,7 @@ class ApiClient {
         }
         // 반복 간 대기가 설정돼 있으면 함께 보여준다(0이면 표시하지 않는다 = 기본값).
         const repWait = this.describeCycleRepeatWait(cycle);
-        if (repWait) loopLabel += ` · 쉬는 시간 ${repWait}`;
+        if (repWait) loopLabel += ` · 대기 시간 ${repWait}`;
         return { actionCount, triggerCount, varCount, loopLabel };
     }
 
@@ -3774,12 +3985,13 @@ class ApiClient {
 
         let items = cycles.map((c, i) => {
             const { actionCount, triggerCount } = this.describeCycleContents(c);
+            const time = actionCount ? this.actionTimeHtml('cycle', c, s, false) : '';
             const pos = this.cycleRunPositions(s, i);
             const off = (c.actions || []).filter(st => this.isStepDisabled(st)).length;
             const name = c.name || `사이클 ${i + 1}`;
             const m = /^\s*\[([^\]]+)\]\s*(.*)$/.exec(name);
             return { i, name, group: m ? m[1].trim() : '', shortName: m ? (m[2] || name) : name,
-                actionCount, triggerCount, pos, off, failed: !!(f && f.cycle_index === i) };
+                actionCount, triggerCount, time, pos, off, failed: !!(f && f.cycle_index === i) };
         });
         items = items.filter(it => {
             if (filter === 'unplaced' && it.pos.length) return false;
@@ -3797,7 +4009,7 @@ class ApiClient {
                 role="option" aria-selected="${it.i === cur}" data-ci="${it.i}" onclick="api.selectCycleFromNav(${it.i})">
                 <span class="cnav-pos" title="${it.pos.length ? `전체 실행에서 ${it.pos.join('·')}번째` : '전체 실행 순서에 없음 - 실행되지 않습니다'}">${it.pos.length ? it.pos.join('·') : '–'}</span>
                 <span class="cnav-name" title="${esc(it.name)}">${esc(it.group ? it.shortName : it.name)}</span>
-                <span class="cnav-meta">액션 ${it.actionCount}${it.triggerCount ? ` · 트리거 ${it.triggerCount}` : ''}${it.off ? ` · 꺼짐 ${it.off}` : ''}</span>
+                <span class="cnav-meta">액션 ${it.actionCount}${it.triggerCount ? ` · 트리거 ${it.triggerCount}` : ''}${it.off ? ` · 꺼짐 ${it.off}` : ''}${it.time ? ` · ${it.time}` : ''}</span>
                 ${it.failed ? '<span class="fail-tag" title="마지막 실행이 이 사이클에서 실패했습니다">실패</span>' : ''}
                 ${it.pos.length ? '' : `<span class="cnav-unplaced">미배치</span><button type="button" class="cnav-place" title="전체 실행 순서 끝에 추가합니다" aria-label="${esc(it.name)}을(를) 전체 실행 순서 끝에 추가" onclick="event.stopPropagation(); api.addGlobalCycle(${it.i})">➕ 추가</button>`}
             </div>`;
@@ -4018,11 +4230,11 @@ class ApiClient {
         bar.innerHTML = n
             ? `<span class="bulk-count" role="status">${n}개 선택됨</span>
                <span class="bulk-sep" aria-hidden="true"></span>
-               <button type="button" class="btn btn-ghost btn-sm" onclick="api.bulkCycleSteps('on')" title="고른 액션을 다시 켭니다">켜기</button>
+               <button type="button" class="btn btn-ghost btn-sm" onclick="api.bulkCycleSteps('on')" title="선택한 액션을 다시 켭니다">켜기</button>
                <button type="button" class="btn btn-ghost btn-sm" onclick="api.bulkCycleSteps('off')" title="삭제하지 않고 실행만 건너뜁니다">끄기</button>
-               <button type="button" class="btn btn-ghost btn-sm bulk-remove" onclick="api.bulkCycleSteps('remove')" title="이 사이클에서만 뺍니다. 액션은 라이브러리에 남습니다(실행 취소로 되돌릴 수 있습니다)">사이클에서 빼기</button>
+               <button type="button" class="btn btn-ghost btn-sm bulk-remove" onclick="api.bulkCycleSteps('remove')" title="이 사이클에서만 제외합니다. 액션은 액션 라이브러리에서 삭제되지 않습니다(실행 취소로 되돌릴 수 있습니다)">사이클에서 제외</button>
                <button type="button" class="bulk-clear" onclick="api.selectVisibleSteps(false)">선택 해제</button>`
-            : `<button type="button" class="btn btn-ghost btn-sm" onclick="api.selectVisibleSteps(true)" title="보이는 액션을 모두 고릅니다(Shift+클릭으로 범위 선택)">보이는 액션 모두 선택</button>`;
+            : `<button type="button" class="btn btn-ghost btn-sm" onclick="api.selectVisibleSteps(true)" title="보이는 액션을 모두 선택합니다(Shift+클릭으로 범위 선택)">보이는 액션 모두 선택</button>`;
     }
 
     // 한꺼번에 바꾸기는 사이클의 스텝 목록을 통째로 한 번에 바꾼다(/api/cycle/steps/replace) -
@@ -4034,8 +4246,8 @@ class ApiClient {
         const sel = this._cycleSel ? [...this._cycleSel] : [];
         if (!cycle || !sel.length) return;
         if (op === 'remove' && !await this.confirmDialog(
-            `고른 액션 ${sel.length}개를 '${cycle.name || `사이클 ${ci + 1}`}'에서 뺍니다.\n액션 자체는 라이브러리에 남고, 다른 사이클에는 영향이 없습니다.\n실행 취소(Ctrl+Z)로 되돌릴 수 있습니다.`,
-            { title: '사이클에서 빼기', okText: '빼기', danger: true })) return;
+            `선택한 액션 ${sel.length}개를 '${cycle.name || `사이클 ${ci + 1}`}'에서 제외합니다.\n액션 자체는 라이브러리에 남고, 다른 사이클에는 영향이 없습니다.\n실행 취소(Ctrl+Z)로 되돌릴 수 있습니다.`,
+            { title: '사이클에서 제외', okText: '제외', danger: true })) return;
         const steps = JSON.parse(JSON.stringify(cycle.actions || []));
         // 트리거를 빼면 짝 trigger_end도 같이 뺀다(서버의 _trigger_end_index·블록 모드와 같은 짝 규칙).
         const dropping = new Set(sel);
@@ -4058,12 +4270,12 @@ class ApiClient {
             });
         const res = await this.post('cycle/steps/replace', { cycle_index: ci, steps: next });
         if (!this._requestSucceeded(res, 'replaced')) {
-            await this.reportRequestFailure(res, '한꺼번에 바꾸기 실패', '액션을 바꾸지 못했습니다.');
+            await this.reportRequestFailure(res, '일괄 변경 실패', '액션을 변경하지 못했습니다.');
             return;
         }
         if (op === 'remove') this._cycleSel = new Set();
         this.showToast({ on: `액션 ${sel.length}개를 켰습니다.`, off: `액션 ${sel.length}개를 껐습니다(삭제 아님).`,
-            remove: `액션 ${sel.length}개를 이 사이클에서 뺐습니다.` }[op]);
+            remove: `액션 ${sel.length}개를 이 사이클에서 제외했습니다.` }[op]);
         await this.getAppState();
     }
 
@@ -4224,7 +4436,7 @@ class ApiClient {
     stepToggleButtonHtml(cycleIdx, idx, step) {
         const off = this.isStepDisabled(step);
         // 꺼진 단계에 ☑️(체크)가 보여 '켜져 있다'로, 켜진 단계의 🚫가 '이미 막힘'으로 읽혔다(처음 쓰는 사람 시험 4차) - 하는 일을 글자로.
-        return `<button class="btn btn-ghost btn-sm step-toggle${off ? ' is-off' : ''}" title="${off ? '이 액션을 다시 실행에 넣습니다' : '지우지 않고 실행에서만 뺍니다'}"`
+        return `<button class="btn btn-ghost btn-sm step-toggle${off ? ' is-off' : ''}" title="${off ? '이 액션을 다시 실행에 추가합니다' : '삭제하지 않고 실행에서만 제외합니다'}"`
             + ` onclick="api.setCycleStepEnabled(${cycleIdx}, ${idx}, ${off})">${off ? '켜기' : '끄기'}</button>`;
     }
 
@@ -4267,8 +4479,10 @@ class ApiClient {
             countEl.dataset.base = `${shownSteps.length}개${offCount ? ` · 꺼짐 ${offCount}` : ''}`;
             countEl.textContent = countEl.dataset.base;
         }
+        const timeEl = document.getElementById('cycle-steps-time');
+        if (timeEl) timeEl.innerHTML = shownSteps.length ? '· ' + this.actionTimeHtml('cycle', s.cycles?.[cycleIdx], s) : '';
         if (cycleActions.length === 0) {
-            cycleList.innerHTML = '<div class="empty-state text-muted text-center mt-4 mb-4">이 사이클에 조립된 액션이 없습니다. <b>➕ 라이브러리에서 추가</b>로 액션을 연결하세요.</div>';
+            cycleList.innerHTML = '<div class="empty-state text-muted text-center mt-4 mb-4">이 사이클에 액션이 없습니다. <b>➕ 라이브러리에서 추가</b>를 눌러 액션을 연결하세요.</div>';
             this._renderBulkBar();
             return;
         }
@@ -4276,7 +4490,7 @@ class ApiClient {
         // 줄 번호는 **보이는 줄**로 센다. 트리거 끝 같은 구조용 칸까지 세면 1, 2, 3, 5, 7, 8처럼 건너뛰어 "숨은 게
         // 있나" 싶었다(2026-11-08 처음 쓰는 사람 시험). 트리거 창의 '몇 번째 스텝'도 같은 번호를 쓴다(stepDisplayNumbers).
         const shownNo = this.stepDisplayNumbers(cycleActions);
-        const check = idx => `<input type="checkbox" class="step-check" aria-label="액션 ${shownNo[idx]} 고르기"${this._cycleSel.has(idx) ? ' checked' : ''} onclick="api.toggleStepSelect(${idx}, event)">`;
+        const check = idx => `<input type="checkbox" class="step-check" aria-label="액션 ${shownNo[idx]} 선택"${this._cycleSel.has(idx) ? ' checked' : ''} onclick="api.toggleStepSelect(${idx}, event)">`;
 
         cycleList.innerHTML = '';
         cycleActions.forEach((step, idx) => {
@@ -4310,7 +4524,7 @@ class ApiClient {
                         ${this.cardMenuHtml(`trig-${cycleIdx}-${idx}`, [
                             `<button onclick="api.moveCycleActionUp(${cycleIdx}, ${idx})">⬆️ 위로</button>`,
                             `<button onclick="api.moveCycleActionDown(${cycleIdx}, ${idx})">⬇️ 아래로</button>`,
-                            `<button class="text-red" title="이 사이클에서만 뺍니다. 조건은 조건 관리에 남고, Ctrl+Z로 되돌릴 수 있습니다" onclick="api.removeCycleAction(${cycleIdx}, ${idx})">🗑 사이클에서 제외 (조건은 남습니다)</button>`,
+                            `<button class="text-red" title="이 사이클에서만 제외합니다. 조건은 조건 관리에 남고, Ctrl+Z로 되돌릴 수 있습니다" onclick="api.removeCycleAction(${cycleIdx}, ${idx})">🗑 사이클에서 제외 (조건은 삭제되지 않습니다)</button>`,
                         ])}
                     </div>
                 `;
@@ -4342,7 +4556,7 @@ class ApiClient {
                         ${this.cardMenuHtml(`var-${cycleIdx}-${idx}`, [
                             `<button onclick="api.moveCycleActionUp(${cycleIdx}, ${idx})">⬆️ 위로</button>`,
                             `<button onclick="api.moveCycleActionDown(${cycleIdx}, ${idx})">⬇️ 아래로</button>`,
-                            `<button class="text-red" title="이 사이클에서만 뺍니다. 액션은 액션 관리에 남고, Ctrl+Z로 되돌릴 수 있습니다" onclick="api.removeCycleAction(${cycleIdx}, ${idx})">🗑 사이클에서 제외</button>`,
+                            `<button class="text-red" title="이 사이클에서만 제외합니다. 액션은 액션 관리에 남고, Ctrl+Z로 되돌릴 수 있습니다" onclick="api.removeCycleAction(${cycleIdx}, ${idx})">🗑 사이클에서 제외</button>`,
                         ])}
                     </div>
                 `;
@@ -4384,7 +4598,7 @@ class ApiClient {
             // 여러 사이클이 같은 액션을 쓰면 여기서 고친 것(액션 편집)이 모두에 반영된다 - 줄에 표시한다.
             const shared = (usage.get(aid) || []);
             const sharedTag = shared.length >= 2
-                ? `<span class="shared-tag" title="사이클 ${shared.length}개가 함께 쓰는 액션입니다 — 액션을 고치면 모두에 반영됩니다: ${esc(shared.map(u => u.name).join(', '))}">공유 ${shared.length}</span>`
+                ? `<span class="shared-tag" title="사이클 ${shared.length}개가 함께 사용하는 액션입니다 — 액션을 수정하면 모두에 반영됩니다: ${esc(shared.map(u => u.name).join(', '))}">공유 ${shared.length}</span>`
                 : '';
             card.innerHTML = `
                 ${check(idx)}
@@ -4393,6 +4607,7 @@ class ApiClient {
                     <span class="action-type"><span class="step-no">${shownNo[idx]}</span>${this.stepOffBadge(step)}${esc(displayName)}${sharedTag}</span>
                     <span class="action-details">${esc(details)}${esc(timingStr)}</span>
                 </div>
+                ${this.isStepDisabled(step) ? '' : this.actionTimeHtml('step', step, s)}
                 <div class="action-buttons">
                     ${this.stepToggleButtonHtml(cycleIdx, idx, step)}
                     <button class="btn-icon" title="이 액션 수정 (대기·반복)" aria-label="액션 수정" onclick="api.openCycleStepModal(${cycleIdx}, ${idx})">✏️</button>
@@ -4402,7 +4617,7 @@ class ApiClient {
                         canSplit ? `<button onclick="api.splitRecordingAction(${cycleIdx}, ${idx})">🧩 블록/스크립트용으로 분할</button>` : '',
                         `<button onclick="api.moveCycleActionUp(${cycleIdx}, ${idx})">⬆️ 위로</button>`,
                         `<button onclick="api.moveCycleActionDown(${cycleIdx}, ${idx})">⬇️ 아래로</button>`,
-                        `<button class="text-red" title="이 사이클에서만 뺍니다. 액션은 액션 관리에 남고, Ctrl+Z로 되돌릴 수 있습니다" onclick="api.removeCycleAction(${cycleIdx}, ${idx})">🗑️ 사이클에서 제외</button>`,
+                        `<button class="text-red" title="이 사이클에서만 제외합니다. 액션은 액션 관리에 남고, Ctrl+Z로 되돌릴 수 있습니다" onclick="api.removeCycleAction(${cycleIdx}, ${idx})">🗑️ 사이클에서 제외</button>`,
                     ])}
                 </div>
             `;
@@ -4536,23 +4751,23 @@ class ApiClient {
     conditionTypeMeta() {
         return this._condTypeMetaCache || (this._condTypeMetaCache = {
             image: { icon: '🖼', label: '이미지', main: '찾을 이미지',
-                menuDesc: '화면에 정해 둔 그림이 보이는지',
-                desc: '화면에 정해 둔 그림이 보이는지 감시합니다.' },
-            text: { icon: '📝', label: 'OCR', main: '찾을 글자',
-                menuDesc: '화면에 특정 글자가 보이는지',
-                desc: '화면에 특정 글자가 나타나는지 문자 인식(OCR)으로 감시합니다.' },
+                menuDesc: '화면에 정해 둔 이미지가 보이는지',
+                desc: '화면에 정해 둔 이미지가 보이는지 감시합니다.' },
+            text: { icon: '📝', label: 'OCR', main: '찾을 텍스트',
+                menuDesc: '화면에 특정 텍스트가 보이는지',
+                desc: '화면에 특정 텍스트가 나타나는지 문자 인식(OCR)으로 감시합니다.' },
             variable: { icon: '🔢', label: '변수', main: '비교할 변수',
                 menuDesc: '변수 값이 정해 둔 값과 맞는지',
-                desc: '변수 값이 정해 둔 값과 맞는지(같다·크다·작다 등) 봅니다. 화면은 보지 않습니다.' },
+                desc: '변수 값이 지정한 값과 일치하는지(같다·크다·작다 등) 확인합니다. 화면은 확인하지 않습니다.' },
             agent: { icon: '🤖', label: 'AI 판단', main: '질문과 답',
-                menuDesc: 'AI에게 묻고 답에 따라 갈라지기',
-                desc: '이미지·글자·숫자로 가를 수 없는 질문을 AI나 사람에게 묻고, 답에 따라 갈라지거나 답을 변수에 담습니다.' },
+                menuDesc: 'AI에게 질문하고 답에 따라 다르게 실행',
+                desc: '이미지·문자·숫자로 판단할 수 없는 내용을 AI나 사용자에게 질문하고, 답에 따라 다르게 실행하거나 답을 변수에 저장합니다.' },
             time: { icon: '⏰', label: '시간', main: '날짜와 시각',
                 menuDesc: '정해 둔 날짜·시각이 되면',
                 desc: '정해 둔 날짜·시각이 되면 감지합니다(한 번만 / 매일 반복).' },
             signal: { icon: '📨', label: '프로그램 신호', main: '기다릴 신호',
                 menuDesc: '다른 프로그램이 끝났다고 알려 오면',
-                desc: '화면을 보지 않고, 다른 프로그램이 보내는 신호를 기다립니다.' },
+                desc: '화면을 보지 않고, 다른 프로그램이 전송하는 신호를 기다립니다.' },
         });
     }
 
@@ -4560,8 +4775,8 @@ class ApiClient {
      *  이미 만든 시간·신호 조건은 설정과 무관하게 목록에 보이고 고칠 수 있고 실행도 된다. */
     conditionCreateBlock(type) {
         const st = this.appSettings || {};
-        if (type === 'time' && st.enable_schedule !== true) return { setting: '⏰ 정해진 시각까지 기다리기 (시간 조건)' };
-        if (type === 'signal' && st.enable_signal !== true) return { setting: '⏳ 다른 프로그램을 실행하고 끝날 때까지 기다리기' };
+        if (type === 'time' && st.enable_schedule !== true) return { setting: '⏰ 지정한 시각까지 대기 (시간 조건)' };
+        if (type === 'signal' && st.enable_signal !== true) return { setting: '⏳ 다른 프로그램을 실행하고 끝날 때까지 대기' };
         return null;
     }
 
@@ -4571,7 +4786,7 @@ class ApiClient {
 
     /** 조건마다 그 조건을 번호로 가리키는 곳. 서버의 _reindex_after_condition_delete가 고치는 곳과
      *  **같은 곳**을 센다 - 사이클 트리거, 전체 실행 트리거(대기·백그라운드), 액션 재시도, 그리고
-     *  파일에만 남은 옛 형식 백그라운드 감시. 삭제 확인 창의 숫자도 여기서 나온다. */
+     *  파일에만 남은 이전 형식 백그라운드 감시. 삭제 확인 창의 숫자도 여기서 나온다. */
     conditionUsageMap(s) {
         const n = (s?.conditions || []).length;
         const map = Array.from({ length: n }, () => []);
@@ -4619,13 +4834,15 @@ class ApiClient {
         const t = cond?.cond_type;
         const filled = list => list.some(v => typeof v === 'string' && v.trim());
         if (!this.conditionTypeMeta()[t]) {
-            out.push(`알 수 없는 종류(${t})라 계속 '못 찾음'으로 남습니다`);
+            out.push(`알 수 없는 종류(${t})라 계속 '찾지 못함'으로 표시됩니다`);
         } else if (t === 'image' && !filled(this.getConditionImages(cond))) {
             out.push('찾을 이미지가 없어 감지되지 않습니다');
         } else if (t === 'text' && !filled(this.getConditionTexts(cond))) {
-            out.push('찾을 글자가 없어 감지되지 않습니다');
+            out.push('찾을 텍스트가 없어 감지되지 않습니다');
+        } else if (t === 'variable' && !String(cond.var_name || '').trim()) {
+            out.push('변수 이름이 없어 감지되지 않습니다');
         } else if (t === 'agent') {
-            if (!String(cond.agent_prompt || '').trim()) out.push('AI에게 물을 질문이 없습니다');
+            if (!String(cond.agent_prompt || '').trim()) out.push('AI에게 할 질문이 없습니다');
             const raw = Array.isArray(cond.agent_choices) && cond.agent_choices.length ? cond.agent_choices : ['예', '아니오'];
             const choices = raw.map(v => String(v ?? '').trim());
             const outType = cond.agent_output?.type || 'boolean';
@@ -4633,7 +4850,7 @@ class ApiClient {
                 out.push('AI 판단의 답은 서로 다른 두 가지여야 합니다');
             }
             const into = cond.agent_output?.into;
-            if (into && !(into in (this.appState?.variables || {}))) out.push(`답을 담을 변수 '${into}'이(가) 없습니다`);
+            if (into && !(into in (this.appState?.variables || {}))) out.push(`답을 저장할 변수 '${into}'이(가) 없습니다`);
             if (uses.some(u => u.kind === 'background')) {
                 out.push('백그라운드 감시에 연결돼 있지만 AI 판단은 백그라운드에서 평가되지 않습니다');
             }
@@ -4662,7 +4879,7 @@ class ApiClient {
             const where = !regions.length ? '전체 화면'
                 : regions.length === 1 ? this.conditionRegionLabel(regions[0], 0) : `영역 ${regions.length}곳`;
             if (!winTitle) return where;
-            const shortWin = winTitle.length > 16 ? `${winTitle.slice(0, 15)}…` : winTitle;
+            const shortWin = winTitle;
             return regions.length ? `‘${shortWin}’ 창 안 · ${where}` : `‘${shortWin}’ 창 안`;
         };
         const regionTip = regions.map((r, i) => `${this.conditionRegionLabel(r, i)}  ${this.conditionRegionCoords(r)}`).join('\n');
@@ -4677,7 +4894,7 @@ class ApiClient {
             const quoted = texts.slice(0, 3).map(x => `‘${x}’`).join(', ');
             const more = texts.length > 3 ? ` 외 ${texts.length - 3}개` : '';
             const mode = texts.length >= 2 ? (all ? ' 모두' : ' 중 하나') : '';
-            summary = `${texts.length ? quoted + more + mode : '글자 없음'} · ${regionPart()}`;
+            summary = `${texts.length ? quoted + more + mode : '텍스트 없음'} · ${regionPart()}`;
         } else if (t === 'variable') {
             const sym = { '==': '=', '!=': '≠', '>=': '≥', '<=': '≤', '>': '>', '<': '<' }[cond.var_operator];
             const value = cond.var_value ?? '';
@@ -4796,24 +5013,24 @@ class ApiClient {
         const h = (this._judgmentHistory || {})[String(idx)];
         const cond = (this.appState?.conditions || [])[idx] || {};
         const fixed = this.fixedJudgmentLabel(cond);
-        const fixedHtml = fixed === null ? '' : `<div><b>📌 굳힌 답: ${esc(fixed)}</b> — 실행할 때 AI·사람에게 묻지 않고 이 답으로 진행합니다.</div>
-            <button type="button" class="btn btn-ghost btn-sm" style="margin-top:4px;" onclick="api.fixJudgment(${idx}, true)">다시 AI에게 묻기</button>`;
+        const fixedHtml = fixed === null ? '' : `<div><b>📌 고정한 답: ${esc(fixed)}</b> — 실행할 때 AI·사용자에게 질문하지 않고 이 답으로 진행합니다.</div>
+            <button type="button" class="btn btn-ghost btn-sm" style="margin-top:4px;" onclick="api.fixJudgment(${idx}, true)">다시 AI에게 질문</button>`;
         if (!h) {
             box.style.display = fixedHtml ? '' : 'none';
             box.innerHTML = fixedHtml;
             return;
         }
         if (fixedHtml) { box.innerHTML = fixedHtml; box.style.display = ''; return; }
-        const who = { connected_agent: '연결된 AI', human: '사람', claude_cli: 'Claude Code', codex_cli: 'Codex', local_ai: 'PC 안 AI' };
+        const who = { connected_agent: '연결된 AI', human: '사용자', claude_cli: 'Claude Code', codex_cli: 'Codex', local_ai: 'PC 안 AI' };
         const tally = Object.entries(h.tally || {}).map(([k, n]) => `'${esc(k)}' ${n}`).join(' · ');
         const asked = Object.entries(h.executors || {}).map(([k, n]) => `${esc(who[k] || k)} ${n}`).join(' · ');
         const when = h.last_at ? new Date(h.last_at * 1000).toLocaleString(UI_LOCALE, { dateStyle: 'short', timeStyle: 'short' }) : '';
         box.innerHTML = `<b>최근 판단 ${h.recent}번</b>${tally ? ` — ${tally}` : (h.same ? ' — 모두 같은 답' : ' — 답이 갈렸습니다')}
-            <div class="text-muted text-sm">${asked ? `물은 곳: ${asked} · ` : ''}마지막: ${esc(when)} (실제 실행만 셉니다. 리허설은 빼고, 화면 그림은 남기지 않습니다)</div>
+            <div class="text-muted text-sm">${asked ? `질문 대상: ${asked} · ` : ''}마지막: ${esc(when)} (실제 실행만 포함합니다. 리허설은 제외하고, 화면 이미지는 저장하지 않습니다)</div>
             ${h.suggestion ? `<div class="text-sm" style="margin-top:4px;">💡 ${esc(h.suggestion)}</div>` : ''}
             ${h.note ? `<div class="text-muted text-sm" style="margin-top:4px;">${esc(h.note)}</div>` : ''}
-            ${h.fixable ? `<button type="button" class="btn btn-secondary btn-sm" style="margin-top:4px;" onclick="api.fixJudgment(${idx})">📌 ${jsq(h.fixable.label)}(으)로 굳히기</button>` : ''}
-            <button type="button" class="btn btn-ghost btn-sm" style="margin-top:4px;" onclick="api.clearJudgmentHistory(${idx})">기록 지우기</button>`;
+            ${h.fixable ? `<button type="button" class="btn btn-secondary btn-sm" style="margin-top:4px;" onclick="api.fixJudgment(${idx})">📌 ${jsq(h.fixable.label)}(으)로 고정</button>` : ''}
+            <button type="button" class="btn btn-ghost btn-sm" style="margin-top:4px;" onclick="api.clearJudgmentHistory(${idx})">기록 삭제</button>`;
         box.style.display = '';
     }
 
@@ -4830,29 +5047,29 @@ class ApiClient {
      *  저장 직전 모습은 🕘 버전에 남는다. */
     async fixJudgment(idx, clear = false) {
         if (!this.currentFilename) {
-            await this.notify('먼저 매크로를 저장해 주세요. 바꾸기 전 모습을 🕘 버전에 남긴 뒤 굳힙니다.', '판단 굳히기');
+            await this.notify('먼저 매크로를 저장해 주세요. 변경하기 전 모습을 🕘 버전에 저장한 뒤 고정합니다.', '판단 고정');
             return;
         }
         if (!clear) {
             const label = (this._judgmentHistory || {})[String(idx)]?.fixable?.label ?? '';
             const ok = await this.confirmDialog(
-                `앞으로 이 판단은 AI·사람에게 묻지 않고 늘 '${label}'(으)로 진행합니다. 매크로 파일이 바로 저장되고, `
-                + '바꾸기 전 모습은 🕘 버전에 남습니다. 화면이 달라져도 이 답으로 가니, 정말 늘 같은 경우에만 굳히세요. '
-                + '판단하는 대상(메모·주문 등)이 실행마다 바뀐다면 우연히 같은 답이 이어진 것일 수 있습니다.',
-                { title: '📌 판단 굳히기', okText: '굳히기' });
+                `앞으로 이 판단은 AI·사용자에게 질문하지 않고 항상 '${label}'(으)로 진행합니다. 매크로 파일이 바로 저장되고, `
+                + '변경하기 전 내용은 🕘 버전에 저장됩니다. 화면이 달라져도 고정한 답을 사용하므로, 답이 항상 같은 경우에만 고정하세요. '
+                + '판단하는 대상(메모·주문 등)이 실행마다 변경된다면 우연히 같은 답이 이어진 것일 수 있습니다.',
+                { title: '📌 판단 고정', okText: '고정' });
             if (!ok) return;
         }
         const res = await this.post('judgment/fix', { condition_index: idx, filename: this.currentFilename, clear });
-        if (!res || res.status !== 'ok') { await this.reportRequestFailure(res, clear ? '되돌리지 못했습니다' : '굳히지 못했습니다'); return; }
+        if (!res || res.status !== 'ok') { await this.reportRequestFailure(res, clear ? '되돌리지 못했습니다' : '고정하지 못했습니다'); return; }
         await this.getAppState();
         this.renderJudgmentHistoryBox(idx);
         this.renderConditionList(this.appState);
-        if (res.changed) this.showToast(clear ? '다시 AI에게 묻습니다.' : '굳혔습니다. 이 판단은 이제 AI를 부르지 않습니다.');
+        if (res.changed) this.showToast(clear ? '다시 AI에게 질문합니다.' : '고정했습니다. 이제 이 판단은 AI에게 요청하지 않습니다.');
     }
 
     async clearJudgmentHistory(idx) {
         const res = await this.post('judgment/history/clear', { condition_index: idx });
-        if (!res || res.status === 'error') { await this.reportRequestFailure(res, '기록을 지우지 못했습니다'); return; }
+        if (!res || res.status === 'error') { await this.reportRequestFailure(res, '기록을 삭제하지 못했습니다'); return; }
         delete (this._judgmentHistory || {})[String(idx)];
         this._judgmentHistoryKey = null;
         this.renderJudgmentHistoryBox(idx);
@@ -4868,17 +5085,17 @@ class ApiClient {
         const judged = t === 'agent' ? (this._judgmentHistory || {})[String(idx)] : null;
         const fixed = t === 'agent' ? this.fixedJudgmentLabel(cond) : null;
         const hint = fixed !== null
-            ? `<span class="cond-issue" style="color:var(--st-success);" title="AI·사람에게 묻지 않고 '${esc(fixed)}'(으)로 진행합니다">📌 굳힘</span>`
+            ? `<span class="cond-issue" style="color:var(--st-success);" title="AI·사용자에게 질문하지 않고 '${esc(fixed)}'(으)로 진행합니다">📌 고정됨</span>`
             : judged?.suggestion
-            ? `<span class="cond-issue" style="color:var(--st-success);" title="${esc(judged.suggestion)}">💡 늘 같은 답</span>` : '';
+            ? `<span class="cond-issue" style="color:var(--st-success);" title="${esc(judged.suggestion)}">💡 항상 같은 답</span>` : '';
         const usageHtml = uses.length
             ? `<button type="button" class="cond-usage-btn" title="사용 위치 보기" aria-label="${esc(name)} 사용 위치 ${uses.length}곳 보기" onclick="api.openConditionUsage(${idx}, event)">${uses.length}곳</button>`
             : '<span class="cond-unused">미사용</span>';
         const menu = this.cardMenuHtml(`cond-${idx}`, [
             `<button onclick="api.openEditConditionModal(${idx})">✏️ 수정</button>`,
             `<button onclick="api.openConditionUsage(${idx})">📍 사용 위치 보기</button>`,
-            t === 'signal' ? `<button title="매크로가 도는 중에만 보낼 수 있습니다" onclick="api.sendSignalNow(${idx})">📨 지금 신호 보내기</button>` : '',
-            (t === 'image' || t === 'text') ? `<button title="RUNNIVE 창을 잠깐 내리고 지금 화면에서 한 번 찾아봅니다" onclick="api.tryConditionNow(${idx})">🔍 지금 화면에서 찾아보기</button>` : '',
+            t === 'signal' ? `<button title="매크로 실행 중에만 전송할 수 있습니다" onclick="api.sendSignalNow(${idx})">📨 지금 신호 전송</button>` : '',
+            (t === 'image' || t === 'text') ? `<button title="RUNNIVE 창을 잠시 최소화하고 현재 화면에서 한 번 찾습니다" onclick="api.tryConditionNow(${idx})">🔍 현재 화면에서 찾기</button>` : '',
             `<button class="text-red" onclick="api.deleteCondition(${idx})">🗑️ 삭제</button>`,
         ]);
         return `<div class="lib-row cond-row${issues.length ? ' has-issue' : ''}" role="row" data-cidx="${idx}" onclick="api.onConditionRowClick(event, ${idx})">
@@ -4950,7 +5167,7 @@ class ApiClient {
     _conditionEmptyHtml(kind, state = {}) {
         if (kind === 'none') {
             return `<div class="empty-state cond-empty">
-                <p>조건이 없습니다. 트리거나 액션 재시도가 기다릴 대상(화면의 그림·글자, 변수 값 등)을 먼저 만드세요.</p>
+                <p>조건이 없습니다. 트리거나 액션 재시도가 기다릴 대상(화면의 이미지·텍스트, 변수 값 등)을 먼저 만드세요.</p>
                 <button type="button" class="btn btn-primary btn-sm" onclick="api.toggleConditionCreateMenu(event)">+ 첫 조건 만들기</button>
             </div>`;
         }
@@ -4959,7 +5176,7 @@ class ApiClient {
             return `<div class="empty-state cond-empty">
                 <p>조건을 찾지 못했습니다.</p>
                 <span class="cond-empty-actions">
-                    <button type="button" class="btn btn-secondary btn-sm" onclick="api.clearConditionSearch()">검색 지우기</button>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="api.clearConditionSearch()">검색 삭제</button>
                     ${filterOn ? '<button type="button" class="btn btn-ghost btn-sm" onclick="api.resetConditionFilters()">필터 초기화</button>' : ''}
                 </span>
             </div>`;
@@ -5090,7 +5307,7 @@ class ApiClient {
         if (u.kind === 'retry') {
             return { group: 'retry', text: `‘${u.name}’ 성공 확인`, sub: u.enabled ? '재시도 켜짐' : '재시도 꺼짐', go: u.actionIdx >= 0 };
         }
-        return { group: 'legacy', text: `옛 형식 백그라운드 감시${u.name ? ` ‘${u.name}’` : ''}`, sub: '실행되지 않는 항목', go: false };
+        return { group: 'legacy', text: `이전 형식 백그라운드 감시${u.name ? ` ‘${u.name}’` : ''}`, sub: '실행되지 않는 항목', go: false };
     }
 
     _conditionUseGroupsHtml(idx, uses, withGo) {
@@ -5120,7 +5337,7 @@ class ApiClient {
         document.getElementById('cond-usage-title').textContent = `‘${name}’ 사용 위치 · ${uses.length ? `${uses.length}곳` : '없음'}`;
         document.getElementById('cond-usage-body').innerHTML = uses.length
             ? this._conditionUseGroupsHtml(idx, uses, true)
-            : '<p class="cond-help">이 조건을 쓰는 트리거나 재시도가 없습니다.</p>';
+            : '<p class="cond-help">이 조건을 사용하는 트리거나 재시도가 없습니다.</p>';
         this._condUsageReturn = this._condMenuOpener(idx) || document.activeElement;
         document.getElementById('cond-usage-modal').style.display = 'flex';
         document.getElementById('cond-usage-close')?.focus();
@@ -5177,17 +5394,17 @@ class ApiClient {
 
     _conditionImpactHtml(idx, impact) {
         const s = [];
-        if (impact.cycle) s.push(`사이클 트리거 ${impact.cycle}개 — 트리거와 그 구간 끝 표시가 함께 지워집니다`);
+        if (impact.cycle) s.push(`사이클 트리거 ${impact.cycle}개 — 트리거와 그 구간 끝 표시가 함께 삭제됩니다`);
         if (impact.foreground || impact.background) {
             const parts = [impact.foreground ? `대기 ${impact.foreground}` : '', impact.background ? `백그라운드 ${impact.background}` : ''].filter(Boolean).join(' · ');
             s.push(`전체 실행 트리거 ${impact.foreground + impact.background}개 (${parts}) — 실행 순서에서 빠집니다`);
         }
         if (impact.retry) s.push(`액션 재시도 ${impact.retry}개 — 액션은 남고 재시도만 꺼집니다`);
-        if (impact.legacy) s.push(`옛 형식 백그라운드 감시 ${impact.legacy}개 — 실행되지 않던 항목이며 함께 지워집니다`);
+        if (impact.legacy) s.push(`이전 형식 백그라운드 감시 ${impact.legacy}개 — 실행되지 않던 항목이며 함께 삭제됩니다`);
         const total = impact.uses.length;
         const detail = this._conditionUseGroupsHtml(idx, impact.uses, false);
         const MANY = 8;
-        return `<p class="cond-impact-lead">이 조건을 쓰는 곳도 함께 정리됩니다.</p>
+        return `<p class="cond-impact-lead">이 조건을 사용하는 곳도 함께 정리됩니다.</p>
             <ul class="cond-impact-sum">${s.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
             ${total > MANY
                 ? `<button type="button" class="btn btn-ghost btn-sm cond-impact-toggle" aria-expanded="false" onclick="api.toggleConditionImpact(this)">영향 ${total}개 보기</button>
@@ -5214,8 +5431,8 @@ class ApiClient {
         const cancel = document.getElementById('cond-delete-cancel');
         const returnTo = this._condMenuOpener(idx) || document.activeElement;
         body.innerHTML = `<p><b>‘${esc(name)}’</b> 조건을 삭제합니다.</p>
-            ${impact.uses.length ? this._conditionImpactHtml(idx, impact) : '<p class="cond-help">이 조건은 어디에서도 쓰지 않습니다.</p>'}
-            <p class="cond-help">삭제한 뒤에도 이 탭의 ↩ 실행 취소(Ctrl+Z)로 되돌릴 수 있습니다.</p>`;
+            ${impact.uses.length ? this._conditionImpactHtml(idx, impact) : '<p class="cond-help">이 조건은 어디에서도 사용하지 않습니다.</p>'}
+            <p class="cond-help">삭제한 뒤에도 화면 맨 위의 ↩ 실행 취소(Ctrl+Z)로 되돌릴 수 있습니다.</p>`;
         ok.textContent = impact.uses.length ? '조건과 연결 항목 삭제' : '조건 삭제';
         return new Promise(resolve => {
             const finish = v => {
@@ -5322,6 +5539,116 @@ class ApiClient {
         this.getAppState();
     }
 
+    /** 🆕 실행 중 동작 칸과 설정 › 실행의 화면 요소(2026-12-17 '학교 규칙과 반 규칙'). */
+    _runBehaviorRows() {
+        return [
+            ['skip_run_options_prompt', 'global-ask-run-options'],
+            ['hide_overlay', 'global-hide-overlay'],
+            ['use_antiban', 'global-use-antiban'],
+            ['stop_on_user_input', 'global-stop-on-user-input'],
+            ['takeover_pause', 'global-takeover-action'],
+            ['yield_to_others', 'global-yield-to-others'],
+        ];
+    }
+
+    /** 줄마다 '기본값 따름'(모든 매크로 기본값) / '이 매크로만'(+ 기본값으로)을 단다. */
+    renderRunScopes(state) {
+        const overrides = (state && state.run_overrides) || {};
+        // 답하지 않은 '어디에 적용할까요?'가 다른 매크로를 연 뒤까지 남으면, 새로 연 매크로의 값이 모든 매크로에 들어간다.
+        const chooser = document.getElementById('run-scope-chooser');
+        if (chooser && state && chooser.dataset.opened !== String(state.opened_seq)) chooser.remove();
+        for (const [key, id] of this._runBehaviorRows()) {
+            const row = document.getElementById(id)?.closest('.settings-row');
+            if (!row) continue;
+            let tag = row.querySelector(':scope > .run-scope');
+            if (!tag) {
+                tag = document.createElement('span');
+                tag.className = 'run-scope';
+                row.appendChild(tag);
+            }
+            const own = Object.prototype.hasOwnProperty.call(overrides, key);
+            if (tag.dataset.own === String(own)) continue;   // 그대로면 다시 그리지 않는다(번역·포커스 유지)
+            tag.dataset.own = String(own);
+            tag.textContent = '';
+            const chip = document.createElement('span');
+            chip.className = own ? 'scope-chip scope-chip-macro' : 'scope-chip';
+            chip.textContent = own ? '이 매크로만' : '기본값 따름';
+            chip.title = own ? '이 매크로에만 다르게 둔 값입니다'
+                : '모든 매크로 기본값을 따릅니다. 기본값을 변경하면 같이 변경됩니다';
+            tag.appendChild(chip);
+            if (own) {
+                const back = document.createElement('button');
+                back.type = 'button';
+                back.className = 'btn btn-ghost btn-sm';
+                back.textContent = '기본값으로';
+                back.title = '이 매크로도 모든 매크로 기본값을 따르게 합니다';
+                back.onclick = () => this.setRunBehavior(key, 'follow');
+                tag.appendChild(back);
+            }
+        }
+    }
+
+    _runBehaviorValue(key) {
+        const id = new Map(this._runBehaviorRows()).get(key);
+        const el = document.getElementById(id);
+        if (!el) return undefined;
+        if (key === 'takeover_pause') return el.value === 'pause';
+        if (key === 'skip_run_options_prompt') return !el.checked;
+        return !!el.checked;
+    }
+
+    /** 실행 중 동작 한 칸을 바꿨다: 먼저 이 매크로에만 적용하고(예전과 같은 동작), 바로 아래에 '어디에 적용할까요?'를 띄운다. */
+    async changeRunBehavior(key) {
+        await this.saveGlobalSettings();
+        const id = new Map(this._runBehaviorRows()).get(key);
+        const row = document.getElementById(id)?.closest('.settings-row');
+        if (!row) return;
+        let box = document.getElementById('run-scope-chooser');
+        if (!box) {
+            box = document.createElement('div');
+            box.id = 'run-scope-chooser';
+            box.className = 'run-scope-chooser';
+            box.setAttribute('role', 'group');
+        }
+        row.after(box);
+        box.dataset.key = key;
+        box.dataset.opened = String(this.appState?.opened_seq);
+        box.textContent = '';
+        const ask = document.createElement('span');
+        ask.className = 'text-muted text-sm';
+        ask.textContent = '어디에 적용할까요?';
+        const mine = document.createElement('button');
+        mine.type = 'button';
+        mine.className = 'btn btn-secondary btn-sm';
+        mine.textContent = '이 매크로만';
+        mine.title = '이미 이 매크로에만 적용했습니다. 이 창을 닫습니다';
+        mine.onclick = () => box.remove();
+        const all = document.createElement('button');
+        all.type = 'button';
+        all.className = 'btn btn-ghost btn-sm';
+        all.textContent = '모든 매크로에';
+        all.title = '모든 매크로 기본값을 이 값으로 변경합니다. 이 매크로만 다르게 둔 매크로는 그대로입니다';
+        all.onclick = () => this.setRunBehavior(key, 'all', this._runBehaviorValue(key));
+        box.append(ask, mine, all);
+        const res = await this.get(`settings/run-behavior?key=${encodeURIComponent(key)}`).catch(() => null);
+        if (box.isConnected && box.dataset.key === key && typeof res?.following === 'number') {
+            all.textContent = `모든 매크로에 (저장한 매크로 ${res.following}개가 따라 변경됨)`;
+        }
+    }
+
+    async setRunBehavior(key, scope, value) {
+        const change = { key, scope };
+        if (value !== undefined) change.value = value;
+        const res = await this.post('settings/run-behavior', change);
+        if (res?.status !== 'ok') {
+            await this.notify(res?.message || '설정을 변경하지 못했습니다.', '실행 중 동작');
+        } else if (scope === 'all') {
+            this.showToast('모든 매크로 기본값을 변경했습니다. 이 매크로만 다르게 둔 매크로는 그대로입니다.');
+        }
+        document.getElementById('run-scope-chooser')?.remove();
+        this.getAppState();
+    }
+
     renderGlobalSettings(state) {
         if (!state) return;
 
@@ -5360,6 +5687,7 @@ class ApiClient {
         if (yieldOthers) yieldOthers.checked = state.yield_to_others === true;
         const askBox = document.getElementById('global-ask-run-options');
         if (askBox) askBox.checked = state.skip_run_options_prompt !== true;
+        this.renderRunScopes(state);
 
         const cd = document.getElementById('record-countdown');
         if (cd && state.record_countdown_sec !== undefined) cd.value = String(state.record_countdown_sec);
@@ -5409,7 +5737,7 @@ class ApiClient {
         if (item && item.type === 'trigger') {
             const ci = item.condition_index;
             const cond = Number.isInteger(ci) ? (s.conditions || [])[ci] : null;
-            return `⏳ ${cond ? this.conditionDisplayName(cond, ci) : '기다리기'}`;
+            return `⏳ ${cond ? this.conditionDisplayName(cond, ci) : '대기'}`;
         }
         const ci = item ? item.cycle_index : null;
         const cycle = Number.isInteger(ci) ? (s.cycles || [])[ci] : null;
@@ -5452,11 +5780,11 @@ class ApiClient {
         if (mode === 'count') {
             const v = this._pyFloat(gs.loop_count);
             if (!(Number.isFinite(v) && v > 0)) {
-                return { text: '', note: '', problem: `⚠ 저장된 반복 횟수(${String(gs.loop_count)})를 쓸 수 없어 실행하면 바로 멈춥니다. 횟수를 다시 넣으세요.` };
+                return { text: '', note: '', problem: `⚠ 저장된 반복 횟수(${String(gs.loop_count)})를 사용할 수 없어 실행하면 바로 정지합니다. 횟수를 다시 입력하세요.` };
             }
             return {
-                text: `실행 순서를 처음부터 끝까지 ${Math.ceil(v)}회 돌고 멈춥니다.${Math.ceil(v) > 1 ? ` 아래 각 줄의 횟수에 ${Math.ceil(v)}${'013678'.includes(String(Math.ceil(v)).slice(-1)) ? '을' : '를'} 곱한 만큼 돕니다.` : ''}`,
-                note: '‘처음부터 다시 시작’ 동작이 실행되면 횟수를 처음부터 다시 셉니다.',
+                text: `실행 순서를 처음부터 끝까지 ${Math.ceil(v)}회 실행하고 정지합니다.${Math.ceil(v) > 1 ? ` 아래 각 줄의 횟수에 ${Math.ceil(v)}${'013678'.includes(String(Math.ceil(v)).slice(-1)) ? '을' : '를'} 곱한 만큼 실행합니다.` : ''}`,
+                note: '‘처음부터 다시 시작’ 동작이 실행되면 횟수가 초기화됩니다.',
                 problem: '',
             };
         }
@@ -5464,16 +5792,16 @@ class ApiClient {
             const v = this._pyFloat(gs.loop_duration);
             const secs = v * this._engineUnitSeconds(gs.loop_duration_unit);
             if (!(Number.isFinite(secs) && secs > 0)) {
-                return { text: '', note: '', problem: `⚠ 저장된 반복 시간(${String(gs.loop_duration)})을 쓸 수 없어 실행하면 바로 멈춥니다. 시간을 다시 넣으세요.` };
+                return { text: '', note: '', problem: `⚠ 저장된 반복 시간(${String(gs.loop_duration)})을 사용할 수 없어 실행하면 바로 정지합니다. 시간을 다시 입력하세요.` };
             }
             const typed = unitName(gs.loop_duration_unit || 's') ? `${+v}${unitName(gs.loop_duration_unit || 's')}` : this._fmtSeconds(secs);
             return {
-                text: `시작하고 ${typed} 뒤에 멈춥니다 — 한 바퀴를 다 돌지 않았어도 멈춥니다.`,
-                note: '다음 동작을 시작하기 전마다 확인합니다(하던 대기는 마저 기다리고, 조건을 기다리는 중이면 바로 멈춥니다). 일시정지한 동안은 세지 않고, ‘처음부터 다시 시작’해도 시간은 이어서 셉니다.',
+                text: `시작하고 ${typed} 뒤에 정지합니다 — 한 회차를 다 실행하지 않았어도 정지합니다.`,
+                note: '다음 동작을 시작하기 전마다 확인합니다(진행 중인 대기는 끝까지 기다리고, 조건을 기다리는 중이면 바로 정지합니다). 일시정지한 시간은 제외하고, ‘처음부터 다시 시작’해도 시간은 계속 합산합니다.',
                 problem: '',
             };
         }
-        return { text: '', note: '', problem: `⚠ 전체 반복 방식(${String(mode)})을 알 수 없어 실행하면 바로 멈춥니다. 방식을 다시 고르세요.` };
+        return { text: '', note: '', problem: `⚠ 전체 반복 방식(${String(mode)})을 알 수 없어 실행하면 바로 정지합니다. 방식을 다시 선택하세요.` };
     }
 
     renderGlobalRepeatText(state) {
@@ -5500,7 +5828,7 @@ class ApiClient {
             : typeof rawIdx === 'string' && /^[+-]?\d(_?\d)*$/.test(rawIdx.trim()) ? Number(rawIdx.trim().replace(/_/g, '')) : NaN;
         const cycle = Number.isInteger(ci) && ci >= 0 && ci < cycles.length ? cycles[ci] : null;
         if (!cycle) {
-            skip('가리키는 사이클이 없어(지워졌거나 번호가 잘못됨)');
+            skip('가리키는 사이클이 없어(삭제됐거나 번호가 잘못됨)');
             return { ci, cycle: null, name: `없는 사이클 (${Number.isInteger(ci) ? ci + 1 : String(rawIdx)}번)`, missing: true, summary: '', issues };
         }
         const name = cycle.name || `사이클 ${ci + 1}`;
@@ -5569,7 +5897,7 @@ class ApiClient {
                 first = vals.some(x => Number.isNaN(x)) ? NaN : (vals.length ? vals[0] * m : start * m);
             } else first = Number.isNaN(step) ? NaN : start * m;
             if (!Number.isFinite(first)) skip('수열 대기 설정이 잘못돼');
-            else parts.push(`실행 후 ${fmt(Math.max(0, first))}부터 바퀴마다 바뀌는 대기`);
+            else parts.push(`실행 후 ${fmt(Math.max(0, first))}부터 회차마다 변경되는 대기`);
         } else if (waitMode === 'expr') {
             parts.push('실행 후 fx 수식으로 정한 대기');
         } else skip('대기 방식을 알 수 없어');
@@ -5578,7 +5906,7 @@ class ApiClient {
         if (varText) parts.push(varText);
         // 되풀이가 다 끝난 뒤 한 번(after_loop_wait) - 바퀴마다의 실행 후 대기와 따로 말한다
         const afterAll = this._pyFloat(item.after_loop_wait ?? 0);
-        if (Number.isFinite(afterAll) && afterAll > 0) parts.push(`되풀이가 다 끝난 뒤 ${fmt(afterAll)} 대기`);
+        if (Number.isFinite(afterAll) && afterAll > 0) parts.push(`반복이 다 끝난 뒤 ${fmt(afterAll)} 대기`);
         // 한 목록의 사이클 머리에 붙는 꼬리: 대기가 있을 때만 그 글 + 변수 조작('대기 없음'은 말하지 않는다)
         const afterText = parts.slice(beforeWait).filter(t => t !== '대기 없음').join(' · ');
         return { ci, cycle, name, missing: false, summary: parts.join(' · '), issues, times: itemTimes, repeatText, afterText };
@@ -5591,8 +5919,8 @@ class ApiClient {
         const vn = cfg && typeof cfg.var_edit_name === 'string' ? cfg.var_edit_name.trim() : '';
         if (!vn) return '';
         const op = cfg.var_edit_operator || '=';
-        const cut = (v, n = 24) => { const t = String(v ?? ''); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
-        if (op === 'settext') return `변수 ‘${vn}’에 글자 ‘${cut(cfg.var_edit_text ?? cfg.var_edit_value ?? '')}’ 담기`;
+        const cut = ApiClient.shownText;
+        if (op === 'settext') return `변수 ‘${vn}’에 텍스트 ‘${cut(cfg.var_edit_text ?? cfg.var_edit_value ?? '')}’ 저장`;
         const expr = String(cfg.var_edit_expression || '').trim();
         if (op === 'expr' || expr) return `변수 ‘${vn}’ = ${expr ? cut(expr) : '수식(비어 있음)'}`;
         const val = cfg.var_edit_value ?? 0;
@@ -5600,13 +5928,59 @@ class ApiClient {
     }
 
     _globalRowMenu(idx, pos, len, kind) {
-        const what = kind === 'cycle' ? '사이클은 남습니다' : '조건은 남습니다';
+        const what = kind === 'cycle' ? '사이클은 유지됩니다' : '조건은 유지됩니다';
         const where = kind === 'bg' ? '감시 목록에서' : '실행 순서에서';
         return this.cardMenuHtml(`gx-${idx}`, [
             pos > 0 ? `<button onclick="api.moveGlobalItem(${idx}, -1)">⬆️ 위로</button>` : '',
             pos < len - 1 ? `<button onclick="api.moveGlobalItem(${idx}, 1)">⬇️ 아래로</button>` : '',
-            `<button class="text-red" onclick="api.deleteGlobalSequenceItem(${idx})">🗑 ${where} 빼기 (${what})</button>`,
+            `<button class="text-red" onclick="api.deleteGlobalSequenceItem(${idx})">🗑 ${where} 제외 (${what})</button>`,
         ]);
+    }
+
+    /** 실행 순서의 사이클 줄을 펼치면 나오는 액션별 소요 시간. 펼친 줄은 다시 그려도 펼친 채로 둔다. */
+    _gxStepTimesHtml(cycle, ci, idx, state) {
+        if (!window.ActionTime) return '';
+        const steps = cycle.actions || [];
+        const no = this.stepDisplayNumbers(steps);
+        const rows = steps.map((step, i) => {
+            const st = step && typeof step === 'object' ? step : { action_id: step };
+            const known = st.type === 'trigger' || st.type === 'variable_edit' || (!st.type && state.actions?.[st.action_id]);
+            if (!known) return '';
+            const time = this.isStepDisabled(st) ? '<span class="act-time">꺼짐</span>' : this.actionTimeHtml('step', st, state, false);
+            return `<li><span class="step-no">${no[i]}</span><span class="gx-step-name">${esc(this._homeOrderLabel(st, state))}</span>${time}</li>`;
+        }).join('');
+        if (!rows) return '';
+        const open = !!this._gxTimesOpen?.has(idx);
+        return `<details class="gx-steps" ${open ? 'open' : ''} ontoggle="api.onGxTimesToggle(${idx}, this.open)"><summary>액션별 소요 시간</summary><ol>${rows}</ol></details>`;
+    }
+
+    onGxTimesToggle(idx, open) {
+        (this._gxTimesOpen ||= new Set())[open ? 'add' : 'delete'](idx);
+    }
+
+    /** 실행 순서 전체의 소요 시간(제목 옆)과 각 줄의 시간. 액션만 바뀌었을 때는 목록을 다시 그리지 않고 여기만 고친다. */
+    renderGlobalTimes(s) {
+        const T = window.ActionTime;
+        const total = document.getElementById('gx-flow-time');
+        if (!T || !total || !s) return;
+        const seq = this.effectiveRunSequence(s);
+        const { once, all, n } = T.runTime(seq, s, this._timeCtx(s));
+        const flow = seq.filter(it => !this.isBackgroundItem(it));
+        total.className = 'gx-total-time';
+        total.title = flow.length ? T.why(once, 'run') : '';
+        total.textContent = !flow.length ? '' : all && n > 1
+            ? `· 소요 시간 ${T.text(once)} · ${n}회 반복하면 ${T.text(all)}` : `· 소요 시간 ${T.text(once)}`;
+        document.querySelectorAll('#global-action-list .gx-cycle-row').forEach(row => {
+            const idx = +row.dataset.index;
+            const item = seq[idx];
+            if (!item) return;
+            const info = this.globalCycleItemInfo(item, s);
+            const slot = row.querySelector('.gx-time');
+            if (slot) slot.innerHTML = info.issues.length ? '' : this.actionTimeHtml('item', item, s);
+            const old = row.querySelector('.gx-steps');
+            const html = info.cycle ? this._gxStepTimesHtml(info.cycle, info.ci, idx, s) : '';
+            if (old) old.outerHTML = html; else if (html) row.querySelector('.trig-main')?.insertAdjacentHTML('beforeend', html);
+        });
     }
 
     _globalCycleRow(item, idx, state, ordinal, pos, len) {
@@ -5624,7 +5998,9 @@ class ApiClient {
             <div class="trig-main">
                 <div class="trig-line1"><span class="step-no">${ordinal}</span><span class="gx-cycle-chip">사이클</span><span class="gx-cycle-name${info.missing ? ' trig-missing' : ''}" title="${esc(info.name)}">${esc(info.name)}</span>${issueBadge}</div>
                 <div class="trig-line2" title="${esc(second)}">${esc(second)}</div>
+                ${info.cycle ? this._gxStepTimesHtml(info.cycle, info.ci, idx, state) : ''}
             </div>
+            <span class="gx-time" data-time-index="${idx}">${info.issues.length ? '' : this.actionTimeHtml('item', item, state)}</span>
             <div class="action-buttons">
                 <button class="btn-icon" title="사이클 실행 설정 수정 (반복·대기)" aria-label="사이클 실행 설정 수정: ${esc(info.name)}" onclick="api.openCycleStepModal(${idx}, null, true)">✏️</button>
                 ${this._globalRowMenu(idx, pos, len, 'cycle')}
@@ -5708,7 +6084,7 @@ class ApiClient {
             if (!bg.length) {
                 bgList.innerHTML = `<div class="gx-empty gx-empty-sm">
                     <h4 class="gx-empty-title">백그라운드 감시가 없습니다</h4>
-                    <p class="gx-empty-desc">실행 중 뒤에서 조건을 감시할 필요가 있을 때 추가하세요.</p>
+                    <p class="gx-empty-desc">매크로를 실행하는 동안 계속 확인할 조건이 있으면 추가하세요.</p>
                     <div class="gx-empty-actions"><button class="btn btn-secondary btn-sm" onclick="api.addGlobalTrigger(true)">➕ 백그라운드 감시 추가</button></div></div>`;
             }
         }
@@ -5724,6 +6100,7 @@ class ApiClient {
         const note = document.getElementById('gx-bg-note');
         if (note) note.hidden = !bg.length;
 
+        this.renderGlobalTimes(state);
         this.initSortableGlobalSequence();
         this._applyGlobalFind(false);
         if (this._gxFlashIdx != null) {
@@ -5757,7 +6134,7 @@ class ApiClient {
                     if (evt.oldIndex === evt.newIndex) return;
                     const order = [...list.querySelectorAll(':scope > .gx-row')].map(r => +r.dataset.index);
                     const seq = this.globalReorderSection(this.appState.global_sequence || [], background, order);
-                    if (seq) await this._saveGlobalSequence(seq, '순서를 바꾸지 못했습니다.');
+                    if (seq) await this._saveGlobalSequence(seq, '순서를 변경하지 못했습니다.');
                 },
             }));
         });
@@ -5787,7 +6164,7 @@ class ApiClient {
         if (!next) return;
         // 옮긴 줄은 다른 번호 칸으로 간다 - 그 칸의 수정 단추로 초점을 돌려준다.
         const newIdx = next.indexOf(seq[idx]);
-        if (await this._saveGlobalSequence(next, '순서를 바꾸지 못했습니다.')) this._focusGlobalRow(newIdx);
+        if (await this._saveGlobalSequence(next, '순서를 변경하지 못했습니다.')) this._focusGlobalRow(newIdx);
     }
 
     _focusGlobalRow(idx) {
@@ -5803,7 +6180,7 @@ class ApiClient {
         const same = seq.map((_, i) => i).filter(i => this.isBackgroundItem(seq[i]) === background);
         const k = same.indexOf(idx);
         seq.splice(idx, 1);
-        if (!(await this._saveGlobalSequence(seq, '항목을 빼지 못했습니다.'))) return;
+        if (!(await this._saveGlobalSequence(seq, '항목을 제외하지 못했습니다.'))) return;
         // 빠진 줄 대신 같은 구역의 바로 아래(없으면 위) 줄로 초점을 옮긴다. 아무것도 없으면 그 구역의 추가 단추.
         const neighbor = same[k + 1] ?? same[k - 1];
         if (neighbor != null) this._focusGlobalRow(neighbor > idx ? neighbor - 1 : neighbor);
@@ -5814,9 +6191,9 @@ class ApiClient {
         const seq = JSON.parse(JSON.stringify(this.appState.global_sequence || []));
         seq[idx].is_background = isBg;
         const res = await this.post('settings/global_sequence', { sequence: seq });
-        // 서버가 막는 조합(AI 판단을 백그라운드로, '현재 사이클 중단'을 대기 트리거로)이면 이유를 보여 준다.
+        // 서버가 막는 조합(AI 판단을 백그라운드로, '이 사이클 중단'을 대기 트리거로)이면 이유를 보여 준다.
         if (!this._requestSucceeded(res, 'updated')) {
-            await this.reportRequestFailure(res, '전체 실행 저장 실패', '이 트리거를 바꾸지 못했습니다.');
+            await this.reportRequestFailure(res, '전체 실행 저장 실패', '이 트리거를 변경하지 못했습니다.');
         }
         this.getAppState();
     }
@@ -5996,7 +6373,12 @@ class ApiClient {
         }
     }
 
-    startEngine(dryRun = false, stepMode = false, { optionsConfirmed = false, webAllConfirmed = false } = {}) {
+    startEngine(dryRun = false, stepMode = false, { optionsConfirmed = false, webAllConfirmed = false, later = null } = {}) {
+        if (window.RecordScenes?.blockStart?.()) return;
+        if (!optionsConfirmed && !later && this._runInProgress()) {
+            this._postStart({ dry_run: !!dryRun, step_mode: !!stepMode }, options => this.startEngine(dryRun, stepMode, options));
+            return;
+        }
         // 🔍 리허설 '전부 실제로'는 앱 전체 설정이라 켜 둔 걸 잊기 쉽다 - 웹을 실제로 누르는 매크로면 시작 전에 한 번 묻는다.
         const webClicks = dryRun && !optionsConfirmed && !webAllConfirmed ? this._rehearsalRealWebClicks() : 0;
         if (webClicks) {
@@ -6009,34 +6391,34 @@ class ApiClient {
             }).then(async answer => {
                 if (answer === 'read_only') {
                     const res = await this.post('settings/app', { rehearsal_browser_mode: 'read_only' });
-                    if (!res || res.status !== 'ok') { await this.notify(res?.message || '설정을 바꾸지 못했습니다.', '리허설'); return; }
+                    if (!res || res.status !== 'ok') { await this.notify(res?.message || '설정을 변경하지 못했습니다.', '리허설'); return; }
                     this.appSettings = res.settings;
                     document.querySelectorAll('input[name="set-rehearsal-browser"]').forEach(el => { el.checked = el.value === 'read_only'; });
                 }
-                if (answer === true || answer === 'read_only') this.startEngine(dryRun, stepMode, { webAllConfirmed: true });
+                if (answer === true || answer === 'read_only') this.startEngine(dryRun, stepMode, { webAllConfirmed: true, later });
             });
             return;
         }
         if (dryRun) this._archiveDryRunLog();
         // 입력을 선언한 매크로는 리허설·단계별 실행이어도 값을 받아야 한다(리허설은 비밀 입력만 빼도 된다).
         if (!optionsConfirmed && this._hasRunInputs()) {
-            this.openRunOptionsModal({ kind: 'start', dryRun: !!dryRun, stepMode: !!stepMode });
+            this.openRunOptionsModal({ kind: 'start', dryRun: !!dryRun, stepMode: !!stepMode, later });
             return;
         }
         // 실행 설정(플로팅 바·조금씩 다르게·마우스 잡으면 멈추기)은 **시작할 때** 고른다. 리허설·
         // 단계별 실행은 확인용이라 묻지 않는다. 사용자가 "다음부터 묻지 않음"을 고른 매크로도 묻지 않는다.
         if (!dryRun && !stepMode && !optionsConfirmed && this._needsRunOptions()) {
-            this.openRunOptionsModal({ kind: 'start' });
+            this.openRunOptionsModal({ kind: 'start', later });
             return;
         }
         // "중단 지점부터 재개"는 실제 실행 버튼(▶ 매크로 시작)에서만 물어본다 - 리허설/
         // 단계별 실행은 실제 진행 상황을 재현하는 게 아니라 매번 처음부터 검증/디버그하는
         // 용도라 이 확인이 끼어들면 오히려 헷갈린다.
         if (!dryRun && !stepMode && this.appState && this.appState.last_stop_point) {
-            this.openResumeConfirmModal();
+            this.openResumeConfirmModal(later);
             return;
         }
-        const started = this._postStart({ dry_run: !!dryRun, step_mode: !!stepMode });
+        const started = this._postStart({ dry_run: !!dryRun, step_mode: !!stepMode }, null, later);
         // 리허설이 시작되면 첫 줄을 기다리지 않고 결과 칸을 보인다(첫 줄이 늦거나 질문 창부터 뜨는 매크로도 있다).
         if (dryRun) started.then(res => { if (res?.status === 'started') this._revealRehearsalLog(); });
     }
@@ -6055,19 +6437,25 @@ class ApiClient {
 
     // 시작 요청은 모두 여기로 보낸다 - 실행 입력 값을 실어 보내고 **바로 잊는다**(비밀 입력 포함,
     // 어디에도 남기지 않는다). 서버가 입력이 맞지 않다고 하면 같은 창을 다시 열어 칸별로 알린다.
-    async _postStart(body) {
+    // again: 실행 설정·입력을 아직 묻지 않았을 때 처음부터 다시 시작하는 함수. later: 지금 시작하지 않고 앞 실행이 끝나면
+    // 시작한다(고른 실행 설정은 그때 저장한다 - 실행 중에는 저장할 수 없다).
+    async _postStart(body, again = null, later = null) {
         const inputs = this._pendingRunInputs;
         this._pendingRunInputs = null;
-        let res = await this.post('engine/start', inputs ? { ...body, inputs } : body);
+        if (later) {
+            this._queueStartAfterRun(body, inputs, later.settings);
+            return { status: 'queued' };
+        }
+        let res = await this.post('engine/start', inputs ? { ...body, inputs } : body, { handles: 'agent_run_active' });
         if (res?.reason === 'hybrid_active') {
             // AI가 이 PC의 브라우저로 작업하는 중 - 끝내고 시작할지 묻는다(3차 점검 D6).
             const stop = await this.confirmDialog(
-                'AI가 이 PC의 브라우저로 작업하는 중입니다. 그 작업을 끝내고 매크로를 시작할까요?',
-                { title: '🌐 AI 브라우저 작업 중', okText: '끝내고 시작', danger: true });
+                'AI가 이 PC의 브라우저로 작업하는 중입니다. 그 작업을 종료하고 매크로를 시작할까요?',
+                { title: '🌐 AI 브라우저 작업 중', okText: '종료하고 시작', danger: true });
             if (!stop) return res;
             const stopped = await this.post('settings/agent-hybrid/stop', {});
             if (stopped?.status !== 'ok') {
-                await this.reportRequestFailure(stopped, 'AI 브라우저 작업 끝내기 실패');
+                await this.reportRequestFailure(stopped, 'AI 브라우저 작업 종료 실패');
                 return stopped;
             }
             res = await this.post('engine/start', inputs ? { ...body, inputs } : body);
@@ -6075,8 +6463,8 @@ class ApiClient {
         if (res?.reason === 'agent_run_active') {
             // AI 실행이 돌고 있다 - "이미 실행 중"으로 끝내지 않고 고르게 한다(4차 점검 D1).
             const now = await this.confirmDialog(
-                `${res.message}\n\n현재 실행을 멈추고 이 매크로를 시작할까요?`,
-                { title: '다른 작업이 실행 중입니다', okText: '멈추고 지금 시작', cancelText: '다른 방법', danger: true });
+                `${res.message}\n\n현재 실행을 정지하고 이 매크로를 시작할까요?`,
+                { title: '다른 작업이 실행 중입니다', okText: '정지하고 지금 시작', cancelText: '다른 방법', danger: true });
             if (now) {
                 await this.post('engine/stop');
                 const freed = await this._waitForRunSlot(15000);
@@ -6084,11 +6472,20 @@ class ApiClient {
                     await this.notify('이전 실행을 정리하는 중입니다. 잠시 뒤 다시 시작하세요.', '시작하지 못했습니다');
                     return res;
                 }
+                if (again) {                // 실행 설정·입력을 아직 묻지 않았다 - 처음부터 다시 시작한다
+                    await this.getAppState();
+                    again({});
+                    return res;
+                }
                 res = await this.post('engine/start', inputs ? { ...body, inputs } : body);
             } else {
-                const later = await this.confirmDialog(
-                    '현재 실행이 끝나면 이 매크로를 이어서 시작할까요?\n\n기다리는 동안 ■ 정지를 누르면 취소합니다.',
+                later = await this.confirmDialog(
+                    '현재 실행이 끝나면 이 매크로를 시작할까요?\n\n대기하는 동안 ■ 정지를 누르면 취소합니다.',
                     { title: '끝나면 이어서 시작', okText: '끝나면 시작', cancelText: '취소' });
+                if (later && again) {       // 자리를 비운 사이 묻는 창만 뜨지 않게 지금 묻고 예약한다
+                    again({ later: {} });
+                    return { status: 'queued' };
+                }
                 if (later) {
                     this._queueStartAfterRun(body, inputs);
                     return { status: 'queued' };
@@ -6102,7 +6499,7 @@ class ApiClient {
                 `• ${(c.at || '').replace('T', ' ')} · ${c.connection || 'AI'} · ${c.kind_label || '수정'}`,
                 ...(c.lines || []).map(line => `    ${line}`)]);
             const go = await this.confirmDialog(`${res.message}\n\n${lines.join('\n')}`,
-                { title: '🤖 AI가 바꾼 매크로', okText: '확인했고 실행', cancelText: '실행 안 함' });
+                { title: '🤖 AI가 변경한 매크로', okText: '확인했고 실행', cancelText: '실행 안 함' });
             if (!go) return res;
             res = await this.post('engine/start', { ...body, ai_change_seen: true, ...(inputs ? { inputs } : {}) });
         }
@@ -6124,9 +6521,9 @@ class ApiClient {
     }
 
     /** 지금 도는 실행이 끝나면 이 시작 요청을 다시 보낸다(4차 점검 D1). ■ 정지가 취소한다. */
-    _queueStartAfterRun(body, inputs) {
+    _queueStartAfterRun(body, inputs, settings = null) {
         this._cancelQueuedStart();
-        const queued = { body, inputs, timer: null };
+        const queued = { body, inputs, settings, timer: null };
         this._queuedStart = queued;
         this.showToast('⏳ 현재 실행이 끝나면 시작합니다. 취소하려면 ■ 정지를 누르세요.');
         const tick = async () => {
@@ -6135,12 +6532,20 @@ class ApiClient {
             if (this._queuedStart !== queued) return;
             if (state && !state.is_running && !state.agent_run) {
                 this._queuedStart = null;
+                if (queued.settings) {
+                    const saved = await this.post('settings/global', queued.settings);
+                    if (!this._requestSucceeded(saved, 'success')) {
+                        await this.reportRequestFailure(saved, '이어서 시작하지 못했습니다', '실행 설정을 저장하지 못했습니다.');
+                        return;
+                    }
+                }
+                if (this._lastRunStart) this._lastRunStart = { ...this._lastRunStart, later: null };
                 this._pendingRunInputs = queued.inputs;
                 const res = await this._postStart(queued.body);
                 if (res && res.status === 'error') {
                     await this.reportRequestFailure(res, '이어서 시작하지 못했습니다');
                 } else {
-                    this.showToast('▶ 앞 실행이 끝나 이어서 시작했습니다.');
+                    this.showToast('▶ 앞 실행이 끝나 예약한 매크로를 시작했습니다.');
                 }
                 return;
             }
@@ -6158,17 +6563,27 @@ class ApiClient {
 
     // 특정 액션부터 시작 - 사이클 관리 탭의 액션 카드에 달린 "▶" 버튼. 지정한 사이클이
     // 전체 실행 시퀀스에 없으면 백엔드가 시작을 거부하고 그 이유를 즉시 안내한다.
-    startFromAction(cycleIdx, stepIdx, { optionsConfirmed = false } = {}) {
-        if (!optionsConfirmed && (this._needsRunOptions() || this._hasRunInputs())) {
-            this.openRunOptionsModal({ kind: 'from', cycleIdx, stepIdx });
+    startFromAction(cycleIdx, stepIdx, { optionsConfirmed = false, later = null } = {}) {
+        if (!optionsConfirmed && !later && this._runInProgress()) {
+            this._postStart({ start_cycle_index: cycleIdx, start_step_index: stepIdx }, options => this.startFromAction(cycleIdx, stepIdx, options));
             return;
         }
-        this._postStart({ start_cycle_index: cycleIdx, start_step_index: stepIdx });
+        if (!optionsConfirmed && (this._needsRunOptions() || this._hasRunInputs())) {
+            this.openRunOptionsModal({ kind: 'from', cycleIdx, stepIdx, later });
+            return;
+        }
+        this._postStart({ start_cycle_index: cycleIdx, start_step_index: stepIdx }, null, later);
     }
 
     // ====================================================
     // ▶ 시작할 때 고르는 실행 설정
     // ====================================================
+    // 이미 실행 중이면 실행 설정부터 묻지 않는다 - 실행 중에는 저장할 수 없어 "수정할 수 없습니다"로 끝났고,
+    // AI 실행 중일 때 '정지하고 지금 시작'을 고르는 창까지 가지 못했다.
+    _runInProgress() {
+        return !!(this.appState?.is_running || this.appState?.agent_run);
+    }
+
     _needsRunOptions() {
         return !!this.appState && this.appState.skip_run_options_prompt !== true;
     }
@@ -6196,7 +6611,7 @@ class ApiClient {
         el('ro-skip-next').checked = false;
         this._renderRunInputs(inputErrors);
         if (el('ro-title')) {
-            el('ro-title').textContent = showSettings ? '이 매크로를 어떻게 실행할까요?' : '이번 실행에 넣을 값';
+            el('ro-title').textContent = showSettings ? '이 매크로를 어떻게 실행할까요?' : '이번 실행에 입력할 값';
         }
         if (el('ro-start')) {
             el('ro-start').textContent = this._pendingRunStart.dryRun
@@ -6238,7 +6653,7 @@ class ApiClient {
             if (d.type === 'boolean') {
                 field = `<label class="ro-input-check"><input type="checkbox" id="${id}" ${has && d.default ? 'checked' : ''}> 켜기</label>`;
             } else if (d.type === 'secret') {
-                field = `<input type="password" id="${id}" class="input-field${bad}" autocomplete="off" spellcheck="false" placeholder="${optional ? '리허설에서는 비워 둬도 됩니다' : ''}">`;
+                field = `<input type="password" id="${id}" class="input-field${bad}" autocomplete="off" spellcheck="false" placeholder="${optional ? '리허설에서는 입력하지 않아도 됩니다' : ''}">`;
             } else {
                 const value = has ? this.escapeHtml(String(d.default)) : '';
                 const kind = d.type === 'number' ? 'type="number" step="any"' : 'type="text"';
@@ -6262,7 +6677,7 @@ class ApiClient {
             if (d.type === 'number') {
                 if (String(raw).trim() === '') return;
                 const n = Number(raw);
-                if (!Number.isFinite(n)) errors.push({ name: d.name, message: '숫자를 넣어 주세요' });
+                if (!Number.isFinite(n)) errors.push({ name: d.name, message: '숫자를 입력해 주세요' });
                 else values[d.name] = n;
                 return;
             }
@@ -6293,33 +6708,38 @@ class ApiClient {
             // 입력만 묻는 창: 실행 설정은 건드리지 않고 바로 시작한다.
             this.closeRunOptionsModal();
             this._pendingRunInputs = this._hasRunInputs() ? collected.values : null;
-            if (pending.kind === 'from') this.startFromAction(pending.cycleIdx, pending.stepIdx, { optionsConfirmed: true });
-            else this.startEngine(!!pending.dryRun, !!pending.stepMode, { optionsConfirmed: true });
+            if (pending.kind === 'from') this.startFromAction(pending.cycleIdx, pending.stepIdx, { optionsConfirmed: true, later: pending.later });
+            else this.startEngine(!!pending.dryRun, !!pending.stepMode, { optionsConfirmed: true, later: pending.later });
             return;
         }
-        const res = await this.post('settings/global', {
+        const settings = {
             hide_overlay: document.getElementById('ro-hide-overlay').checked,
             use_antiban: document.getElementById('ro-use-antiban').checked,
             stop_on_user_input: document.getElementById('ro-stop-on-user-input').checked,
             takeover_pause: document.getElementById('ro-takeover-action')?.value === 'pause',
             skip_run_options_prompt: document.getElementById('ro-skip-next').checked,
-        });
-        if (!this._requestSucceeded(res, 'success')) {
-            await this.reportRequestFailure(res, '실행 설정 저장 실패', '실행 설정을 저장하지 못했습니다.');
-            return;
+        };
+        if (!pending.later) {
+            const res = await this.post('settings/global', settings);
+            if (!this._requestSucceeded(res, 'success')) {
+                await this.reportRequestFailure(res, '실행 설정 저장 실패', '실행 설정을 저장하지 못했습니다.');
+                return;
+            }
         }
         this.closeRunOptionsModal();
         await this.getAppState();
         this._pendingRunInputs = this._hasRunInputs() ? collected.values : null;
-        if (pending.kind === 'from') this.startFromAction(pending.cycleIdx, pending.stepIdx, { optionsConfirmed: true });
-        else this.startEngine(false, false, { optionsConfirmed: true });
+        const later = pending.later ? { settings } : null;
+        if (pending.kind === 'from') this.startFromAction(pending.cycleIdx, pending.stepIdx, { optionsConfirmed: true, later });
+        else this.startEngine(false, false, { optionsConfirmed: true, later });
     }
 
     // ====================================================
     // 중단 지점부터 재개 - "▶ 매크로 시작" 누를 때 last_stop_point가 있으면 먼저 물어본다.
     // 변수 값 복원 여부는 매번 사용자가 체크박스로 직접 고른다(강제 복원/미복원 아님).
     // ====================================================
-    openResumeConfirmModal() {
+    openResumeConfirmModal(later = null) {
+        this._resumeLater = later;
         const lsp = this.appState && this.appState.last_stop_point;
         if (!lsp) {
             // F9(백엔드 ui_command)로 열렸는데 프론트 상태가 아직 안 따라온 경우. 물어볼 근거가
@@ -6330,20 +6750,37 @@ class ApiClient {
         const label = lsp.label || '알 수 없음';
         const ago = this.formatRelativeTime(lsp && lsp.timestamp);
         document.getElementById('resume-confirm-text').textContent =
-            `마지막으로 멈춘 위치: ${label}${ago ? ` (${ago})` : ''}`;
+            `마지막으로 정지한 위치: ${label}${ago ? ` (${ago})` : ''}`;
         document.getElementById('resume-restore-variables').checked = true;
-        // 어디부터(4차 점검 A4): 멈춘 단계가 있으면 '멈춘 단계부터'가 기본 - 행을 처음부터 다시 하면 '보내기'가 또 나간다.
+        // 어디부터: 마친 액션은 다시 하지 않는다. 실행하는 도중이었거나 앱이 꺼졌으면 어디까지 했는지 알 수 없으므로
+        // 아무것도 미리 고르지 않고, 사람이 화면을 확인하고 고르게 한다(엔진의 step_unsure·check_first).
         const hasStep = Number.isInteger(lsp.step_a_idx);
         const hasRow = Number.isInteger(lsp.cycle_row);
-        const choices = document.getElementById('resume-at-choices');
-        if (choices) choices.style.display = (hasStep || hasRow) ? 'flex' : 'none';
-        const stepRow = document.getElementById('resume-at-step-row');
-        if (stepRow) stepRow.style.display = hasStep ? 'flex' : 'none';
-        const stepLabel = document.getElementById('resume-at-step-label');
-        if (stepLabel) stepLabel.textContent = hasStep && lsp.step_name ? `멈춘 액션('${lsp.step_name}')부터` : '멈춘 액션부터';
-        const nextRow = document.getElementById('resume-at-next-row');
-        if (nextRow) nextRow.style.display = hasRow ? 'flex' : 'none';
-        const pick = hasStep ? 'step' : 'row';
+        const unsure = hasStep && !!lsp.step_unsure, crashed = !!lsp.check_first, trigger = lsp.item_type === 'trigger';
+        const name = lsp.step_name || '정지한 액션', after = lsp.step_after;
+        const put = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+        const show = (id, on, as = 'flex') => { const el = document.getElementById(id); if (el) el.style.display = on ? as : 'none'; };
+        show('resume-at-choices', hasStep || crashed);
+        show('resume-at-step-row', hasStep);
+        show('resume-at-after-row', unsure && after !== undefined);
+        show('resume-at-row-row', true);
+        show('resume-at-next-row', hasRow || crashed);
+        show('resume-check-first', unsure || crashed, '');
+        put('resume-check-first', unsure ? `⚠️ '${name}' 액션을 실행하는 도중에 정지했습니다. 이미 실행됐는지 화면에서 확인한 뒤 선택하세요.`
+            : lsp.check_first === 'trigger' ? '⚠️ 트리거가 다른 사이클을 실행하는 도중에 정지했습니다. 어디까지 실행됐는지 화면에서 확인한 뒤 선택하세요.'
+                : crashed ? '⚠️ RUNNIVE가 종료되어 어느 액션까지 실행했는지 알 수 없습니다. 화면에서 확인한 뒤 선택하세요.' : '');
+        put('resume-at-step-label', unsure ? `'${name}' 다시 실행` : `'${name}' 액션부터`);
+        put('resume-at-step-hint', unsure ? '실행되지 않았을 때 선택하세요.'
+            : lsp.step_done_name ? `완료한 '${lsp.step_done_name}' 액션은 다시 실행하지 않습니다.` : '완료한 액션은 다시 실행하지 않습니다.');
+        put('resume-at-after-label', `'${name}' 건너뛰기`);
+        put('resume-at-after-hint', !after ? (hasRow ? '이미 실행됐을 때 선택하세요. 다음 행부터 시작합니다.' : '이미 실행됐을 때 선택하세요. 이 사이클을 마치고 다음 순서를 실행합니다.')
+            : after.runs ? `이미 실행됐을 때 선택하세요. 이 액션의 ${after.runs + 1}번째 반복부터 시작합니다.`
+                : `이미 실행됐을 때 선택하세요. '${after.name}' 액션부터 시작합니다.`);
+        put('resume-at-row-label', trigger ? '이 트리거를 처음부터' : hasRow ? '이 행(회차)을 처음부터' : '이 사이클을 처음부터');
+        put('resume-at-next-label', trigger ? '이 트리거 건너뛰기' : hasRow ? '다음 행부터' : '이 사이클 건너뛰기');
+        put('resume-at-next-hint', trigger ? '전체 실행 관리의 다음 순서부터 시작합니다.'
+            : hasRow ? '정지한 행의 남은 액션은 실행하지 않습니다.' : '이 사이클의 남은 액션은 실행하지 않습니다.');
+        const pick = unsure || crashed ? null : hasStep ? 'step' : 'row';
         document.querySelectorAll('input[name="resume-at"]').forEach(el => { el.checked = el.value === pick; });
         document.getElementById('resume-confirm-modal').style.display = 'flex';
     }
@@ -6360,17 +6797,22 @@ class ApiClient {
 
     confirmStartFresh() {
         this.closeResumeConfirmModal();
-        this._postStart({ dry_run: false, step_mode: false, resume_from_stop: false });
+        this._postStart({ dry_run: false, step_mode: false, resume_from_stop: false }, null, this._resumeLater);
     }
 
     confirmResumeFromStop() {
         const restoreVariables = document.getElementById('resume-restore-variables').checked;
-        const resumeAt = document.querySelector('input[name="resume-at"]:checked')?.value || 'row';
+        const resumeAt = document.querySelector('input[name="resume-at"]:checked')?.value;
+        if (!resumeAt) {
+            this.showToast("⚠️ 화면에서 실행 결과를 확인한 뒤, '중단 지점부터 이어서 시작할까요?' 창에서 시작 위치를 선택하세요.");
+            document.querySelector('#resume-at-choices label:not([style*="none"]) input')?.focus();
+            return;
+        }
         this.closeResumeConfirmModal();
         this._postStart({
             dry_run: false, step_mode: false,
             resume_from_stop: true, restore_variables: restoreVariables, resume_at: resumeAt,
-        });
+        }, null, this._resumeLater);
     }
 
     // ====================================================
@@ -6402,10 +6844,12 @@ class ApiClient {
         this._recordImeInfo = { keyboard_layout: res.keyboard_layout, ime_hangul: res.ime_hangul };
         document.getElementById('record-preview-modal').style.display = 'flex';
         this.renderRecordPreview({ fresh: true });
+        window.RecordScenes?.mount('scene-review', { review: id }, this._recordView);
         document.getElementById('record-preview-list')?.focus();
     }
 
     _closeRecordReview() {
+        window.RecordScenes?.dispose('scene-review');
         document.getElementById('record-preview-modal').style.display = 'none';
         this._recordReview = null;
         this._recordEvents = null;
@@ -6431,6 +6875,7 @@ class ApiClient {
                 detail: document.getElementById('record-preview-detail'),
                 timeline: document.getElementById('rec-preview-timeline'),
                 timelineKind: '기록한 입력 시각',
+                onSelectionChange: () => window.RecordScenes?.follow('scene-review'),
                 screen: this._recordScreen,
                 excluded: this._recordDropped,
                 // 고른 것 중 아직 포함된 것이 있을 때만 "제외", 제외된 것이 있을 때만 "다시 포함".
@@ -6438,7 +6883,7 @@ class ApiClient {
                     const sel = [...view.selected];
                     const anyIn = sel.some(i => !this._recordDropped.has(i));
                     const anyOut = sel.some(i => this._recordDropped.has(i));
-                    return (anyIn ? '<button type="button" class="btn btn-secondary btn-sm" data-act="exclude" title="저장할 때 빼 둡니다. 저장 전까지는 되돌릴 수 있습니다">녹화에서 제외</button>' : '')
+                    return (anyIn ? '<button type="button" class="btn btn-secondary btn-sm" data-act="exclude" title="저장할 때 제외해 둡니다. 저장 전까지는 되돌릴 수 있습니다">녹화에서 제외</button>' : '')
                         + (anyOut ? '<button type="button" class="btn btn-secondary btn-sm" data-act="include">녹화에 다시 포함</button>' : '');
                 },
                 rowActions: (row, { out }) =>
@@ -6510,13 +6955,22 @@ class ApiClient {
         await this.getAppState();
     }
 
-    async commitRecording() {
+    async commitRecording(keepScenes = false) {
         const review = this._recordReview;
         if (!review || review.busy) return;
         review.busy = true;
         try {
+            // 뺀 클릭·키 뒤에도 녹화가 이어지면 재생 때 화면이 녹화 때와 달라질 수 있다 - 저장 전에 한 번 묻는다.
+            const R = window.RecordReview;
+            const events = R?.activeHoles ? R.eventsFromPending(this._recordEvents, this._recordImeInfo) : [];
+            const dropped = this._recordDropped || new Set();
+            const kept = events.filter(ev => !dropped.has(ev.i));
+            const holes = events.length ? R.activeHoles(kept, R.holesAfterDelete(events, dropped)).size : 0;
+            if (holes && !await this.confirmDialog(`제외한 클릭·키 뒤에도 녹화가 이어지는 위치가 ${holes}곳 있습니다. 제외한 동작이 화면을 변경하는 동작이면, 재생할 때 다음 동작이 잘못된 위치를 클릭할 수 있습니다.\n\n삭제한 동작을 보완하려면 돌아가서 제외한 줄을 다시 추가하고 저장한 뒤, 녹화 편집기에서 삭제하세요. 편집기는 삭제한 위치에 이벤트를 추가하거나 녹화를 분리해 사이에 대기·AI 판단을 추가할 수 있습니다.`,
+            { title: '제외한 위치 확인', okText: '그대로 저장', cancelText: '돌아가기' })) return;
+            if (this._recordReview !== review) return;
             const endpoint = this.uiMode === 'simple' ? 'simple/record/commit' : 'record/commit';
-            await this._submitRecordReview(review, endpoint, { drop_indices: [...this._recordDropped] },
+            await this._submitRecordReview(review, endpoint, { drop_indices: [...this._recordDropped], ...(keepScenes ? { keep_scenes: true } : {}) },
                 ['committed', 'empty'], '녹화 저장 실패', '녹화 결과를 저장하지 못했습니다.');
         } finally {
             review.busy = false;
@@ -6531,7 +6985,7 @@ class ApiClient {
             // 제외는 되돌릴 수 있지만 폐기는 못 한다 - 방금 녹화한 것을 버튼 하나로 잃지 않게 묻는다.
             const n = this._recordEvents.length;
             if (n && !await this.confirmDialog(
-                `녹화한 이벤트 ${n}개를 모두 버립니다. 버린 녹화는 되살릴 수 없습니다.`,
+                `녹화한 이벤트 ${n}개를 모두 버립니다. 버린 녹화는 복원할 수 없습니다.`,
                 { title: '녹화 폐기', okText: '모두 버리기', danger: true })) return;
             if (this._recordReview !== review) return;
             await this._submitRecordReview(review, 'record/discard', {}, 'discarded',
@@ -6550,9 +7004,9 @@ class ApiClient {
         if (!res || !res.found) return;
         const ago = this.formatRelativeTime(res.timestamp);
         // 어느 파일의 내용인지, 그 뒤에 그 파일이 다시 저장·변경됐는지도 말한다(복구는 파일을 바꾸지 않는다).
-        const owner = res.file ? `'${res.file}'의 저장 안 한 내용` : '저장 안 한 새 매크로';
+        const owner = res.file ? `'${res.file}'의 저장하지 않은 내용` : '저장하지 않은 새 매크로';
         const newer = res.file_changed_after
-            ? ` ⚠ 그 뒤에 '${res.file}'이(가) 다시 저장됐거나 AI가 바꿨습니다 - 복구하면 그보다 옛 내용이 열립니다(파일은 그대로 둡니다).`
+            ? ` ⚠ 그 뒤에 '${res.file}'이(가) 다시 저장됐거나 AI가 변경했습니다 - 복구하면 이전 내용이 열립니다(파일은 변경하지 않습니다).`
             : '';
         document.getElementById('autosave-recover-text').textContent =
             `작업 중이던 매크로가 저장되지 않은 채 종료된 것 같습니다. `
@@ -6567,7 +7021,11 @@ class ApiClient {
 
     async confirmAutosaveRecover() {
         this.closeAutosaveRecoverModal();
-        const res = await this.post('macro/autosave_recover');
+        const res = await this._postOpenMacro('macro/autosave_recover');
+        if (res?.status === 'cancelled') {
+            document.getElementById('autosave-recover-modal').style.display = 'flex';
+            return;
+        }
         if (res && res.status === 'recovered') {
             this.currentFilename = null;   // 아직 어느 파일에도 속하지 않은 내용이다
             await this.getAppState();
@@ -6642,7 +7100,16 @@ class ApiClient {
                 inputEl.removeEventListener('input', onInput);
             };
             const finish = v => { cleanup(); resolve(v); };
-            const onOk = () => finish(input ? inputEl.value.trim() : true);
+            const onOk = () => {
+                if (input?.required && !inputEl.value.trim()) {     // 비운 채 확인하면 창을 두고 알린다
+                    hintEl.textContent = input.required;
+                    hintEl.style.display = '';
+                    hintEl.style.color = 'var(--accent-orange)';
+                    inputEl.focus();
+                    return;
+                }
+                finish(input ? inputEl.value.trim() : true);
+            };
             const onCancel = () => finish(input ? null : false);
             const onExtra = () => finish(extraValue);
             const onKey = e => {
@@ -6681,10 +7148,10 @@ class ApiClient {
 
     /** prompt() 대체. 입력값(문자열) 또는 취소 시 null. onChange로 실시간 안내 문구를 띄운다. */
     promptInput({ title = '입력', message = '', label = '', value = '', placeholder = '', okText = '확인', onChange = null,
-        extraText = '', extraValue = null }) {
+        extraText = '', extraValue = null, required = '' }) {
         return this._openCommonModal({
             title, message, okText, cancelText: '취소', extraText, extraValue,
-            input: { label, value, placeholder, onChange },
+            input: { label, value, placeholder, onChange, required },
         });
     }
 
@@ -6933,7 +7400,7 @@ class ApiClient {
             flags.detail_nav_open = true;
             // 켤 때는 '제대로 닫히지 않았습니다'·자동 저장 복구 같은 창이 먼저 뜰 수 있다 - 그 뒤에 가려 지나가지 않게 창이 다 닫힐 때까지
             // 기다렸다 보이고, 한 번뿐이라 오래 둔다.
-            const say = () => this.showToast('액션·사이클·조건·전체 실행 관리·실행 지도 탭은 왼쪽 ‘세부 편집’ 안으로 옮겼습니다. 매크로는 이제 홈의 목록에서 보고 고칩니다.',
+            const say = () => this.showToast('액션·사이클·조건·전체 실행 관리·실행 지도 탭은 왼쪽 ‘세부 편집’ 안으로 이동했습니다. 매크로는 이제 홈의 목록에서 보고 수정합니다.',
                 { actionLabel: '도움말', onAction: () => this.openHelp('help-home'), life: 15000 });
             const popupOpen = () => typeof document.querySelectorAll === 'function'
                 && [...document.querySelectorAll('.modal-overlay')].some(m => m.style && m.style.display && m.style.display !== 'none');
@@ -7017,6 +7484,12 @@ class ApiClient {
      *  둔다 - "실행 실패"와 "서버 연결 끊김"이 같은 빨간 글자 한 줄로 섞이지 않게. */
     renderRunStatus() {
         const s = this.appState || {};
+        if (this._wasRunning && !s.is_running) {
+            this._execStatus = null;
+            // 리허설 질문 중에 F10으로 정지하면 답할 곳이 없는 질문 창이 남았다.
+            document.getElementById('dryrun-question-modal').style.display = 'none';
+        }
+        this._wasRunning = !!s.is_running;
         const live = s.is_running ? (this._execStatus || {}) : {};
         let state = 'idle';
         let label = '대기 중';
@@ -7027,7 +7500,7 @@ class ApiClient {
             state = 'paused'; label = '일시정지';
         } else if (s.is_running) {
             state = 'running';
-            label = live.dry_run ? '리허설 중' : (live.step_mode ? '단계별 실행 중' : '실행 중');
+            label = s.is_dry_run ? '리허설 중' : (live.step_mode ? '단계별 실행 중' : '실행 중');
         } else if (this._lastFailure) {
             state = 'error'; label = '실행 실패';
         }
@@ -7107,11 +7580,11 @@ class ApiClient {
         if (!recipes.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
         this._failureRecipes = recipes;
         box.innerHTML = `<b>🩹 같은 실패에 저장된 복구 방법 ${data.count}개</b>
-            <span class="text-muted text-sm">AI를 부르지 않고 바로 고칩니다. 바뀔 내용을 먼저 보고 적용하세요.</span>
+            <span class="text-muted text-sm">AI에게 요청하지 않고 바로 수정합니다. 변경될 내용을 먼저 보고 적용하세요.</span>
             ${recipes.map(r => `<div class="failure-recipe">
-                <div><b>${esc(r.title || '복구 방법')}</b> <span class="text-muted text-sm">통함 ${r.success_count || 0}회 · 안 통함 ${r.failure_count || 0}회</span></div>
+                <div><b>${esc(r.title || '복구 방법')}</b> <span class="text-muted text-sm">성공 ${r.success_count || 0}회 · 실패 ${r.failure_count || 0}회</span></div>
                 ${r.description ? `<div class="text-muted text-sm">${esc(r.description)}</div>` : ''}
-                <button class="btn btn-secondary btn-sm" onclick="api.previewFailureRecipe(${jsq(r.recipe_id)})">바뀔 내용 보기</button>
+                <button class="btn btn-secondary btn-sm" onclick="api.previewFailureRecipe(${jsq(r.recipe_id)})">변경될 내용 보기</button>
                 <div id="failure-recipe-${esc(r.recipe_id)}" class="text-sm"></div>
             </div>`).join('')}`;
         box.style.display = '';
@@ -7121,15 +7594,15 @@ class ApiClient {
     _recipeSummaryHtml(summary) {
         if (!summary || typeof summary !== 'object') return '';
         const lines = [];
-        for (const [key, word] of [['추가됨', '추가'], ['삭제됨', '삭제'], ['바뀜', '바뀜']]) {
+        for (const [key, word] of [['추가됨', '추가'], ['삭제됨', '삭제'], ['바뀜', '변경됨']]) {
             for (const [kind, items] of Object.entries(summary[key] || {})) {
                 for (const item of items || []) {
                     lines.push(`${kind} ${word}: ${typeof item === 'string' ? item : `${item['이름']} — ${item['무엇']}`}`);
                 }
             }
         }
-        if (summary['실행순서'] === '바뀜') lines.push('전체 실행 순서가 바뀜');
-        if ((summary['전역설정'] || []).length) lines.push(`전역 설정 바뀜: ${summary['전역설정'].join(', ')}`);
+        if (summary['실행순서'] === '바뀜') lines.push('전체 실행 순서가 변경됨');
+        if ((summary['전역설정'] || []).length) lines.push(`전역 설정 변경됨: ${summary['전역설정'].join(', ')}`);
         return lines.length
             ? `<ul style="padding-left:18px; margin:4px 0;">${lines.slice(0, 12).map(l => `<li>${esc(l)}</li>`).join('')}</ul>` : '';
     }
@@ -7140,7 +7613,7 @@ class ApiClient {
         if (!out) return;
         if (!res || res.status === 'error') { out.textContent = res?.message || '미리 보지 못했습니다.'; return; }
         if (!res.valid) {
-            out.innerHTML = `<span style="color:var(--st-error);">지금 매크로에는 맞지 않습니다: ${esc((res.errors || []).map(e => e.message || e).join(' / ') || '검사 실패')}</span>`;
+            out.innerHTML = `<span style="color:var(--st-error);">현재 매크로에는 맞지 않습니다: ${esc((res.errors || []).map(e => e.message || e).join(' / ') || '검사 실패')}</span>`;
             return;
         }
         out.innerHTML = `${this._recipeSummaryHtml(res.summary) || '<div class="text-muted">변경 요약이 없습니다.</div>'}
@@ -7149,16 +7622,18 @@ class ApiClient {
     }
 
     async applyFailureRecipe(recipeId) {
-        const ok = await this.confirmDialog('이 복구 방법을 매크로에 적용하고 저장합니다. 이전 상태는 🕘 버전에 남습니다. 적용 후 🔍 리허설로 확인한 뒤 ▶ 다시 실행하세요.',
+        const ok = await this.confirmDialog('이 복구 방법을 매크로에 적용하고 저장합니다. 이전 상태는 🕘 버전에 저장됩니다. 적용 후 🔍 리허설로 확인한 뒤 ▶ 다시 실행하세요.',
             { title: '🩹 복구 방법 적용', okText: '적용' });
         if (!ok) return;
-        const res = await this.post('engine/failure/recovery', { recipe_id: recipeId, action: 'apply' });
+        const res = await this._postOpenMacro('engine/failure/recovery', { recipe_id: recipeId, action: 'apply' },
+            '저장하지 않은 녹화 편집은 사라집니다. 복구 방법을 적용할까요?', '버리고 적용');
+        if (res?.status === 'cancelled') return;
         if (!res || res.status !== 'applied') { await this.reportRequestFailure(res, '적용하지 못했습니다'); return; }
         await this.getAppState();
         const box = document.getElementById('failure-recovery');
         if (box) {
             box.innerHTML = `<b>🩹 '${esc(res.recipe?.title || '복구 방법')}'을(를) 적용했습니다.</b>
-                <span class="text-muted text-sm">다음 실행 결과에 따라 이 복구 방법의 기록(통함/안 통함)이 갱신됩니다. 되돌리려면 🕘 버전을 여세요.</span>
+                <span class="text-muted text-sm">다음 실행 결과에 따라 이 복구 방법의 기록(성공/실패)이 갱신됩니다. 되돌리려면 🕘 버전을 여세요.</span>
                 <div style="display:flex; gap:var(--space-2); margin-top:var(--space-1);">
                     <button class="btn btn-secondary btn-sm" onclick="api.startEngine(true)">🔍 리허설</button>
                     <button class="btn btn-primary btn-sm" onclick="api.retryAfterFailure()">▶ 다시 실행</button>
@@ -7227,7 +7702,7 @@ class ApiClient {
             return `${번호}${f.action_name}`;
         }
         if ((f.action_index ?? null) !== null) return `액션 ${f.action_index + 1}${cycle ? ` · ${cycle}` : ''}`;
-        return cycle || '어느 줄에서 멈췄는지 알 수 없음';
+        return cycle || '어느 줄에서 정지했는지 알 수 없음';
     }
 
     /** 실패 요약 아래 한 줄: 다음 ▶ 시작이 멈춘 자리부터인지 처음부터인지. 고치면 멈춘 자리는 버린다(엔진 valid_stop_point). */
@@ -7238,8 +7713,8 @@ class ApiClient {
         if (!f || f.dry_run) { box.style.display = 'none'; box.textContent = ''; return; }
         box.style.display = '';
         box.textContent = (s || this.appState || {}).last_stop_point
-            ? '다음 ▶ 매크로 시작(또는 ▶ 다시 시도)은 멈춘 자리부터 이어서 할지, 처음부터 할지 먼저 묻습니다.'
-            : '매크로를 수정했거나 멈춘 자리가 없어 다음 ▶ 시작은 처음부터 돕니다. 특정 줄부터 실행하려면 사이클 관리에서 그 줄의 ⋯ → ▶ 여기서부터 시작을 누르세요.';
+            ? '다음 ▶ 매크로 시작(또는 ▶ 다시 시도)은 정지한 위치부터 계속할지, 처음부터 시작할지 먼저 확인합니다.'
+            : '매크로를 수정했거나 정지한 위치가 없어 다음 ▶ 시작은 처음부터 실행됩니다. 특정 줄부터 실행하려면 사이클 관리에서 해당 액션의 ⋯ → ▶ 여기서부터 시작을 누르세요.';
     }
 
     /** [직접 수정] — 실패한 스텝의 편집 창을 연다. 어느 줄인지 사용자가 찾아다니지 않게. */
@@ -7253,7 +7728,7 @@ class ApiClient {
             return;
         }
         if (!f || f.cycle_index === null || f.action_index === null) {
-            this.showToast('멈춘 액션을 찾지 못해 사이클 화면만 엽니다.');
+            this.showToast('정지한 액션을 찾지 못해 사이클 화면만 엽니다.');
             document.querySelector('[data-tab="cycle"]')?.click();
             return;
         }
@@ -7268,7 +7743,7 @@ class ApiClient {
         if (res.status === 'ok') {
             const mb = (res.bytes / (1024 * 1024)).toFixed(1);
             await this.notify(`백업을 만들었습니다: 파일 ${res.files}개(${mb}MB).\n${res.path}\n\n`
-                + '🔐 비밀 값과 원격 알림 주소·봇 토큰은 들어가지 않았습니다. 새 PC에서 다시 넣으세요.', '💼 전체 백업');
+                + '🔐 저장한 보안 키와 원격 알림 주소·봇 토큰은 포함하지 않았습니다. 새 PC에서 다시 추가하세요.', '💼 전체 백업');
         } else {
             await this.notify(res.message || '백업을 만들지 못했습니다.', '💼 전체 백업');
         }
@@ -7276,42 +7751,42 @@ class ApiClient {
 
     async restoreFullBackup() {
         const ok = await this.confirmDialog(
-            '백업 zip 파일을 골라 데이터 폴더에 풀어 넣습니다. 이미 있는 파일은 덮어쓰지 않습니다. 계속할까요?',
-            { title: '💼 백업에서 되살리기', okText: '파일 고르기' });
+            '백업 zip 파일을 선택해 데이터 폴더에 압축을 풉니다. 이미 있는 파일은 덮어쓰지 않습니다. 계속할까요?',
+            { title: '💼 백업에서 복원', okText: '파일 선택' });
         if (!ok) return;
         const res = await this.post('backup/restore', {});
         if (!res || res.status === 'cancelled') return;
         if (res.status === 'ok') {
             const kept = res.kept_existing ? `\n이미 있던 파일 ${res.kept_existing}개는 그대로 두었습니다(예: ${(res.kept_examples || []).slice(0, 3).join(', ')}).` : '';
             const merged = (res.merged || []).length
-                ? '\n설정과 최근 목록은 이 PC에서 바꾸지 않은 항목만 백업 값으로 채웠습니다(이 PC에서 바꾼 항목은 유지).' : '';
+                ? '\n설정과 최근 목록은 이 PC에서 변경하지 않은 항목만 백업 값으로 채웠습니다(이 PC에서 변경한 항목은 유지).' : '';
             // 혼자 도는 것은 꺼서 넣었다(보안 점검 M3) - 무엇을 껐는지 보여 준다.
             const disarmed = (res.disarmed || []).length
                 ? `\n\n꺼서 가져온 것:\n${res.disarmed.map(line => `· ${line}`).join('\n')}` : '';
-            await this.notify(`파일 ${res.restored}개를 되살렸습니다.${merged}${kept}${disarmed}\n\nRUNNIVE를 껐다 켜면 예약·AI 작업 목록까지 모두 반영됩니다.`,
-                '💼 백업에서 되살리기');
+            await this.notify(`파일 ${res.restored}개를 복원했습니다.${merged}${kept}${disarmed}\n\nRUNNIVE를 껐다 켜면 예약·AI 작업 목록까지 모두 반영됩니다.`,
+                '💼 백업에서 복원');
             await this.getAppState();
             await this.loadSettings();             // 합친 설정(변수 탭 등)을 바로 보인다
             this.refreshRecentFiles?.();
         } else {
-            await this.notify(res.message || '되살리지 못했습니다.', '💼 백업에서 되살리기');
+            await this.notify(res.message || '복원하지 못했습니다.', '💼 백업에서 복원');
         }
     }
 
     async cleanupBeforeUninstall() {
         const ok = await this.confirmDialog(
-            'AI 연결(Claude·Codex 설정의 RUNNIVE 항목 포함)을 모두 끊고 로그인하면 켜기를 끕니다. '
-            + 'AI용 작업 설명서, 원격 알림 주소·봇 토큰, 앱 브라우저 로그인도 지웁니다. 매크로와 데이터 폴더는 그대로 남습니다. 계속할까요?',
-            { title: '🧹 RUNNIVE를 지우기 전 정리', okText: '정리하기', danger: true });
+            'AI 연결(Claude·Codex 설정의 RUNNIVE 항목 포함)을 모두 해제하고 로그인하면 켜기를 끕니다. '
+            + 'AI용 작업 설명서, 원격 알림 주소·봇 토큰, 앱 브라우저 로그인도 삭제합니다. 매크로와 데이터 폴더는 삭제되지 않습니다. 계속할까요?',
+            { title: '🧹 RUNNIVE를 삭제하기 전 정리', okText: '정리하기', danger: true });
         if (!ok) return;
         const res = await this.post('settings/cleanup-before-uninstall', {});
         if (!res || res.status !== 'ok') {
-            await this.notify(res?.message || '정리하지 못했습니다.', '🧹 지우기 전 정리');
+            await this.notify(res?.message || '정리하지 못했습니다.', '🧹 삭제하기 전 정리');
             return;
         }
         const lines = (res.steps || []).map(s => `${s.ok ? '✅' : '⚠️'} ${s.what}${s.detail ? ` — ${s.detail}` : ''}`);
-        await this.notify(lines.join('\n') + `\n\n데이터 폴더(매크로·버전·비밀 값)는 남아 있습니다:\n${res.data_dir}\n`
-            + '필요하면 💼 백업을 만든 뒤, 앱을 지우고 이 폴더를 직접 지우세요.', '🧹 지우기 전 정리');
+        await this.notify(lines.join('\n') + `\n\n데이터 폴더(매크로·버전·저장한 보안 키)는 남아 있습니다:\n${res.data_dir}\n`
+            + '필요하면 💼 백업을 만든 뒤, 앱을 삭제하고 이 폴더를 직접 삭제하세요.', '🧹 삭제하기 전 정리');
         await this.getAppState();
     }
 
@@ -7320,6 +7795,7 @@ class ApiClient {
     // 저장 창을 못 띄우는 곳(개발 미리보기 브라우저, code=dialog_failed)에서만 브라우저 내려받기로 넘어간다.
     // → {status:'saved', path, filename, masked} | {status:'cancelled'} | {status:'downloaded', filename, masked} | {status:'error', message}
     async _saveServerFile(path, body, fallbackName) {
+        await globalThis.OrnelBlocks?.flush?.();
         const init = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) };
         const readError = async (response) => {
             try { return (await response.json())?.message || ''; } catch (_) { return ''; }
@@ -7354,7 +7830,7 @@ class ApiClient {
         const originalText = button?.textContent || '진단 ZIP 만들기';
         if (button) {
             button.disabled = true;
-            button.textContent = '검사하고 묶는 중...';
+            button.textContent = '검사하고 묶는 중';
         }
         try {
             const res = await this._saveServerFile('diagnostics/download', {
@@ -7367,7 +7843,7 @@ class ApiClient {
                 return;
             }
             const where = res.status === 'saved' ? `${res.path}에 저장했습니다` : `${res.filename} 파일을 내려받았습니다`;
-            await this.notify(`${where}. 문제를 문의할 때 이 ZIP 파일을 함께 보내 주세요.`, '진단 파일 완료');
+            await this.notify(`${where}. 문제를 문의할 때 이 ZIP 파일을 함께 전송해 주세요.`, '진단 파일 완료');
         } catch (error) {
             console.error(error);
             await this.notify('진단 파일을 내려받지 못했습니다. 서버 연결을 확인하세요.', '진단 파일 생성 실패');
@@ -7424,8 +7900,8 @@ class ApiClient {
         if (this._notifyBaseline === undefined || this._notifyFormSignature() === this._notifyBaseline) return true;
         const answer = await this._openCommonModal({
             title: '🔔 원격 알림 저장 안 됨',
-            message: '원격 알림에서 바꾼 내용을 아직 💾 저장하지 않았습니다. 저장할까요?',
-            okText: '저장하고 닫기', cancelText: '계속 고치기', extraText: '버리고 닫기', extraValue: 'discard',
+            message: '원격 알림에서 변경한 내용을 아직 💾 저장하지 않았습니다. 저장할까요?',
+            okText: '저장하고 닫기', cancelText: '계속 수정', extraText: '버리고 닫기', extraValue: 'discard',
         });
         if (answer === 'discard') { await this.loadNotifyConfig(); return true; }
         if (answer === true) return (await this.saveNotifyConfig()) !== false;
@@ -7444,6 +7920,8 @@ class ApiClient {
         document.querySelectorAll('.settings-pane').forEach(sec => {
             sec.classList.toggle('active', sec.dataset.pane === name);
         });
+        const body = document.querySelector('.settings-body');
+        if (body) body.scrollTop = 0;       // 앞 분류에서 내린 만큼 내려간 채로 열리지 않게
         if (name === 'credentials') {
             this.loadCredentials();
         }
@@ -7477,18 +7955,18 @@ class ApiClient {
         const ul = items => items.length ? `<ul style="padding-left:18px; margin:4px 0;">${items.map(i => `<li>${i}</li>`).join('')}</ul>` : '';
         body.innerHTML = `
             <p style="margin:0;"><b>${esc(day(d.period.start))} ~ ${esc(day(d.period.end - 1))}</b></p>
-            <p style="margin:4px 0 0;">실행 <b>${r.total}</b>번 — 끝까지 ${r.done}${r.done_with_issues ? `<span style="color:var(--st-paused);">(문제 있던 ${r.done_with_issues})</span>` : ''} · <span${r.failed ? ' style="color:var(--st-error);"' : ''}>실패 ${r.failed}</span> · 직접 정지 ${r.stopped}${r.stopped_by && Object.keys(r.stopped_by).length ? `(${Object.entries(r.stopped_by).map(([who, n]) => `${esc(who)} ${n}`).join(' · ')})` : ''}${r.interrupted ? ` · <span style="color:var(--st-paused);">끝나지 못함 ${r.interrupted}</span>` : ''}${r.refused ? ` · <span style="color:var(--st-paused);">시작 못 함 ${r.refused}</span>` : ''} · 약 ${r.minutes}분</p>
-            ${d.ai_runs.total ? `<p class="text-muted" style="margin:4px 0 0;">AI가 돌린 실행 ${d.ai_runs.total}번(실패 ${d.ai_runs.failed})</p>` : ''}
-            ${section('💡 해 볼 일', ul(d.suggestions.map(esc)))}
-            ${section('자주 멈춘 곳', ul(d.top_failures.map(f => `${esc(f.macro)} — ${esc(f.why)} <span class="text-muted">(${f.count}번)</span>`)))}
+            <p style="margin:4px 0 0;">실행 <b>${r.total}</b>번 — 끝까지 ${r.done}${r.done_with_issues ? `<span style="color:var(--st-paused);">(문제 있던 ${r.done_with_issues})</span>` : ''} · <span${r.failed ? ' style="color:var(--st-error);"' : ''}>실패 ${r.failed}</span> · 직접 정지 ${r.stopped}${r.stopped_by && Object.keys(r.stopped_by).length ? `(${Object.entries(r.stopped_by).map(([who, n]) => `${esc(who)} ${n}`).join(' · ')})` : ''}${r.timed_out ? ` · <span style="color:var(--st-paused);">대기 시간 초과로 정지 ${r.timed_out}</span>` : ''}${r.interrupted ? ` · <span style="color:var(--st-paused);">완료되지 않음 ${r.interrupted}</span>` : ''}${r.refused ? ` · <span style="color:var(--st-paused);">시작 실패 ${r.refused}</span>` : ''} · 약 ${r.minutes}분</p>
+            ${d.ai_runs.total ? `<p class="text-muted" style="margin:4px 0 0;">AI가 시작한 실행 ${d.ai_runs.total}번(실패 ${d.ai_runs.failed})</p>` : ''}
+            ${section('💡 권장 조치', ul(d.suggestions.map(esc)))}
+            ${section('자주 정지한 위치', ul(d.top_failures.map(f => `${esc(f.macro)} — ${esc(f.why)} <span class="text-muted">(${f.count}번)</span>`)))}
             ${section('매크로별', ul(d.by_macro.map(m => `${esc(m.macro)} — ${m.runs}번${m.failed ? ` · 실패 ${m.failed}` : ''} · 약 ${Math.round(m.minutes)}분`)))}
             ${section('AI 판단', d.judgments.total ? `<p style="margin:0;">${d.judgments.total}번 — ${Object.entries(d.judgments.by_executor).map(([k, v]) => `${esc(k)} ${v}`).join(' · ')}</p>` : '')}`;
     }
 
     async sendDigest() {
         const res = await this.post('digest/weekly/send', { weeks_ago: this._digestWeeksAgo || 0 });
-        if (res?.status === 'ok') { this.showToast('주간 일지를 알림으로 보냈습니다.'); return; }
-        await this.notify(res?.message || (res?.results || []).filter(x => !x.ok).map(x => x.detail).join(' / ') || '보내지 못했습니다.', '📅 주간 일지');
+        if (res?.status === 'ok') { this.showToast('주간 일지를 알림으로 전송했습니다.'); return; }
+        await this.notify(res?.message || (res?.results || []).filter(x => !x.ok).map(x => x.detail).join(' / ') || '전송하지 못했습니다.', '📅 주간 일지');
     }
 
     async pollAgentRecordingApproval() {
@@ -7505,7 +7983,7 @@ class ApiClient {
         this._pendingAgentRecordingId = pending.session_id;
         const workflow = document.getElementById('agent-record-approval-workflow');
         const cycle = document.getElementById('agent-record-approval-cycle');
-        if (workflow) workflow.textContent = `워크플로: ${pending.workflow_id}`;
+        if (workflow) workflow.textContent = `매크로: ${pending.workflow_id}`;
         if (cycle) {
             const countdown = Number(pending.countdown_seconds || 0);
             cycle.textContent = `기록 위치: ${pending.cycle_name} · 준비 시간 ${countdown}초`;
@@ -7574,15 +8052,17 @@ class ApiClient {
         if (noteEl) {
             noteEl.textContent = browserTargets.length
                 ? '허용하면 별도 Edge에서 표시된 대상을 한 번 클릭하거나 입력합니다. 실제 마우스 커서는 움직이지 않습니다.'
-                : '허용하면 이 매크로가 실제로 마우스와 키보드를 움직입니다. 내용이 바뀌면 다음에 다시 물어봅니다. 허락은 설정의 AI 연결에서 언제든 거둘 수 있습니다.';
+                : '허용하면 이 매크로가 실제로 마우스와 키보드를 움직입니다. 내용이 변경되면 다음에 다시 확인합니다. 승인은 설정의 AI 연결에서 언제든 취소할 수 있습니다.';
         }
         // ▶️ 프로그램 실행은 클릭보다 결과가 크다 - 있으면 눈에 띄게 따로 알린다.
         const launchEl = document.getElementById('agent-run-approval-launch');
         if (launchEl) {
             const paths = s.launch_paths || [];
             launchEl.style.display = paths.length ? '' : 'none';
-            launchEl.textContent = paths.length
-                ? `⚠ 이 매크로는 프로그램을 실행합니다: ${paths.join(', ')}` : '';
+            launchEl.innerHTML = paths.length
+                ? `<b>⚠ 이 매크로는 아래 프로그램을 실행합니다:</b>`
+                  + paths.map(c => `<div class="approval-line">${esc(c)}</div>`).join('')
+                : '';
         }
         // 🖥 명령 실행은 그중에서도 가장 크다. 명령문을 그대로 보여준다 - 종류와 개수만
         // 보여주면 무엇에 허락하는지 모르는 채 누르게 된다.
@@ -7592,7 +8072,7 @@ class ApiClient {
             commandsEl.style.display = commands.length ? '' : 'none';
             commandsEl.innerHTML = commands.length
                 ? `<b>⚠ 이 매크로는 아래 명령을 실행합니다:</b>`
-                  + commands.map(c => `<div style="font-family:monospace; margin-top:2px;">${esc(c)}</div>`).join('')
+                  + commands.map(c => `<div class="approval-line">${esc(c)}</div>`).join('')
                 : '';
         }
         // 📁 지우기·옮기기·덮어쓰기는 되돌릴 수 없다. "file_op 1개"라고만 보여주면
@@ -7602,8 +8082,8 @@ class ApiClient {
             const ops = s.file_ops || [];
             fileOpsEl.style.display = ops.length ? '' : 'none';
             fileOpsEl.innerHTML = ops.length
-                ? `<b>⚠ 이 매크로는 아래 파일·폴더를 바꿉니다:</b>`
-                  + ops.map(c => `<div style="font-family:monospace; margin-top:2px;">${esc(c)}</div>`).join('')
+                ? `<b>⚠ 이 매크로는 아래 파일·폴더를 변경합니다:</b>`
+                  + ops.map(c => `<div class="approval-line">${esc(c)}</div>`).join('')
                 : '';
         }
         // 웹에서 누를 곳·웹 스크립트·🔐 자격증명·원격 알림·강제 종료 - 개수가 아니라 내용으로.
@@ -7611,16 +8091,14 @@ class ApiClient {
         if (detailsEl) {
             const block = (title, lines, tone) => lines.length
                 ? `<div style="margin-top:var(--space-2); color:${tone};"><b>${title}</b>`
-                  + lines.map(c => `<div style="font-family:monospace; margin-top:2px;">${esc(c)}</div>`).join('') + '</div>'
+                  + lines.map(c => `<div class="approval-line">${esc(c)}</div>`).join('') + '</div>'
                 : '';
-            const steps = s.browser_steps || [];
-            const more = (s.browser_step_count || 0) > steps.length ? [`… 외 ${s.browser_step_count - steps.length}개`] : [];
-            const html = block('🔐 이 매크로는 저장된 비밀 값을 씁니다(값은 보이지 않음):', (s.credentials || []).map(n => `비밀:${n}`), 'var(--st-error)')
-                + block('🌐 웹페이지에서 이렇게 합니다:', steps.concat(more), 'var(--st-paused)')
+            const html = block('🔐 이 매크로는 저장한 보안 키를 사용합니다(값은 보이지 않음):', (s.credentials || []).map(n => `비밀:${n}`), 'var(--st-error)')
+                + block('🌐 웹페이지에서 이렇게 합니다:', s.browser_steps || [], 'var(--st-paused)')
                 + block('⚠ 웹페이지 안에서 아래 스크립트를 실행합니다:', s.scripts || [], 'var(--st-error)')
-                + block('📤 이 PC 밖(디스코드·텔레그램)으로 알림을 보냅니다:', s.notifications || [], 'var(--st-paused)')
+                + block('📤 이 PC 밖(디스코드·텔레그램)으로 알림을 전송합니다:', s.notifications || [], 'var(--st-paused)')
                 + block('⚠ 아래 프로그램을 강제로 끕니다(저장 안 한 내용이 사라질 수 있음):', s.kills || [], 'var(--st-error)')
-                + block('🔒 입력값이 들어가는 위험한 자리(값이 바뀌면 다시 묻습니다):', s.input_bound_steps || [], 'var(--st-paused)');
+                + block('🔒 입력값이 들어가는 위험한 위치(값이 변경되면 다시 확인합니다):', s.input_bound_steps || [], 'var(--st-paused)');
             detailsEl.style.display = html ? '' : 'none';
             detailsEl.innerHTML = html;
         }
@@ -7630,15 +8108,15 @@ class ApiClient {
             const items = s.inputs || [];
             inputsEl.style.display = items.length ? '' : 'none';
             inputsEl.innerHTML = items.length
-                ? `<div style="margin-top:var(--space-2);"><b>${s.from_cli ? '이번 실행에 넣는 값:' : '이번 실행에 AI가 넣는 값:'}</b>`
-                  + items.map(i => `<div style="font-family:monospace; margin-top:2px;">${esc(i.name)} = ${esc(i.value)}</div>`).join('')
+                ? `<div style="margin-top:var(--space-2);"><b>${s.from_cli ? '이번 실행에 입력하는 값:' : '이번 실행에 AI가 입력하는 값:'}</b>`
+                  + items.map(i => `<div class="approval-line">${esc(i.name)} = ${esc(i.value)}</div>`).join('')
                   + `<div class="text-muted" style="margin-top:4px;">${s.inputs_bound && s.from_cli
-                        ? '명령줄에서 같은 내용·같은 값으로 다시 돌리면 묻지 않습니다. 값이 바뀌면 다시 묻습니다.'
+                        ? '명령줄에서 같은 내용·같은 값으로 다시 실행하면 확인하지 않습니다. 값이 변경되면 다시 확인합니다.'
                         : s.remember_for_inputs
-                        ? '같은 값으로 다시 돌리면 묻지 않습니다. 프로그램·파일 경로 같은 자리에 들어가는 값이라, 값이 바뀌면 다시 묻습니다.'
+                        ? '같은 값으로 다시 실행하면 확인하지 않습니다. 프로그램·파일 경로 같은 위치에 들어가는 값이라, 값이 변경되면 다시 확인합니다.'
                         : s.inputs_bound
-                        ? '이 허락은 위 값 그대로의 실행 한 번에만 통합니다. 값이 바뀌면 다시 묻습니다.'
-                        : '한 번 허락하면 다음 실행에서 다른 값을 넣어도 다시 묻지 않습니다.'}</div></div>`
+                        ? '이 승인은 위 값 그대로의 실행 한 번에만 유효합니다. 값이 변경되면 다시 확인합니다.'
+                        : '한 번 승인하면 다음 실행에서 다른 값을 입력해도 다시 확인하지 않습니다.'}</div></div>`
                 : '';
         }
         modal.style.display = 'flex';
@@ -7685,7 +8163,7 @@ class ApiClient {
             const labels = s.risk_labels || {};
             const html = Object.entries(s.new_risks || {}).map(([field, lines]) =>
                 `<div style="margin-top:var(--space-2); color:var(--st-error);"><b>⚠ 새로 생기는 ${esc(labels[field] || field)}:</b>`
-                + lines.map(line => `<div style="font-family:monospace; margin-top:2px;">${esc(line)}</div>`).join('')
+                + lines.map(line => `<div class="approval-line">${esc(line)}</div>`).join('')
                 + '</div>').join('');
             risksEl.style.display = html ? '' : 'none';
             risksEl.innerHTML = html;
@@ -7704,7 +8182,7 @@ class ApiClient {
                 parts.push(block('➕ 추가', names(d['추가됨'])));
                 parts.push(block('✏️ 변경', names(d['바뀜'])));
                 parts.push(block('🗑 삭제', names(d['삭제됨'])));
-                if (d['실행순서'] === '바뀜') parts.push(block('🔁 실행 순서', ['실행 순서가 바뀝니다']));
+                if (d['실행순서'] === '바뀜') parts.push(block('🔁 실행 순서', ['실행 순서가 변경됩니다']));
                 if ((d['전역설정'] || []).length) parts.push(block('⚙️ 매크로 설정', d['전역설정']));
                 if ((d['경고'] || []).length) parts.push(block('⚠ 확인할 것', d['경고']));
             }
@@ -7716,7 +8194,7 @@ class ApiClient {
         if (afterEl) {
             const a = s.after || {};
             afterEl.style.display = s.kind === 'safety' ? 'none' : '';      // 설정만 바뀐다 - 본문은 그대로
-            afterEl.textContent = `${s.exists ? '바뀐 뒤' : '새 매크로'}: 사이클 ${a.cycle_count ?? 0}개 · 액션 ${a.action_count ?? 0}개 · 조건 ${a.condition_count ?? 0}개`;
+            afterEl.textContent = `${s.exists ? '변경된 뒤' : '새 매크로'}: 사이클 ${a.cycle_count ?? 0}개 · 액션 ${a.action_count ?? 0}개 · 조건 ${a.condition_count ?? 0}개`;
         }
         const verifyEl = document.getElementById('agent-write-approval-verify');
         if (verifyEl) {
@@ -7726,7 +8204,7 @@ class ApiClient {
         }
         // 돌려 봤는데 실패했으면 그래도 저장할지는 사람이 정한다(막지 않는다) - 버튼 글자로 한 번 더 알린다.
         const okBtn = document.getElementById('agent-write-approval-ok');
-        if (okBtn) okBtn.textContent = trial && trial.result_state === 'failed' ? '그래도 저장' : '저장 허락';
+        if (okBtn) okBtn.textContent = trial && trial.result_state === 'failed' ? '그래도 저장' : '저장 승인';
         modal.style.display = 'flex';
     }
 
@@ -7738,7 +8216,7 @@ class ApiClient {
         const decls = (s.verification && s.verification.trial_inputs) || [];
         const collected = this._collectRunInputs(decls, 'awt-input');
         if (collected.errors.length) {
-            await this.notify(collected.errors.map(e => `${e.name}: ${e.message}`).join('\n'), '▶ 허락 전에 한 번 돌려 보기');
+            await this.notify(collected.errors.map(e => `${e.name}: ${e.message}`).join('\n'), '▶ 승인 전에 한 번 실행해 보기');
             return;
         }
         // 새로 생기는 위험 단계는 시험이라도 진짜로 일어난다 - 한 번 더 묻는다.
@@ -7747,15 +8225,15 @@ class ApiClient {
         if (risky.length) {
             const ok = await this.confirmDialog(
                 `이 버전에는 새로 생기는 ${risky.join(', ')} 액션이 있습니다.\n\n`
-                + '허락 전 시험 실행에서도 이 액션들은 실제로 일어납니다(되돌릴 수 없는 일이면 돌려 보지 마세요).',
-                { title: '▶ 허락 전에 한 번 돌려 보기', okText: '그래도 돌려 보기', cancelText: '취소' });
+                + '승인 전 시험 실행에서도 이 액션들은 실제로 일어납니다(되돌릴 수 없는 일이면 실행해 보지 마세요).',
+                { title: '▶ 승인 전에 한 번 실행해 보기', okText: '그래도 실행해 보기', cancelText: '취소' });
             if (!ok) return;
         }
         const res = await this.post(
             `settings/agent-write-approvals/${encodeURIComponent(pending.request_id)}/trial`,
             { inputs: collected.values });
         if (!res || res.status !== 'trial_started') {
-            await this.reportRequestFailure(res, '허락 전 시험 실행을 시작하지 못했습니다');
+            await this.reportRequestFailure(res, '승인 전 시험 실행을 시작하지 못했습니다');
             return;
         }
         // 실행 동안 창을 숨긴다. 끝나면 pollAgentWriteApproval이 결과와 함께 다시 띄운다.
@@ -7773,33 +8251,33 @@ class ApiClient {
 
     /** 마지막 실제 실행이 어땠는지 한 문장. */
     _verifyDescription(v) {
-        if (!v || v.state === 'unverified' || !v.at) return '아직 실제로 돌려서 확인한 기록이 없습니다';
+        if (!v || v.state === 'unverified' || !v.at) return '아직 실제로 실행해서 확인한 기록이 없습니다';
         const when = new Date(v.at * 1000).toLocaleString(UI_LOCALE, { dateStyle: 'short', timeStyle: 'short' });
         const conds = v.conditions || [];
         const failed = conds.filter(c => !c.passed).map(c => `'${c.name}'`);
         if (v.state === 'verified') return `${when} 실제 실행에서 결과 조건 ${conds.length}개를 모두 통과했습니다`;
         if (v.state === 'failed') {
             return failed.length ? `${when} 실제 실행에서 결과 조건 ${failed.join(', ')}이(가) 맞지 않았습니다`
-                : `${when} 실제 실행이 실패로 멈췄습니다`;
+                : `${when} 실제 실행이 실패로 정지했습니다`;
         }
-        if (v.status === 'completed_unverified') return `${when} 끝까지 돌았지만 결과 조건을 확인하지 못했습니다`;
-        return `${when} 끝까지 돌았지만 결과 조건이 없어 성공인지는 모릅니다`;
+        if (v.status === 'completed_unverified') return `${when} 끝까지 실행됐지만 결과 조건을 확인하지 못했습니다`;
+        return `${when} 끝까지 실행됐지만 결과 조건이 없어 성공인지는 모릅니다`;
     }
 
     _writeApprovalVerifyHtml(exists, v, pending = {}) {
         const row = (label, body) => `<div class="verify-row"><span class="verify-row-label">${label}</span><span>${body}</span></div>`;
-        const rows = ['<b>실제로 돌려 본 기록</b>'];
+        const rows = ['<b>실제로 실행해 본 기록</b>'];
         if (exists) {
             rows.push(v.current
-                ? row('지금 버전', `${this._verifyBadgeHtml(v.current)} ${esc(this._verifyDescription(v.current))}`)
-                : row('지금 버전', '<span class="text-muted">기록을 읽지 못했습니다</span>'));
+                ? row('현재 버전', `${this._verifyBadgeHtml(v.current)} ${esc(this._verifyDescription(v.current))}`)
+                : row('현재 버전', '<span class="text-muted">기록을 읽지 못했습니다</span>'));
         }
         const trial = pending.trial && pending.trial.state === 'done' ? pending.trial : null;
         const body = trial
             ? `${this._verifyBadgeHtml(this._trialBadge(trial))} ${esc(this._trialDescription(trial))}`
-            : `${this._verifyBadgeHtml({ state: 'unverified', label: '확인 전' })} 아직 실제로 돌려 본 적이 없습니다.`
-              + (pending.trial_available ? '' : ' 저장한 뒤 실제로 돌려 결과 조건을 통과하면 \'확인됨\'이 됩니다.');
-        rows.push(row(exists ? '바뀔 버전' : '새 매크로', body));
+            : `${this._verifyBadgeHtml({ state: 'unverified', label: '확인 전' })} 아직 실제로 실행해 본 적이 없습니다.`
+              + (pending.trial_available ? '' : ' 저장한 뒤 실제로 실행해 결과 조건을 통과하면 \'확인됨\'이 됩니다.');
+        rows.push(row(exists ? '변경될 버전' : '새 매크로', body));
         if (Array.isArray(v.success_conditions)) {
             rows.push(`<div class="text-muted" style="margin-top:var(--space-1);">${v.success_conditions.length
                 ? `결과 조건: ${v.success_conditions.map(n => `“${esc(n)}”`).join(', ')}`
@@ -7809,9 +8287,9 @@ class ApiClient {
             const decls = v.trial_inputs || [];
             rows.push('<div class="verify-trial">'
                 + (decls.length ? `<div class="ro-inputs-list">${this._runInputFieldsHtml(decls, { prefix: 'awt-input' })}</div>` : '')
-                + `<button type="button" class="btn btn-secondary btn-sm" onclick="api.startAgentWriteTrial()">▶ ${trial ? '다시 돌려 보기' : '허락 전에 한 번 돌려 보기'}</button>`
-                + '<div class="text-muted" style="margin-top:var(--space-1);">저장하기 전 이 내용 그대로 <b>실제로</b> 한 번 돌립니다(마우스·키보드가 움직입니다). '
-                + '도는 동안 RUNNIVE 창은 내려가고 끝나면 다시 올라오며, F10으로 멈출 수 있습니다. 통과하면 저장했을 때 바로 \'확인됨\'이 됩니다.</div>'
+                + `<button type="button" class="btn btn-secondary btn-sm" onclick="api.startAgentWriteTrial()">▶ ${trial ? '다시 실행해 보기' : '승인 전에 한 번 실행해 보기'}</button>`
+                + '<div class="text-muted" style="margin-top:var(--space-1);">저장하기 전 이 내용 그대로 <b>실제로</b> 한 번 실행합니다(마우스·키보드가 움직입니다). '
+                + '실행되는 동안 RUNNIVE 창은 내려가고 끝나면 다시 올라오며, F10으로 정지할 수 있습니다. 통과하면 저장했을 때 바로 \'확인됨\'이 됩니다.</div>'
                 + '</div>');
         }
         return rows.join('');
@@ -7819,7 +8297,7 @@ class ApiClient {
 
     /** 허락 전 시험 실행 결과 → 라벨(직접 멈춤은 회색 '멈춤'). */
     _trialBadge(trial) {
-        const labels = { verified: '확인됨', failed: '실패', completed_only: '끝까지만', stopped: '멈춤' };
+        const labels = { verified: '확인됨', failed: '실패', completed_only: '끝까지만', stopped: '정지' };
         const state = trial.result_state === 'stopped' ? 'unverified' : trial.result_state;
         return { state, label: labels[trial.result_state] || '확인 전' };
     }
@@ -7829,14 +8307,14 @@ class ApiClient {
         const failed = conds.filter(c => !c.passed).map(c => `'${c.name}'`);
         const took = Number.isFinite(trial.duration_seconds) ? ` · ${Math.round(trial.duration_seconds)}초` : '';
         if (trial.result_state === 'verified') return `방금 실제 실행에서 결과 조건 ${conds.length}개를 모두 통과했습니다${took}`;
-        if (trial.result_state === 'stopped') return '방금 돌려 보다가 멈췄습니다 - 결과는 모릅니다';
+        if (trial.result_state === 'stopped') return '실행 중에 정지해 결과를 확인하지 못했습니다';
         if (trial.result_state === 'completed_only') {
             return trial.status === 'completed_unverified'
-                ? `방금 끝까지 돌았지만 결과 조건을 확인하지 못했습니다${took}`
-                : `방금 끝까지 돌았지만 결과 조건이 없어 성공인지는 모릅니다${took}`;
+                ? `방금 끝까지 실행됐지만 결과 조건을 확인하지 못했습니다${took}`
+                : `방금 끝까지 실행됐지만 결과 조건이 없어 성공인지는 모릅니다${took}`;
         }
         if (failed.length) return `방금 실제 실행에서 결과 조건 ${failed.join(', ')}이(가) 맞지 않았습니다${took}`;
-        return `방금 실제 실행이 실패로 멈췄습니다${trial.why ? `: ${trial.why}` : ''}`;
+        return `방금 실제 실행이 실패로 정지했습니다${trial.why ? `: ${trial.why}` : ''}`;
     }
 
     /** 🖼 화면 권한이 꺼진 AI 연결이 처음 화면을 보려 한다 - 켤지 묻는다(4차 점검 B2). */
@@ -7848,10 +8326,10 @@ class ApiClient {
         this._captureRequestOpen = true;
         try {
             const ok = await this.confirmDialog(
-                `AI 연결 '${pending.label}'이(가) 이 PC의 화면을 보려고 합니다.\n\n허락하면 이 연결은 앞으로 화면을 볼 수 있습니다. `
-                + '영역을 정하지 않으면 맨 앞 창만 보여 줍니다(⚙️ 설정 → AI 연결에서 바꾸거나 권한을 끌 수 있습니다). '
-                + '볼 때마다 상태 바에 "👁 연결된 AI가 화면을 봤습니다"가 뜹니다.',
-                { title: '🖼 AI가 화면을 보려고 합니다', okText: '허락', cancelText: '거절' });
+                `AI 연결 '${pending.label}'이(가) 이 PC의 화면을 보려고 합니다.\n\n승인하면 이 연결은 앞으로 화면을 볼 수 있습니다. `
+                + '영역을 정하지 않으면 맨 앞 창만 AI에게 전송합니다(⚙️ 설정 → AI 연결에서 변경하거나 권한을 끌 수 있습니다). '
+                + '볼 때마다 상태 바에 "👁 연결된 AI가 화면을 봤습니다"가 표시됩니다.',
+                { title: '🖼 AI가 화면을 보려고 합니다', okText: '승인', cancelText: '거절' });
             const res = await this.post('settings/agent-capture-requests/answer', { connection: pending.connection, approved: !!ok });
             if (res?.status === 'error') await this.reportRequestFailure(res, '화면 권한 처리 실패');
             this.loadAgentConnections?.(false);
@@ -7863,7 +8341,7 @@ class ApiClient {
     async setAgentObserveScope(scope) {
         const res = await this.post('settings/agent-observe-scope', { scope });
         if (res?.status !== 'ok') {
-            await this.reportRequestFailure(res, 'AI 화면 범위 바꾸기 실패');
+            await this.reportRequestFailure(res, 'AI 화면 범위 변경 실패');
             this.loadSettings();
         }
     }
@@ -7876,7 +8354,7 @@ class ApiClient {
             { approved: !!approved }
         );
         if (result?.status === 'error') {
-            await this.reportRequestFailure(result, 'AI 저장 허락 처리 실패');
+            await this.reportRequestFailure(result, 'AI 저장 승인 처리 실패');
             return;
         }
         const modal = document.getElementById('agent-write-approval-modal');
@@ -7888,7 +8366,7 @@ class ApiClient {
         const verified = result?.verification && result.verification.state !== 'unverified'
             ? ` · 이 버전: ${result.verification.label}` : '';
         if (status) {
-            status.textContent = result?.status === 'applied' ? `AI가 요청한 저장을 허락해 저장했습니다${verified}`
+            status.textContent = result?.status === 'applied' ? `AI가 요청한 저장을 승인해 저장했습니다${verified}`
                 : result?.status === 'failed' ? `저장하지 못했습니다: ${result?.error?.message || ''}`
                 : 'AI가 요청한 저장을 거절했습니다';
         }
@@ -7897,11 +8375,11 @@ class ApiClient {
     async setAgentToolProfile(profile) {
         const result = await this.post('settings/agent-tool-profile', { profile });
         if (result?.status !== 'ok') {
-            await this.reportRequestFailure(result, 'AI 도구 범위 바꾸기 실패');
+            await this.reportRequestFailure(result, 'AI 도구 범위 변경 실패');
             this.loadSettings();
             return;
         }
-        const done = profile === 'core' ? '🧰 AI에게 핵심 도구만 보입니다' : '🧰 AI에게 모든 도구가 보입니다';
+        const done = profile === 'core' ? '🧰 AI에게 핵심 도구만 표시합니다' : '🧰 AI에게 모든 도구를 표시합니다';
         // 도구 목록은 AI 앱이 켜질 때 한 번 읽는다 - 연결돼 켜져 있는 앱은 Ornel이 대신 다시 켜 줄 수 있다.
         await this.loadAgentConnections(false);
         const running = (this._agentConnectionData || []).filter(c => c.configured && c.app_restart?.running);
@@ -7911,9 +8389,9 @@ class ApiClient {
         }
         const names = running.map(c => c.app_restart.label).join(', ');
         const now = await this.confirmDialog(
-            `${done}. 켜져 있는 AI 앱은 다시 켜야 바뀐 도구가 반영됩니다.\n\n지금 RUNNIVE가 ${names}을 완전히 끄고 다시 켤까요? `
-            + '진행 중이던 답변이나 작업은 멈춥니다.',
-            { title: '🧰 AI에게 보일 도구', okText: '🔄 지금 다시 시작', cancelText: '나중에' }
+            `${done}. 켜져 있는 AI 앱은 다시 켜야 변경된 도구가 반영됩니다.\n\n지금 RUNNIVE가 ${names}을 완전히 끄고 다시 켤까요? `
+            + '진행 중이던 답변이나 작업은 정지합니다.',
+            { title: '🧰 AI에게 표시할 도구', okText: '🔄 지금 다시 시작', cancelText: '나중에' }
         );
         if (!now) {
             this.showToast(`${done} - ${names}을 다시 켜면 적용됩니다.`);
@@ -7925,7 +8403,7 @@ class ApiClient {
     async setAgentWriteMode(mode) {
         const result = await this.post('settings/agent-write-mode', { mode });
         if (result?.status !== 'ok') {
-            await this.reportRequestFailure(result, 'AI 저장 방식 바꾸기 실패');
+            await this.reportRequestFailure(result, 'AI 저장 방식 변경 실패');
             this.loadSettings();   // 화면의 선택을 저장된 값으로 되돌린다
         }
     }
@@ -7965,14 +8443,14 @@ class ApiClient {
     }
 
     cuProviderLabel(provider) {
-        return { claude_code: 'Claude Code', codex: 'Codex' }[provider] || provider;
+        return { claude_code: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' }[provider] || provider;
     }
 
     cuStatusBadge(rec) {
         const map = {
             recording: ['running', '기록 중'],
             new: ['active', '새 기록'],
-            opened: ['idle', '열어 봄'],
+            opened: ['idle', '확인함'],
             unreadable: ['idle', '열 수 없음'],
         };
         const [state, label] = map[rec.status] || ['idle', rec.status];
@@ -7981,7 +8459,7 @@ class ApiClient {
 
     cuReasonText(reason) {
         return {
-            source_deleted: '원본 대화가 지워짐', cloud_only: '클라우드에만 있음', new_format: '새 기록 형식',
+            source_deleted: '원본 대화가 삭제됨', cloud_only: '클라우드에만 있음', new_format: '새 기록 형식',
             access_denied: '읽을 권한 없음',
         }[reason] || (reason ? '읽을 수 없음' : '');
     }
@@ -8017,14 +8495,35 @@ class ApiClient {
         const el = document.getElementById('cu-scan-state');
         const p = status.progress || {};
         if (p.scanning) {
-            el.textContent = `기록을 찾는 중 (${p.files_done || 0}/${p.files_total || 0} 파일)`;
+            el.textContent = `기록을 검색하는 중 (${p.files_done || 0}/${p.files_total || 0} 파일)`;
         } else if (p.last_scan_at) {
-            el.textContent = `마지막으로 찾음: ${this.formatRelativeTime(p.last_scan_at)}`;
+            this._cuLastScanAt = p.last_scan_at;
+            this.cuShowScanAge();
         } else {
-            el.textContent = '곧 찾기 시작합니다';
+            el.textContent = '곧 기록 검색을 시작합니다';
         }
-        if (status.error) el.textContent += ' · 찾다가 문제가 생겼습니다(다음에 다시 시도)';
+        if (status.error) el.textContent += ' · 검색하지 못한 기록이 있어 다음에 다시 시도합니다';
         if (status.error_files) el.textContent += ` · 읽지 못한 파일 ${status.error_files}개`;
+    }
+
+    /** 'M분 S초 전에 새로고침함' - 탭을 보고 있는 동안 1초마다 고친다. 드래그로 선택한 글자를 지우지 않게 선택 중이면 건너뛴다. */
+    cuShowScanAge() {
+        const el = document.getElementById('cu-scan-state');
+        if (!el || !this._cuLastScanAt) return;
+        const at = typeof this._cuLastScanAt === 'number' ? this._cuLastScanAt * 1000 : Date.parse(this._cuLastScanAt);
+        const sec = Math.max(0, Math.floor((Date.now() - at) / 1000));
+        const h = Math.floor(sec / 3600), min = Math.floor(sec / 60) % 60;
+        el.textContent = h ? `${h}시간 ${min}분 전에 새로 고침함`
+            : min ? `${min}분 ${sec % 60}초 전에 새로 고침함` : `${sec}초 전에 새로 고침함`;
+        el.setAttribute('aria-live', 'off');       // 초가 바뀔 때마다 화면 낭독기가 읽지 않게
+        if (this._cuAgeTimer) return;
+        this._cuAgeTimer = setInterval(() => {
+            const p = this._cuStatus?.progress || {};
+            if (!document.getElementById('cu-tab')?.classList.contains('active') || p.scanning || this._cuStatus?.error || this._cuStatus?.error_files) return;
+            const picked = window.getSelection?.();
+            if (picked && !picked.isCollapsed && el.contains(picked.anchorNode)) return;
+            this.cuShowScanAge();
+        }, 1000);
     }
 
     cuPollWhileScanning() {
@@ -8043,7 +8542,7 @@ class ApiClient {
     }
 
     cuFillSettings(status) {
-        for (const p of ['claude_code', 'codex']) {
+        for (const p of ['claude_code', 'codex', 'antigravity']) {
             const box = document.getElementById(`cu-src-${p}`);
             if (box) box.checked = status.providers?.[p] !== false;
         }
@@ -8075,54 +8574,55 @@ class ApiClient {
     }
 
     async cuEnable() {
-        const result = await this.post('cu/enable', { range_days: 30 });
-        if (result?.status === 'error') { await this.reportRequestFailure(result, '찾기를 켜지 못했습니다'); return; }
-        this.showToast('AI 작업 기록을 찾기 시작했습니다. 원본 대화는 바꾸지 않습니다.');
+        const result = await this.post('cu/enable', { range_days: 30, providers: { claude_code: true, codex: true, antigravity: true } });
+        if (result?.status === 'error') { await this.reportRequestFailure(result, '기록 검색을 켜지 못했습니다'); return; }
+        this.showToast('AI 작업 기록 검색을 시작했습니다. 원본 대화는 변경하지 않습니다.');
         await this.renderCuTab();
         this.cuPollWhileScanning();
     }
 
     async cuSaveSettings() {
         const providers = {};
-        for (const p of ['claude_code', 'codex']) providers[p] = !!document.getElementById(`cu-src-${p}`)?.checked;
+        for (const p of ['claude_code', 'codex', 'antigravity']) providers[p] = !!document.getElementById(`cu-src-${p}`)?.checked;
         const range = parseInt(document.getElementById('cu-range')?.value || '30', 10);
         const result = await this.post('cu/enable', { providers, range_days: range });
-        if (result?.status === 'error') { await this.reportRequestFailure(result, '설정을 바꾸지 못했습니다'); return; }
-        this.showToast('찾기 설정을 바꿨습니다.');
+        if (result?.status === 'error') { await this.reportRequestFailure(result, '설정을 변경하지 못했습니다'); return; }
+        this.showToast('검색 설정을 변경했습니다.');
         await this.renderCuTab();
         this.cuPollWhileScanning();
     }
 
     async cuDisable() {
         const forget = await this.confirmDialog(
-            '찾기를 끕니다. 지금까지 만든 목록도 지울까요?\n\n· 지우기: 목록 파일을 휴지통으로 보냅니다(원본 대화는 그대로).\n· 취소: 목록은 남겨 두고 찾기만 끕니다.',
-            { title: '찾기 끄기', okText: '목록도 지우기', cancelText: '찾기만 끄기' });
+            '검색을 끕니다. 지금까지 만든 목록도 삭제할까요?\n\n· 삭제: 목록 파일을 휴지통으로 이동합니다(원본 대화는 그대로).\n· 취소: 목록은 남겨 두고 찾기만 끕니다.',
+            { title: '검색 끄기', okText: '목록도 삭제', cancelText: '검색만 끄기' });
         const result = await this.post('cu/disable', { forget_index: !!forget });
-        if (result?.status === 'error') { await this.reportRequestFailure(result, '찾기를 끄지 못했습니다'); return; }
+        if (result?.status === 'error') { await this.reportRequestFailure(result, '기록 검색을 끄지 못했습니다'); return; }
         this._cuLater = true;
         this._cuSelected = null;
-        this.showToast(forget ? '찾기를 껐고 목록을 휴지통으로 보냈습니다.' : '찾기를 껐습니다.');
+        this.showToast(forget ? '검색을 껐고 목록을 휴지통으로 이동했습니다.' : '기록 검색을 껐습니다.');
         this.renderCuTab();
     }
 
     async cuRescan() {
         const result = await this.post('cu/rescan', {});
-        if (result?.status === 'error') { await this.reportRequestFailure(result, '다시 찾지 못했습니다'); return; }
+        if (result?.status === 'error') { await this.reportRequestFailure(result, '새로 고침하지 못했습니다'); return; }
         setTimeout(() => this.renderCuTab(), 400);
         this.cuPollWhileScanning();
     }
 
     async cuRestoreForgotten() {
-        const ok = await this.confirmDialog('RUNNIVE 쪽에서 지운 기록을 모두 되살립니다. 원본을 처음부터 다시 읽으므로 시간이 걸릴 수 있습니다.',
-            { title: '지운 기록 되살리기', okText: '되살리기' });
+        const ok = await this.confirmDialog('RUNNIVE 쪽에서 삭제한 기록을 모두 복원합니다. 원본을 처음부터 다시 읽으므로 시간이 걸릴 수 있습니다.',
+            { title: '삭제한 기록 복원', okText: '복원' });
         if (!ok) return;
         const result = await this.post('cu/restore-forgotten', {});
-        if (result?.status === 'error') { await this.reportRequestFailure(result, '되살리지 못했습니다'); return; }
-        this.showToast(`지운 기록 ${result.count || 0}개를 다시 찾습니다.`);
+        if (result?.status === 'error') { await this.reportRequestFailure(result, '복원하지 못했습니다'); return; }
+        this.showToast(`삭제한 기록 ${result.count || 0}개를 다시 찾습니다.`);
         this.cuPollWhileScanning();
     }
 
     cuToggleHidden() { this._cuShowHidden = !this._cuShowHidden; this.cuRenderList(); }
+    cuToggleWork() { this._cuShowWork = !this._cuShowWork; this.cuRenderList(); }
     cuToggleObserveOnly() { this._cuShowObserve = !this._cuShowObserve; this.cuRenderList(); }
 
     cuDateGroup(ts) {
@@ -8145,6 +8645,11 @@ class ApiClient {
         return group === '오늘' || group === '어제' ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
     }
 
+    /** '화면 조작 3번 · 명령·파일 12번' - 있는 것만. */
+    cuCountText(rec) {
+        return [rec.cu_count ? `화면 조작 ${rec.cu_count}번` : '', rec.work_count ? `명령·파일 ${rec.work_count}번` : ''].filter(Boolean).join(' · ');
+    }
+
     async cuRenderList() {
         const params = new URLSearchParams();
         const q = document.getElementById('cu-search')?.value.trim() || '';
@@ -8154,6 +8659,7 @@ class ApiClient {
         if (document.getElementById('cu-todo')?.checked) params.set('todo', 'true');
         if (this._cuShowHidden) params.set('hidden', 'true');
         if (this._cuShowObserve) params.set('observe_only', 'true');
+        if (this._cuShowWork) params.set('include_work', 'true');
         params.set('limit', String(this._cuLimit || 50));
         const data = await this.cuGet(`cu/records?${params}`);
         const list = document.getElementById('cu-list');
@@ -8162,8 +8668,8 @@ class ApiClient {
         document.getElementById('cu-count').textContent = String(data.total ?? this._cuRecords.length);
         const esc = s => this.escapeHtml(String(s ?? ''));
         if (!this._cuRecords.length) {
-            list.innerHTML = `<p class="text-muted text-sm cu-list-empty">${q || provider || this._cuShowHidden
-                ? '조건에 맞는 기록이 없습니다.' : '아직 찾은 기록이 없습니다. AI가 화면을 조작한 대화가 생기면 여기에 나타납니다.'}</p>`;
+            list.innerHTML = `<p class="text-muted text-sm cu-list-empty">${document.getElementById('cu-todo')?.checked ? '확인하지 않은 기록이 없습니다. 위의 ‘확인한 것 숨기기’를 끄면 확인한 기록이 표시됩니다.'
+                : q || provider || this._cuShowHidden ? '조건에 맞는 기록이 없습니다.' : '아직 찾은 기록이 없습니다. AI가 화면을 조작한 대화가 생기면 여기에 나타납니다.'}</p>`;
         } else {
             let html = '';
             let group = null;
@@ -8171,11 +8677,11 @@ class ApiClient {
                 const g = this.cuDateGroup(rec.last_cu_at || rec.last_write_at);
                 if (g !== group) { group = g; html += `<div class="cu-group">${g}</div>`; }
                 const apps = (rec.apps || []).slice(0, 2).join(', ');
-                const meta = [this.cuTimeText(rec.last_cu_at || rec.last_write_at), apps, `화면 조작 ${rec.cu_count}번`].filter(Boolean).join(' · ');
+                const meta = [this.cuTimeText(rec.last_cu_at || rec.last_write_at), apps, this.cuCountText(rec)].filter(Boolean).join(' · ');
                 html += `<div class="cu-row${rec.record_id === this._cuSelected ? ' is-selected' : ''}${rec.kind === 'subagent' ? ' is-child' : ''}${rec.hidden ? ' is-hidden' : ''}"
                     role="option" tabindex="0" aria-selected="${rec.record_id === this._cuSelected}" data-id="${esc(rec.record_id)}">
-                    <div class="cu-row-top"><span class="cu-provider" data-provider="${esc(rec.provider)}">${esc(this.cuProviderLabel(rec.provider))}</span>
-                    <span class="cu-title">${esc(rec.title)}</span>${this.cuStatusBadge(rec)}</div>
+                    <div class="cu-row-top"><span class="cu-provider" data-provider="${esc(rec.provider)}">${esc(this.cuProviderLabel(rec.provider))}</span>${this.cuStatusBadge(rec)}</div>
+                    <div class="cu-title">${esc(rec.title)}</div>
                     <div class="cu-row-meta">${esc(meta)}${rec.observe_only ? ' · 관찰만' : ''}${rec.hidden ? ' · 숨김' : ''}${rec.readable === false ? ' · ' + esc(this.cuReasonText(rec.reason)) : ''}</div>
                 </div>`;
             }
@@ -8189,12 +8695,17 @@ class ApiClient {
             });
         }
         const hiddenBtn = document.getElementById('cu-more-hidden');
-        if (hiddenBtn) { hiddenBtn.style.display = ''; hiddenBtn.textContent = this._cuShowHidden ? '숨긴 기록 감추기' : '숨긴 기록도 보기'; }
+        if (hiddenBtn) { hiddenBtn.style.display = ''; hiddenBtn.textContent = this._cuShowHidden ? '숨긴 기록 표시 안 함' : '숨긴 기록도 보기'; }
         const obsBtn = document.getElementById('cu-more-observe');
         if (obsBtn) {
             const n = data.observe_only_count || 0;
             obsBtn.style.display = (n || this._cuShowObserve) ? '' : 'none';
-            obsBtn.textContent = this._cuShowObserve ? '관찰만 한 기록 감추기' : `관찰만 한 기록 ${n}개 보기`;
+            obsBtn.textContent = this._cuShowObserve ? '관찰만 한 기록 숨기기' : `관찰만 한 기록 ${n}개 보기`;
+        }
+        const workBtn = document.getElementById('cu-more-work');
+        if (workBtn) {
+            workBtn.style.display = (data.hidden_work || this._cuShowWork) ? '' : 'none';
+            workBtn.textContent = this._cuShowWork ? '명령·파일 작업만 있는 기록 숨기기' : `명령·파일 작업만 있는 기록 ${data.hidden_work}개 보기`;
         }
         if (this._cuSelected) {
             const still = this._cuRecords.find(r => r.record_id === this._cuSelected);
@@ -8226,35 +8737,43 @@ class ApiClient {
         const when = [rec.first_cu_at, rec.last_cu_at].filter(Boolean).map(t => new Date(t * 1000).toLocaleString(UI_LOCALE));
         const kinds = Object.entries(rec.cu_kinds || {}).map(([k, n]) => `${k === 'desktop' ? '데스크톱' : '브라우저'} ${n}`).join(' · ');
         const activity = rec.activity || {};
-        const basis = { recent_write: '방금 기록됨', pending_call: '결과를 기다리는 호출이 있음', quiet_120s: '2분 넘게 조용함', new: '' }[activity.basis] || '';
-        const titleSource = { user: '내가 붙인 이름', provider_title: 'AI 앱의 대화 제목', first_request: '첫 요청 첫 줄', structure: '자동 요약' }[rec.title_source] || '';
-        const refs = (rec.source_refs || []).map(r => `<li><code>${esc(r.path)}</code> <span class="text-muted">${r.role === 'own' ? '원본' : '사본(갈라진 대화)'} · ${r.exists ? '있음' : '없음'}</span></li>`).join('');
+        const basis = { recent_write: '방금 기록됨', pending_call: '결과를 기다리는 호출이 있음', quiet_120s: '2분 이상 새 기록 없음', new: '' }[activity.basis] || '';
+        const titleSource = { user: '사용자가 지정한 이름', provider_title: 'AI 앱의 대화 제목', first_request: '첫 요청 첫 줄', structure: '자동 요약' }[rec.title_source] || '';
+        const refs = (rec.source_refs || []).map(r => `<li><code>${esc(r.path)}</code> <span class="text-muted">${r.role === 'own' ? '원본' : '사본(분기된 대화)'} · ${r.exists ? '있음' : '없음'}</span></li>`).join('');
         box.innerHTML = `
             <div class="cu-detail-head">
                 <h3 class="panel-title cu-detail-title">${esc(rec.title)}</h3>
                 ${this.cuStatusBadge(rec)}
             </div>
             <p class="text-muted text-sm cu-detail-sub">${esc(this.cuProviderLabel(rec.provider))}${rec.format?.version ? ' ' + esc(rec.format.version) : ''}
-                · ${esc(when.join(' ~ '))} · 화면 조작 ${rec.cu_count}번(${esc(kinds)})${rec.apps?.length ? ' · ' + esc(rec.apps.join(', ')) : ''}</p>
+                ${when.length ? `· ${esc(when.join(' ~ '))} ` : ''}· ${esc(this.cuCountText(rec))}${kinds ? `(${esc(kinds)})` : ''}${rec.apps?.length ? ' · ' + esc(rec.apps.join(', ')) : ''}</p>
             <div class="cu-detail-actions">
-                <button type="button" class="btn btn-primary btn-sm" onclick="api.cuOpenTasks(${jsq(rec.record_id)})" ${rec.readable === false ? 'disabled title="원본을 읽을 수 없습니다"' : ''}>작업으로 보기</button>
-                <button type="button" class="btn btn-secondary btn-sm" onclick="api.cuRename(${jsq(rec.record_id)})">이름 바꾸기</button>
-                <button type="button" class="btn btn-ghost btn-sm" onclick="api.cuSetHidden(${jsq(rec.record_id)}, ${!rec.hidden})">${rec.hidden ? '다시 보이기' : '숨기기'}</button>
-                <button type="button" class="btn btn-ghost btn-sm" onclick="api.cuReveal(${jsq(rec.record_id)})">원본 위치 열기</button>
-                <button type="button" class="btn btn-ghost btn-sm" onclick="api.cuForget(${jsq(rec.record_id)})">RUNNIVE에서 지우기</button>
+                <button type="button" class="btn btn-primary" onclick="api.cuMakeMacro(${jsq(rec.record_id)})" ${rec.readable === false ? 'disabled title="원본을 읽을 수 없습니다"' : ''}>매크로로 만들기</button>
+                <details class="cu-more-actions"><summary class="btn btn-ghost btn-sm">더 보기</summary>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="api.cuOpenTasks(${jsq(rec.record_id)})" ${rec.readable === false ? 'disabled' : ''}>작업 내역 보기</button>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="api.cuRename(${jsq(rec.record_id)})">이름 변경</button>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="api.cuSetHidden(${jsq(rec.record_id)}, ${!rec.hidden})">${rec.hidden ? '다시 표시' : '숨기기'}</button>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="api.cuReveal(${jsq(rec.record_id)})">원본 위치 열기</button>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="api.cuForget(${jsq(rec.record_id)})">RUNNIVE에서 삭제</button>
+                </details>
             </div>
-            <details class="cu-facts-box"${this._cuAnalysis?.record_id === rec.record_id ? '' : ' open'}>
+            ${rec.readable === false ? '' : `<p class="cu-next-hint">‘매크로로 만들기’를 누르면 AI가 한 작업을 매크로의 액션으로 변환합니다. 저장하기 전에 단계를 하나씩 확인할 수 있습니다.</p>`}
+            <details class="cu-facts-box">
             <summary class="text-sm">기록 정보</summary>
             <dl class="cu-facts">
                 <dt>상태</dt><dd>${esc(activity.state === 'probably_finished' ? '끝난 것으로 보임' : activity.state === 'resumed' ? '다시 이어서 기록 중' : '기록 중')}${basis ? ' · ' + esc(basis) : ''}</dd>
                 <dt>제목 출처</dt><dd>${esc(titleSource)} <span class="text-muted">(제목은 저장하지 않고 볼 때마다 원본에서 읽습니다)</span></dd>
-                ${rec.kind === 'subagent' ? '<dt>종류</dt><dd>하위 작업(다른 대화가 띄운 작업)</dd>' : ''}
-                ${rec.observe_only ? '<dt>조작</dt><dd>화면을 보기만 했고 바꾸는 동작은 없었습니다</dd>' : ''}
+                ${rec.kind === 'subagent' ? '<dt>종류</dt><dd>하위 작업(다른 대화가 실행한 작업)</dd>' : ''}
+                ${rec.observe_only ? '<dt>조작</dt><dd>화면을 보기만 했고 변경하는 동작은 없었습니다</dd>' : ''}
+                ${rec.provider === 'antigravity' ? '<dt>한계</dt><dd>Antigravity는 일부 동작(특히 파일에 쓴 내용)을 기록에 저장하지 않습니다. 내용이 저장되지 않은 동작은 다시 실행할 수 없습니다. 작업 내역 보기에서 개수를 확인하세요.</dd>' : ''}
                 ${rec.readable === false ? `<dt>열기</dt><dd>${esc(this.cuReasonText(rec.reason))}</dd>` : ''}
                 <dt>원본 파일</dt><dd><ul class="cu-refs">${refs || '<li class="text-muted">없음</li>'}</ul></dd>
             </dl>
             </details>
             <div id="cu-analysis" class="cu-analysis"></div>`;
+        // 다른 기록을 고르면 그 기록의 단추가 다시 보여야 한다(만들기 화면을 연 기록에서만 감춘다).
+        box.classList.toggle('is-reviewing', !!this.cuShownReview());
+        this.renderUndoButtons();
         // 목록이 다시 그려져도(새 기록 찾음) 이미 연 분석은 그대로 다시 보인다. 원본이 그 뒤로 자랐으면 알린다.
         const a = this._cuAnalysis;
         if (a && a.record_id === rec.record_id) {
@@ -8271,37 +8790,37 @@ class ApiClient {
 
     async cuRename(recordId) {
         const rec = (this._cuRecords || []).find(r => r.record_id === recordId);
-        const value = await this.promptInput({ title: '기록 이름 바꾸기', label: '이름', value: rec?.title_source === 'user' ? rec.title : '',
-            placeholder: rec?.title || '', okText: '바꾸기', message: '비우면 자동 제목으로 돌아갑니다.' });
+        const value = await this.promptInput({ title: '기록 이름 변경', label: '이름', value: rec?.title_source === 'user' ? rec.title : '',
+            placeholder: rec?.title || '', okText: '변경', message: '입력하지 않으면 자동 제목을 사용합니다.' });
         if (value === null) return;
         const result = await this.post(`cu/records/${encodeURIComponent(recordId)}`, { title: value });
-        if (result?.status === 'error') { await this.reportRequestFailure(result, '이름을 바꾸지 못했습니다'); return; }
+        if (result?.status === 'error') { await this.reportRequestFailure(result, '이름을 변경하지 못했습니다'); return; }
         await this.cuRenderList();
         this.cuRenderDetail(result);
     }
 
     async cuSetHidden(recordId, hidden) {
         const result = await this.post(`cu/records/${encodeURIComponent(recordId)}`, { hidden });
-        if (result?.status === 'error') { await this.reportRequestFailure(result, '바꾸지 못했습니다'); return; }
-        this.showToast(hidden ? '목록에서 숨겼습니다. "숨긴 기록도 보기"로 다시 볼 수 있습니다.' : '다시 보이게 했습니다.');
+        if (result?.status === 'error') { await this.reportRequestFailure(result, '변경하지 못했습니다'); return; }
+        this.showToast(hidden ? '목록에서 숨겼습니다. "숨긴 기록도 보기"로 다시 볼 수 있습니다.' : '다시 표시했습니다.');
         await this.cuRenderList();
         this.cuRenderDetail(result);
     }
 
     async cuReveal(recordId) {
         const result = await this.post(`cu/records/${encodeURIComponent(recordId)}/reveal`, {});
-        if (result?.status === 'missing') this.showToast('원본 파일이 없습니다(지워졌거나 옮겨짐).');
+        if (result?.status === 'missing') this.showToast('원본 파일이 없습니다(삭제됐거나 이동함).');
         else if (result?.status === 'error') await this.reportRequestFailure(result, '원본 위치를 열지 못했습니다');
     }
 
     async cuForget(recordId) {
-        const ok = await this.confirmDialog('이 기록을 RUNNIVE 목록에서 지웁니다. 원본 대화는 그대로 남고, 다음에 찾을 때도 다시 나타나지 않습니다.\n(⚙ 찾기 설정 → 지운 기록 되살리기로 되돌릴 수 있습니다)',
-            { title: 'RUNNIVE에서 지우기', okText: '지우기', danger: true });
+        const ok = await this.confirmDialog('이 기록을 RUNNIVE 목록에서 삭제합니다. 원본 대화는 그대로 남고, 다음에 찾을 때도 다시 나타나지 않습니다.\n(⚙ 검색 설정 → 삭제한 기록 복원으로 복원할 수 있습니다)',
+            { title: 'RUNNIVE에서 삭제', okText: '삭제', danger: true });
         if (!ok) return;
         const result = await this.post(`cu/records/${encodeURIComponent(recordId)}/forget`, {});
-        if (result?.status === 'error') { await this.reportRequestFailure(result, '지우지 못했습니다'); return; }
+        if (result?.status === 'error') { await this.reportRequestFailure(result, '삭제하지 못했습니다'); return; }
         this._cuSelected = null;
-        document.getElementById('cu-detail').innerHTML = '<p class="text-muted cu-empty">왼쪽에서 기록을 고르세요.</p>';
+        document.getElementById('cu-detail').innerHTML = '<p class="text-muted cu-empty">왼쪽에서 기록을 선택하세요.</p>';
         await this.cuRenderList();
     }
 
@@ -8317,28 +8836,62 @@ class ApiClient {
     }
 
     cuRoleText(role) {
-        return { verify: '확인', explore: '살펴보기', retry: '다시 하기 전 시도', observe: '화면 보기', wait: '기다림',
-            failed: '실패', external: 'RUNNIVE 밖', human: '사람?', tool: '준비·스크립트' }[role] || '';
+        return { verify: '확인', explore: '살펴보기', retry: '다시 하기 전 시도', observe: '화면 보기', wait: '대기',
+            failed: '실패', external: 'RUNNIVE 밖', human: '사용자?', tool: '준비·스크립트' }[role] || '';
     }
 
     cuValueSourceText(source) {
         return { user_request: '요청에 있던 값', observed: '앞 화면·결과에서 읽은 값', generated: 'AI가 정한 값',
-            secret_like: '비밀처럼 보이는 값 - 보여 주지 않습니다', unknown: '값을 알 수 없음(코드의 식으로 입력)' }[source] || '';
+            secret_like: '비밀처럼 보이는 값 - 표시하지 않습니다', unknown: '값을 알 수 없음(코드의 식으로 입력)' }[source] || '';
     }
 
     cuReasonForEdit(reason) {
-        return { anchor_missing: '그 자리의 원본 동작이 없음', turn_boundary: '요청 경계는 합칠 수 없음' }[reason] || reason;
+        return { anchor_missing: '원본 동작이 없음', turn_boundary: '요청 경계는 병합할 수 없음' }[reason] || reason;
     }
 
+    /** 화면 조작이 섞인 대화에서 명령·파일 작업만 있는 요청도 작업으로 보이게 한다(이 기록에만, 기억해 둔다). */
+    async cuShowWorkTurns(recordId) {
+        const result = await this.post(`cu/records/${encodeURIComponent(recordId)}`, { show_work: true });
+        if (result?.status === 'error') { await this.reportRequestFailure(result, '기록을 열지 못했습니다'); return; }
+        await this.cuOpenTasks(recordId);
+    }
+
+    /** [매크로로 만들기]: AI에게 한 번 시킨 일(요청)은 작업 여러 개로 나뉘어 있어도 통째로 매크로 하나가 된다.
+     *  화면을 조작한 요청이 하나면 바로 만들기로, 여럿이면 어느 것인지 고르게 한다. 작업 하나만 만드는 길은 작업 목록에 있다. */
+    async cuMakeMacro(recordId) {
+        await this.cuOpenTasks(recordId);
+        const a = this._cuAnalysis;
+        if (!a || a.record_id !== recordId) return;
+        const picks = a.turns.map(turn => this.cuRequestSelect(turn)).filter(Boolean);
+        if (picks.length === 1) await this.cuStartReview(picks[0]);
+    }
+
+    /** 요청 하나를 통째로 고르는 값. 화면 조작이 있는 첫 작업부터 마지막 작업까지. 화면 조작이 없으면 null. */
+    cuRequestSelect(turn) {
+        const byId = Object.fromEntries((this._cuAnalysis?.tasks || []).map(t => [t.id, t]));
+        const tasks = turn.task_ids.map(id => byId[id]).filter(t => t && this.cuTaskHasScreenWork(t));
+        if (!tasks.length) return null;
+        return tasks.length === 1 ? { task_id: tasks[0].id } : { from: tasks[0].first_step, to: tasks[tasks.length - 1].last_step };
+    }
+
+    /** 지금 화면에 보이는 만들기 화면. 다른 기록을 보고 있으면 null - 안 보이는 것을 되돌리지 않게. */
+    cuShownReview() {
+        return this._cuReview && this._cuAnalysis?.record_id === this._cuSelected ? this._cuReview : null;
+    }
+
+    cuTaskHasScreenWork(t) { return Object.values(t.surfaces || {}).some(n => n > 0); }
+
     async cuOpenTasks(recordId) {
+        this._cuDone = null;
         const box = document.getElementById('cu-analysis');
-        if (box) box.innerHTML = '<p class="text-muted text-sm">기록을 읽고 작업으로 나누는 중…</p>';
+        if (box) box.innerHTML = '<p class="text-muted text-sm">기록을 읽고 작업으로 분리하는 중</p>';
         const data = await this.post(`cu/records/${encodeURIComponent(recordId)}/open`, {});
         if (!data || data.status === 'error') {
             if (box) box.innerHTML = '';
             await this.reportRequestFailure(data, '기록을 열지 못했습니다');
             return;
         }
+        if (this._cuSelected && this._cuSelected !== recordId) return;      // 읽는 동안 다른 기록을 골랐다
         this._cuAnalysis = data;
         this._cuReview = null;
         this._cuRange = null;
@@ -8377,74 +8930,72 @@ class ApiClient {
         const a = this._cuAnalysis;
         if (!box || !a) return;
         this.cuBindAnalysis(box);
+        document.getElementById('cu-detail')?.classList.toggle('is-reviewing', !!this._cuReview);   // 만드는 동안 기록 단추들은 감춘다
+        this.renderUndoButtons();
         if (this._cuReview) { this.cuRenderReview(box); return; }      // 4.3 검토 화면이 이 자리를 쓴다
         const esc = s => this.escapeHtml(String(s ?? ''));
         const s = a.summary || {};
-        const parts = [`작업 ${s.tasks}`];
-        const surfaceWord = { desktop: '데스크톱', browser: '브라우저' };
-        const surfaces = Object.entries(s.surfaces || {}).filter(([, n]) => n);
-        if (surfaces.length) parts.push('화면 조작 ' + surfaces.map(([k, n]) => `${surfaceWord[k] || k} ${n}`).join(' · '));
-        if (s.repeats) parts.push(`반복 ${s.repeats}(최대 ×${s.repeat_max})`);
-        if (s.folded) parts.push(`접힌 단계 ${s.folded}`);
-        if (s.human) parts.push(`사람 개입 추정 ${s.human}곳`);
-        if (s.external) parts.push(`RUNNIVE 밖 단계 ${s.external}`);
-        if (s.irreversible) parts.push(`되돌릴 수 없을 수 있음 ${s.irreversible}`);
         const notes = [];
-        if (a.live) notes.push('<div class="cu-note" data-tone="running">● 기록 중 - 이 시점까지만 나눴습니다. 끝나면 ↻ 다시 분석을 누르세요.</div>');
+        if (this._cuDone) {
+            notes.push(this._cuDone.file
+                ? `<div class="cu-note cu-done" data-tone="success"><span>✓ 새 매크로를 저장했습니다: ${esc(this._cuDone.file)}</span> <button type="button" class="btn btn-primary btn-sm" data-cu="done-open">이 매크로 열기</button></div>`
+                : `<div class="cu-note cu-done" data-tone="success"><span>✓ 현재 열린 매크로에 추가했습니다: ${esc(this._cuDone.what)}. 왼쪽 메뉴의 [매크로 저장]을 눌러야 파일에 저장됩니다.</span> <button type="button" class="btn btn-primary btn-sm" data-cu="done-home">홈에서 보기</button></div>`);
+        }
+        if (a.live) notes.push('<div class="cu-note" data-tone="running">● 기록 중 - 이 시점까지만 분리했습니다. 끝나면 ↻ 다시 분석을 누르세요.</div>');
         if (a._stale) notes.push('<div class="cu-note" data-tone="active">새 내용이 있습니다 · <button type="button" class="btn btn-ghost btn-sm" data-cu="reanalyze">다시 분석</button></div>');
         if (a.banner) notes.push(`<div class="cu-note" data-tone="active">분석 방식이 새로워졌습니다 - 내 편집 ${a.banner.applied}개 적용${a.banner.not_applied ? `, ${a.banner.not_applied}개 적용 안 됨` : ''}</div>`);
-        if (a.partial) notes.push('<div class="cu-note" data-tone="paused">기록이 너무 커서 앞부분만 읽었습니다. 잠시 뒤 다시 찾기가 끝나면 다시 분석하세요.</div>');
+        if (a.partial) notes.push('<div class="cu-note" data-tone="paused">기록이 너무 커서 앞부분만 읽었습니다. 잠시 뒤 새로 고침이 끝나면 다시 분석하세요.</div>');
         if ((a.not_applied || []).length) {
             notes.push(`<div class="cu-note" data-tone="paused">적용 안 된 편집 ${a.not_applied.length}개: ${a.not_applied.map(n => esc(this.cuReasonForEdit(n.reason))).join(', ')}</div>`);
         }
-        if (s.hidden_turns) notes.push(`<p class="text-muted text-sm cu-hidden-turns">화면 조작이 없는 요청 ${s.hidden_turns}개는 뺐습니다.</p>`);
-        if (s.observe_turns) notes.push(`<p class="text-muted text-sm cu-hidden-turns">화면을 살펴보기·준비·스크립트만 하고 조작은 없던 요청 ${s.observe_turns}개는 접었습니다.</p>`);
+        if (s.hidden_turns) notes.push(`<p class="text-muted text-sm cu-hidden-turns">화면 조작이 없는 요청 ${s.hidden_turns}개는 제외했습니다.</p>`);
+        if (s.lost) notes.push(`<div class="cu-note" data-tone="paused">⚠️ 다시 할 수 없는 동작 ${s.lost}개 - ${a.provider === 'antigravity'
+            ? 'Antigravity가 내용을 기록에 저장하지 않았습니다(Antigravity의 한계). 이 작업은 매크로에 포함되지 않습니다. 직접 하거나 AI에게 다시 요청하세요.'
+            : '기록의 형식을 읽지 못했습니다. 이 작업은 매크로에 포함되지 않습니다.'}</div>`);
+        if (s.work_turns) notes.push(`<p class="text-muted text-sm cu-hidden-turns"><button type="button" class="btn btn-ghost btn-sm" onclick="api.cuShowWorkTurns(${jsq(a.record_id)})">명령·파일 작업만 있는 요청 ${s.work_turns}개도 보기</button></p>`);
+        if (s.observe_turns) notes.push(`<p class="text-muted text-sm cu-hidden-turns">화면 확인·준비·스크립트 실행만 하고 화면을 조작하지 않은 요청 ${s.observe_turns}개는 접었습니다.</p>`);
         const turns = (a.turns || []).filter(t => t.task_ids.length);
         const byId = Object.fromEntries((a.tasks || []).map(t => [t.id, t]));
         let list = '';
         turns.forEach(turn => {
-            list += `<div class="cu-turn-head">요청 ${turn.index}${turn.status === 'aborted' ? ' · 사용자가 중단' : ''}</div>`;
-            turn.task_ids.forEach((id, k) => {
-                const t = byId[id];
-                if (!t) return;
-                if (k > 0) list += `<div class="cu-merge-row"><button type="button" class="btn btn-ghost btn-sm" data-cu="merge" data-id="${esc(t.first_step)}" title="이 작업을 위 작업과 합칩니다">⤓ 위 작업과 합치기</button></div>`;
-                list += this.cuTaskCard(t);
-            });
+            const whole = this.cuRequestSelect(turn);
+            list += `<div class="cu-turn-head"><span>요청 ${turn.index}${turn.status === 'aborted' ? ' · 사용자가 중단' : ''}</span>${whole?.from
+                ? `<button type="button" class="btn btn-secondary btn-sm" data-cu="promote-request" data-id="${turn.index}">요청 ${turn.index} 전체를 매크로로 만들기</button>` : ''}</div>`;
+            turn.task_ids.forEach((id, k) => { if (byId[id]) list += this.cuTaskCard(byId[id], k > 0); });
         });
         box.innerHTML = `
             <div class="cu-analysis-head">
-                <span class="cu-analysis-summary">${esc(parts.join(' · '))}</span>
+                <span class="cu-analysis-summary">작업 ${s.tasks}개</span>
                 <span class="cu-analysis-tools">
-                    ${a.edit_count ? `<button type="button" class="btn btn-ghost btn-sm" data-cu="undo" title="마지막 편집을 되돌립니다">↶ 되돌리기</button>` : ''}
-                    <button type="button" class="btn btn-ghost btn-sm" data-cu="reanalyze" title="원본을 다시 읽어 나눕니다">↻ 다시 분석</button>
+                    <button type="button" class="btn btn-ghost btn-sm" data-cu="reanalyze" title="원본을 다시 읽어 분리합니다">↻ 다시 분석</button>
                 </span>
             </div>
             ${notes.join('')}
+            ${list ? '<p class="cu-pick">매크로로 만들 것을 선택하세요. ‘요청’은 사용자가 AI에게 보낸 메시지 하나이고, ‘작업’은 AI가 요청을 받아 실행한 내용입니다.</p>' : ''}
             <div class="cu-analysis-grid">
-                <div class="cu-task-list">${list || '<p class="text-muted">나눌 화면 조작이 없습니다.</p>'}</div>
+                <div class="cu-task-list">${list || '<p class="text-muted">분리할 화면 조작이 없습니다.</p>'}</div>
                 <aside class="cu-evidence" id="cu-evidence" aria-live="polite">${this.cuEvidenceEmpty()}</aside>
             </div>`;
         if (this._cuStep) this.cuRenderEvidence(this._cuStep.taskId, this._cuStep.stepId);
     }
 
     cuEvidenceEmpty() {
-        return '<p class="text-muted text-sm cu-evidence-empty">단계를 고르면 그 앞뒤 화면이 여기에 보입니다. 그림은 원본에서 그때 읽고 저장하지 않습니다.</p>';
+        return '<p class="text-muted text-sm cu-evidence-empty">단계를 선택하면 그 앞뒤 화면이 여기에 보입니다. 이미지는 원본에서 그때 읽고 저장하지 않습니다.</p>';
     }
 
-    cuTaskCard(t) {
+    cuTaskCard(t, canMerge = false) {
         const esc = s => this.escapeHtml(String(s ?? ''));
         const open = this._cuOpenTaskId === t.id;
         const flags = [];
-        if (t.repeat) flags.push(`<span class="cu-flag" title="같은 단계 묶음을 ${t.repeat.count}번 했습니다${t.repeat.varying ? ` · 바뀌는 값 ${t.repeat.varying}개` : ''}">반복 ×${t.repeat.count}</span>`);
-        if (t.human) flags.push('<span class="cu-flag" data-tone="paused" title="이 작업 중 사람이 무언가 했을 수 있습니다">사람?</span>');
-        if (t.external) flags.push(`<span class="cu-flag" title="셸·파일 같은 RUNNIVE 밖 단계가 있습니다">RUNNIVE 밖 ${t.external}</span>`);
-        if (t.irreversible) flags.push('<span class="cu-flag" data-tone="error" title="보내기·삭제·결제처럼 되돌릴 수 없을 수 있는 동작이 있습니다">되돌릴 수 없음</span>');
-        if (t.similar) flags.push(`<span class="cu-flag" data-tone="active" title="다른 기록(다른 날·다른 대화)에서도 AI에게 비슷한 일을 시켰습니다. 실행 단위로 만들면 다음부터 AI 없이 할 수 있습니다">또 시킨 일 · 다른 기록 ${t.similar}곳</span>`);
-        const source = { user: '내가 붙인 이름', plan: 'AI 계획 항목', description: 'AI 동작 설명', structure: '동작 모양', number: '' }[t.name_source] || '';
+        if (t.repeat) flags.push(`<span class="cu-flag" title="같은 단계 묶음을 ${t.repeat.count}번 했습니다${t.repeat.varying ? ` · 변경되는 값 ${t.repeat.varying}개` : ''}">반복 ×${t.repeat.count}</span>`);
+        if (t.human) flags.push('<span class="cu-flag" data-tone="paused" title="이 작업 중 사용자가 무언가 했을 수 있습니다">사용자?</span>');
+        if (t.irreversible) flags.push('<span class="cu-flag" data-tone="error" title="전송·삭제·결제처럼 되돌릴 수 없을 수 있는 동작이 있습니다">되돌릴 수 없음</span>');
+        if (t.similar) flags.push(`<span class="cu-flag" data-tone="active" title="다른 기록(다른 날·다른 대화)에서도 AI에게 비슷한 작업을 요청했습니다. 매크로로 만들면 다음부터 AI 없이 할 수 있습니다">반복 요청한 작업 · 다른 기록 ${t.similar}곳</span>`);
+        const source = { user: '사용자가 지정한 이름', plan: 'AI 계획 항목', description: 'AI 동작 설명', structure: '동작 형태', number: '' }[t.name_source] || '';
         let body = '';
         if (open) {
             const d = this._cuTaskDetail?.[t.id];
-            body = d ? this.cuTaskSteps(t, d) : '<p class="text-muted text-sm">단계를 불러오는 중…</p>';
+            body = d ? this.cuTaskSteps(t, d, canMerge) : '<p class="text-muted text-sm">단계를 불러오는 중</p>';
         }
         return `
             <div class="cu-task${open ? ' is-open' : ''}" data-task="${esc(t.id)}">
@@ -8452,16 +9003,17 @@ class ApiClient {
                     <span class="cu-task-no">${t.number}</span>
                     <span class="cu-task-name" title="${esc(source)}">${esc(t.name)}</span>
                     ${this.cuOutcomeBadge(t.outcome)}
-                    <button type="button" class="btn btn-ghost btn-sm cu-task-rename" data-cu="rename" data-id="${esc(t.id)}" title="작업 이름 바꾸기" aria-label="작업 이름 바꾸기">✎</button>
+                    <button type="button" class="btn btn-ghost btn-sm cu-task-rename" data-cu="rename" data-id="${esc(t.id)}" title="작업 이름 변경" aria-label="작업 이름 변경">✎</button>
                 </div>
-                <div class="cu-task-meta">${t.app ? esc(t.app) + ' · ' : ''}실행 ${t.core_count}단계${t.folded_count ? ` · 접힌 ${t.folded_count}` : ''} ${flags.join(' ')}
+                <div class="cu-task-meta">${t.app ? esc(this.cuAppName(t.app)) + ' · ' : ''}<span>단계 ${t.core_count}개</span> ${flags.join(' ')}
                     ${(t.promoted || []).length ? `<span class="cu-flag" data-tone="success" title="이 작업으로 이미 만들었습니다. 다시 만들면 새 사이클이 됩니다">이미 만듦${t.promoted[t.promoted.length - 1].cycles?.length ? ` '${esc(t.promoted[t.promoted.length - 1].cycles[0])}'` : ''}</span>` : ''}
-                    <button type="button" class="btn btn-ghost btn-sm cu-promote-btn" data-cu="promote-task" data-id="${esc(t.id)}"${window.RunTips ? RunTips.attrs('cu.rv.title') : ''}>실행 단위로 만들기</button></div>
+                    ${this.cuTaskHasScreenWork(t) ? '' : '<span class="cu-flag">화면 조작 없음</span>'}
+                    <button type="button" class="btn ${this.cuTaskHasScreenWork(t) ? 'btn-secondary' : 'btn-ghost'} btn-sm cu-promote-btn" data-cu="promote-task" data-id="${esc(t.id)}">매크로로 만들기</button></div>
                 ${body}
             </div>`;
     }
 
-    cuTaskSteps(t, d) {
+    cuTaskSteps(t, d, canMerge = false) {
         const esc = s => this.escapeHtml(String(s ?? ''));
         const showFolded = !!(this._cuShowFolded?.[t.id] || t.unfolded);
         const folded = d.steps.filter(s => s.folded).length;
@@ -8474,7 +9026,7 @@ class ApiClient {
                 lastIteration = step.iteration;
             }
             if (step.can_split) {
-                html += `<li class="cu-split-row"><button type="button" class="cu-split" data-cu="split" data-id="${esc(step.id)}" title="여기서 작업을 둘로 나눕니다" aria-label="여기서 나누기">✂</button></li>`;
+                html += `<li class="cu-split-row"><button type="button" class="cu-split" data-cu="split" data-id="${esc(step.id)}" title="분리" aria-label="분리">✂</button></li>`;
             }
             const selected = this._cuStep?.stepId === step.id;
             const inRange = this.cuStepInRange(t.id, d.steps, step.id);
@@ -8485,7 +9037,7 @@ class ApiClient {
             if (step.irreversible) marks.push('<span class="cu-flag" data-tone="error">되돌릴 수 없을 수 있음</span>');
             if (step.outcome === 'error') marks.push('<span class="cu-flag" data-tone="error">오류</span>');
             if (step.effect === 'unchanged') marks.push('<span class="cu-flag">화면 그대로</span>');
-            if (step.value) marks.push(`<span class="cu-value">${step.value.length != null ? '●●●' + ` ${step.value.length}자` : '값 모름'}</span>`);
+            if (step.value) marks.push(`<span class="cu-value">${step.value.length != null ? '●●●' + ` ${step.value.length}자` : '값 알 수 없음'}</span>`);
             html += `
                 <li class="cu-step${step.folded ? ' is-folded' : ''}${step.role === 'human' ? ' is-human' : ''}${selected ? ' is-selected' : ''}${inRange ? ' is-in-range' : ''}"
                     data-cu="step" data-task="${esc(t.id)}" data-id="${esc(step.id)}" role="button" tabindex="0">
@@ -8497,15 +9049,16 @@ class ApiClient {
         });
         html += '</ol>';
         const tools = [];
+        if (canMerge) tools.push(`<button type="button" class="btn btn-ghost btn-sm" data-cu="merge" data-id="${esc(t.first_step)}">위 작업과 병합</button>`);
         if (folded) {
             tools.push(`<button type="button" class="btn btn-ghost btn-sm" data-cu="folded" data-id="${esc(t.id)}">${showFolded ? '접힌 단계 숨기기' : `탐색·재시도 ${folded}개 보기`}</button>`);
         }
         if (this._cuRange?.task === t.id) {
             const ids = d.steps.map(x => x.id);
             const n = Math.abs(ids.indexOf(this._cuRange.to) - ids.indexOf(this._cuRange.from)) + 1;
-            tools.push(`<button type="button" class="btn btn-secondary btn-sm" data-cu="promote-range">고른 단계 ${n}개로 만들기</button>`);
+            tools.push(`<button type="button" class="btn btn-secondary btn-sm" data-cu="promote-range">선택한 단계 ${n}개로 만들기</button>`);
         } else {
-            tools.push('<span class="text-muted text-sm">단계를 누르고 Shift+클릭하면 범위만 고를 수 있습니다.</span>');
+            tools.push('<span class="text-muted text-sm">단계를 누르고 Shift+클릭하면 범위만 선택할 수 있습니다.</span>');
         }
         return `<div class="cu-task-body">${html}<div class="cu-task-tools">${tools.join('')}</div></div>`;
     }
@@ -8524,7 +9077,19 @@ class ApiClient {
         const id = el.dataset.id;
         if (act !== 'toggle' && act !== 'step') e.stopPropagation();
         if (/^(rv|rh|sv)-/.test(act)) { await this.cuReviewClick(e, el); return; }
+        if (act === 'done-open' || act === 'done-home') {
+            const file = this._cuDone?.file;
+            if (act === 'done-open' && file) await this.loadMacro(file);
+            document.querySelector('.nav-item[data-tab="home"]')?.click();
+            return;
+        }
         if (act === 'promote-task') { await this.cuStartReview({ task_id: id }); return; }
+        if (act === 'promote-request') {
+            const turn = this._cuAnalysis.turns.find(x => String(x.index) === id);
+            const select = turn && this.cuRequestSelect(turn);
+            if (select) await this.cuStartReview(select);
+            return;
+        }
         if (act === 'promote-range' && this._cuRange) {
             await this.cuStartReview({ from: this._cuRange.from, to: this._cuRange.to });
             return;
@@ -8543,12 +9108,10 @@ class ApiClient {
             await this.cuEdit({ op: 'split', before: id });
         } else if (act === 'merge') {
             await this.cuEdit({ op: 'merge', at: id });
-        } else if (act === 'undo') {
-            await this.cuEdit(null, true);
         } else if (act === 'reanalyze') {
             await this.cuOpenTasks(this._cuAnalysis.record_id);
         } else if (act === 'step') {
-            // Shift+클릭: 앞서 고른 단계부터 여기까지를 '고른 단계'로(같은 작업 안에서). 실행 단위로 만들 범위다.
+            // Shift+클릭: 앞서 고른 단계부터 여기까지를 '고른 단계'로(같은 작업 안에서). 매크로로 만들 범위다.
             if (e.shiftKey && this._cuStep && this._cuStep.taskId === el.dataset.task && this._cuStep.stepId !== id) {
                 this._cuRange = { task: el.dataset.task, from: this._cuStep.stepId, to: id };
                 this.cuRenderAnalysis();
@@ -8580,8 +9143,8 @@ class ApiClient {
     async cuRenameTask(taskId) {
         const t = (this._cuAnalysis?.tasks || []).find(x => x.id === taskId);
         if (!t) return;
-        const value = await this.promptInput({ title: '작업 이름 바꾸기', label: '이름', value: t.name_source === 'user' ? t.name : '',
-            placeholder: t.auto_name || '', okText: '바꾸기', message: '비우면 자동 이름으로 돌아갑니다. 이 이름은 저장됩니다.' });
+        const value = await this.promptInput({ title: '작업 이름 변경', label: '이름', value: t.name_source === 'user' ? t.name : '',
+            placeholder: t.auto_name || '', okText: '변경', message: '입력하지 않으면 자동 이름을 사용합니다. 이 이름은 저장됩니다.' });
         if (value === null) return;
         await this.cuEdit({ op: 'label', anchor: t.first_step, text: value });
     }
@@ -8611,15 +9174,15 @@ class ApiClient {
         (this._cuEvidenceUrls || []).forEach(u => URL.revokeObjectURL(u));
         this._cuEvidenceUrls = [];
         const when = step.at ? new Date(step.at * 1000).toLocaleTimeString(UI_LOCALE) : '';
-        const effect = { changed: '화면이 바뀜', unchanged: '화면이 그대로', unknown: '' }[step.effect] || '';
-        const human = step.role === 'human' ? '<p class="text-sm cu-evidence-note">기록에는 없는 일입니다. 굳히기 전에 이 자리에서 사람이 무엇을 했는지 확인하세요.</p>' : '';
+        const effect = { changed: '화면이 변경됨', unchanged: '화면이 그대로', unknown: '' }[step.effect] || '';
+        const human = step.role === 'human' ? '<p class="text-sm cu-evidence-note">기록에는 없는 일입니다. 고정하기 전에 이 위치에서 사용자가 무엇을 했는지 확인하세요.</p>' : '';
         let value = '';
         if (step.value) {
             value = `<div class="cu-evidence-value"><span class="text-sm">입력 값 ${step.value.length != null ? step.value.length + '자' : ''} · ${esc(this.cuValueSourceText(step.value.source))}</span>
                 ${step.value.revealable ? `<button type="button" class="btn btn-ghost btn-sm" data-cu="reveal" data-id="${esc(step.value.native_id)}">값 보기</button>` : ''}
                 <code class="cu-revealed" id="cu-revealed" hidden></code></div>`;
         }
-        const raw = (step.raw || []).map(r => `<li><code>${esc(r.tool || r.kind)}</code> <span class="text-muted">${r.outcome === 'error' ? '오류' : r.outcome === 'ok' ? '성공' : '결과 모름'}${r.media ? ' · 그림' : ''}</span></li>`).join('');
+        const raw = (step.raw || []).map(r => `<li><code>${esc(r.tool || r.kind)}</code> <span class="text-muted">${r.outcome === 'error' ? '오류' : r.outcome === 'ok' ? '성공' : '결과 알 수 없음'}${r.media ? ' · 이미지' : ''}</span></li>`).join('');
         panel.innerHTML = `
             <div class="cu-evidence-head"><strong>${esc(step.label)}</strong> <span class="text-muted text-sm">${esc(when)}${effect ? ' · ' + esc(effect) : ''}</span></div>
             ${step.detail ? `<p class="text-sm cu-evidence-detail">${esc(step.detail)}</p>` : ''}
@@ -8627,7 +9190,7 @@ class ApiClient {
             <div class="cu-shots">
                 ${step.evidence?.before ? '<figure><figcaption>앞 화면</figcaption><img id="cu-shot-before" alt="이 단계 앞 화면"></figure>' : ''}
                 ${step.evidence?.after ? '<figure><figcaption>뒤 화면</figcaption><img id="cu-shot-after" alt="이 단계 뒤 화면"></figure>' : ''}
-                ${!step.evidence?.before && !step.evidence?.after ? '<p class="text-muted text-sm">이 단계 앞뒤에는 화면 그림이 없습니다.</p>' : ''}
+                ${!step.evidence?.before && !step.evidence?.after ? '<p class="text-muted text-sm">이 단계 앞뒤에는 화면 이미지가 없습니다.</p>' : ''}
             </div>
             ${raw ? `<details class="cu-raw"><summary class="text-sm">원본 동작 ${step.raw.length}개</summary><ul>${raw}</ul></details>` : ''}`;
         for (const which of ['before', 'after']) {
@@ -8648,27 +9211,82 @@ class ApiClient {
         const a = this._cuAnalysis;
         const result = await this.post(`cu/records/${encodeURIComponent(a.record_id)}/reveal-value/${encodeURIComponent(nativeId)}`, {});
         const box = document.getElementById('cu-revealed');
-        if (!result || result.status === 'error') { this.showToast(result?.message || '값을 보이지 못했습니다.'); return; }
+        if (!result || result.status === 'error') { this.showToast(result?.message || '값을 표시하지 못했습니다.'); return; }
         if (box) { box.textContent = result.value; box.hidden = false; }      // 화면에만 - 다른 단계를 고르면 사라진다
     }
 
     // ====================================================
-    // 🤖 AI Computer Use · 실행 단위로 만들기 (4.3) - 작업 선택 → 변환 분석 → 검토 → 리허설 → 사이클·액션으로 저장.
+    // 🤖 AI Computer Use · 매크로로 만들기 (4.3) - 작업 선택 → 변환 분석 → 검토 → 리허설 → 사이클·액션으로 저장.
     // 변환·판단은 서버(trace_conversion·review.py)가 한다. 화면은 상태 4종과 결정 단추만 보여 주고,
     // 결정은 단계 ID로 서버 덮개에 남는다(값·명령·창 제목은 남지 않는다). 승격은 앱 창에서만 된다(Origin).
     // ====================================================
     cuReviewStatusText(status) {
-        return { confirmed: ['success', '✓ 확정'], review: ['paused', '⚠ 검토'],
-            unconvertible: ['error', '✕ 변환 불가'], removed: ['idle', '뺌'] }[status] || ['idle', status];
+        return { confirmed: ['success', '변환됨'], review: ['paused', '확인 필요'],
+            unconvertible: ['error', '변환 불가'], removed: ['idle', '제외함'] }[status] || ['idle', status];
+    }
+
+    /** 앱 이름을 사람이 아는 모양으로: 'BenchTarget.exe' → 'BenchTarget', 'Microsoft.WindowsCalculator_8we…!App' → 'WindowsCalculator'. */
+    cuAppName(app) {
+        const store = /^([^_!]+)_[^!]*!/.exec(app || '');
+        return store ? store[1].split('.').pop() : String(app || '').replace(/\.exe$/i, '');
+    }
+
+    /** 이 단계를 왜 정해야 하는지 한 문장. 갈래(why)는 서버(review.py _why_code)가 정하고, 모르는 갈래는 변환기의 까닭을 그대로 보인다. */
+    cuReviewWhy(s) {
+        const text = {
+            shell: 'AI가 실행한 명령이나 수정한 파일입니다. [내용 보고 추가]를 눌러 내용을 확인한 뒤 추가할 수 있습니다.',
+            other_tool: 'AI가 화면이 아니라 자기 도구로 한 일입니다. RUNNIVE에는 같은 일을 하는 액션이 없습니다.',
+            no_program: 'AI가 프로그램을 켠 단계인데, 그 프로그램 파일이 어디 있는지 기록에 없습니다.',
+            no_address: 'AI가 웹 페이지를 연 단계인데, 웹 주소가 기록에 없습니다.',
+            no_position: 'AI가 어디를 눌렀는지 기록에 남아 있지 않아서 클릭을 만들 수 없습니다.',
+            element_unknown: 'AI가 누른 버튼이나 입력란의 이름이 기록에 없어서 다시 찾을 수 없습니다.',
+            position_unknown: 'AI가 누른 위치가 현재 화면의 어디인지 계산할 정보가 기록에 없어서 클릭을 만들 수 없습니다.',
+            dialog_name: '프로그램 위에 따로 표시된 창(예: ‘다른 이름으로 저장’) 안을 누른 단계입니다. [누를 창 제목 입력]을 누르고 대상 창의 제목을 입력하세요.',
+            dialog_fit: '프로그램 위에 따로 표시된 창 안을 누른 단계입니다. 프로그램 창을 열어 둔 채, 단계 목록 맨 아래의 [변환하지 않은 동작과 상세 설정]을 누르고 [창에 다시 맞추기]를 누르세요.',
+            click_kind: 'RUNNIVE의 클릭 액션으로 할 수 없는 클릭입니다. 세 번 이상 연속 클릭, Ctrl이나 Shift를 누른 클릭, 웹페이지 안의 더블클릭이 해당합니다.',
+            scroll_kind: 'RUNNIVE의 스크롤 액션으로 할 수 없는 스크롤입니다. 옆으로 스크롤하기, Ctrl이나 Shift를 누른 채 스크롤하기, 양이 기록에 없는 스크롤이 그렇습니다.',
+            drag_kind: 'RUNNIVE의 드래그 액션으로 할 수 없는 드래그입니다. 여러 곳을 거쳐 가는 드래그, Ctrl이나 Shift를 누른 채 하는 드래그, 시작·끝 위치가 기록에 없는 드래그가 그렇습니다.',
+            key_kind: 'RUNNIVE의 키 액션으로 할 수 없는 키 입력입니다. 키를 길게 누르기, Win 키와 함께 누르기, 몇 번 눌렀는지 기록에 없는 키가 그렇습니다.',
+            unknown_action: 'AI가 사용한 이 동작과 같은 액션이 RUNNIVE에 없습니다.',
+            window_guess: '클릭할 위치를 아직 실제 창 크기에 맞추지 않았습니다. 그대로 사용하면 조금 옆을 누를 수 있습니다.',
+            screen_position: '기록할 때와 똑같은 화면 위치를 누릅니다. 창이 다른 곳에 있으면 잘못된 위치를 누릅니다.',
+            input_choice: '반복할 때마다 AI가 다른 텍스트를 입력한 단계입니다. 매크로가 텍스트를 어떻게 입력할지 선택하세요.',
+            dynamic_value: 'AI가 바로 앞 화면에서 읽은 텍스트를 입력한 단계로 보입니다. 매크로가 텍스트를 어떻게 입력할지 선택하세요.',
+            human: '로그인처럼 사용자가 직접 한 일이 있었던 위치로 보입니다. 사용자가 한 일은 기록에 없습니다.',
+            start_url: '이 단계에서 사용할 웹 페이지의 주소가 기록에 없습니다. 매크로가 어느 페이지에서 시작할지 정하세요.',
+        }[s.why];
+        return text || String((s.reasons || [])[0] || '').replace(/\s*\(검토: 제외\)\s*$/, '');
+    }
+
+    /** 단계에서 누를 수 있는 단추: [서버에 보낼 결정, 단추 글, 설명 열쇠]. 설명은 단추 옆에 글로 보인다(term_tips.js cu.op.*). */
+    cuReviewOptionMap() {
+        return { accept: ['accept', '그대로 사용', 'cu.op.accept'], drop: ['drop', '이 단계 제외', 'cu.op.drop'],
+            launch: ['launch', '프로그램 위치 입력', 'cu.op.launch'], goto: ['goto', '웹 주소 입력', 'cu.op.start_url'],
+            start_url: ['start_url', '웹 주소 입력', 'cu.op.start_url'], input_run: ['input_run', '실행할 때마다 입력받기', 'cu.op.input_run'],
+            input_literal: ['input_literal', '기록한 텍스트 그대로 입력', 'cu.op.input_literal'],
+            continue_page: ['continue_page', '앞 페이지에서 이어서 하기', 'cu.op.continue_page'], shell: ['shell', '내용 보고 추가', 'cu.op.shell'],
+            reask: ['reask', 'AI에게 다시 요청', 'cu.op.reask'],
+            judge_fixed: ['fixed', '항상 똑같이 하기', 'cu.op.fixed'], judge_agent: ['agent', 'AI에게 질문한 뒤 실행', 'cu.op.agent'],
+            judge_human: ['human', '사용자에게 질문한 뒤 실행', 'cu.op.human'], human_check: ['human', '여기서 정지하고 사용자에게 확인', 'cu.op.human_check'],
+            dialog_title: ['dialog_title', '누를 창 제목 입력', 'cu.op.dialog_title'], check_file: ['check_file', '파일이 생겼는지 확인하기', 'cu.op.check_file'] };
+    }
+
+    /** 정해야 하는 단계에서 먼저 보일 단추(나머지는 [다른 방법]에 접는다). */
+    cuReviewMainOptions(s) {
+        const first = { unconvertible: ['launch', 'goto', 'shell', 'dialog_title', 'reask', 'drop'], review: ['accept', 'drop'],
+            input_choice: ['input_run', 'input_literal'], dynamic_value: ['input_literal', 'input_run'],
+            human: ['human_check', 'drop'], start_url: ['start_url', 'continue_page'] };
+        const wanted = (s.needs || []).flatMap(n => first[n] || []);
+        return [...new Set(wanted)].filter(o => (s.options || []).includes(o));
     }
 
     // 단계를 어떻게 다시 하는지 - 짧은 이름만. 뜻은 올리면 보인다(term_tips.js의 cu.how.*).
     cuReviewHowText(how) {
         return { window_relative: '창 안 좌표', desktop_point: '화면 좌표', browser_locator: '웹 대상',
-            type_at_focus: '커서 칸에 입력', key: '키', scroll: '스크롤', scroll_here: '제자리 스크롤',
-            drag: '끌기', launch: '프로그램 켜기', browser_goto: '페이지 열기', shell: '셸 단계',
-            wait: '기다리기', human_check: '사람 확인', desktop_element: '앱 화면 요소',
-            desktop_element_value: '앱 입력칸에 값 넣기' }[how] || '';
+            type_at_focus: '커서 칸에 입력', key: '키', scroll: '스크롤', scroll_here: '현재 위치에서 스크롤',
+            drag: '끌기', launch: '프로그램 켜기', browser_goto: '페이지 열기', shell: '명령', file: '파일 수정', reask: 'AI에게 다시',
+            wait: '대기', human_check: '사용자 확인', desktop_element: '앱 화면 요소',
+            desktop_element_value: '앱 입력란에 값 입력' }[how] || '';
     }
 
     cuReviewSelectBody() {
@@ -8679,10 +9297,22 @@ class ApiClient {
     async cuStartReview(select) {
         const a = this._cuAnalysis;
         if (!a) return;
-        this._cuReview = { select, data: null, form: null, rehearsal: null, save: null };
+        this._cuDone = null;
+        const rv = this._cuReview = { select, data: null, form: null, rehearsal: null, save: null, open: new Set(), more: false, fitted: false };
         const box = document.getElementById('cu-analysis');
-        if (box) box.innerHTML = '<p class="text-muted text-sm">변환을 분석하는 중…</p>';
-        await this.cuReviewCall('review', {});
+        if (box) box.innerHTML = '<p class="text-muted text-sm">변환을 분석하는 중</p>';
+        const d = await this.cuReviewCall('review', {});
+        // 그 앱 창이 지금 열려 있으면 클릭 위치를 바로 맞춘다(창 크기를 재기만 하고 움직이거나 누르지 않는다).
+        // 창이 없으면 조용히 두고, 화면이 '창을 열고 [창에 맞추기]를 누르세요'라고 말한다.
+        if (d && this._cuReview === rv && d.steps.some(s => s.why === 'window_guess')) {
+            const fit = await this.post(`cu/records/${encodeURIComponent(a.record_id)}/review/calibrate`,
+                { select: this.cuReviewSelectBody(), app: d.calibration?.app || '' });
+            if (this._cuReview === rv && fit && fit.status !== 'error' && fit.steps) {
+                rv.data = fit;
+                rv.fitted = true;
+                this.cuRenderAnalysis();
+            }
+        }
     }
 
     async cuReviewCall(path, body) {
@@ -8704,136 +9334,162 @@ class ApiClient {
         const esc = s => this.escapeHtml(String(s ?? ''));
         const rv = this._cuReview;
         const d = rv.data;
-        if (!d) { box.innerHTML = '<p class="text-muted text-sm">변환을 분석하는 중…</p>'; return; }
-        const c = d.counts || {};
-        // 🏷 화면에는 짧은 낱말만, 뜻은 마우스를 올리면(frontend/term_tips.js). 0인 칸은 보이지 않는다.
-        const tip = (key, extra) => (window.RunTips ? RunTips.attrs(key, extra) : '');
-        const count = (key, label, n, always = false) => (n || always)
-            ? `<span class="cu-count"${tip(key)} tabindex="0">${label} <b>${n || 0}</b></span>` : '';
-        const head = [count('cu.rv.steps', '단계', d.steps.length, true), count('cu.rv.confirmed', '확정', c.confirmed),
-            count('cu.rv.review', '검토', c.review), count('cu.rv.input', '입력', c.input_choice),
-            count('cu.rv.screen', '화면 값', c.judgment), count('cu.rv.unconvertible', '변환 불가', c.unconvertible)].join('');
-        const notes = [];
-        if (d.calibration?.needed) {
-            const measured = d.calibration.source === 'measured';
-            notes.push(`<div class="cu-note" data-tone="${measured ? 'running' : 'active'}"><span${tip(measured ? 'cu.rv.calMeasured' : 'cu.rv.calGuess')} tabindex="0">창 보정 · ${measured
-                ? esc(d.calibration.app || '맞춤') : '짐작'}</span>
-                <button type="button" class="btn btn-ghost btn-sm" data-cu="rv-calibrate" data-app="${esc(d.calibration.app || '')}"${tip('cu.rv.calBtn')}>${measured ? '다시 재기' : '이 창으로 보정'}</button></div>`);
-        }
-        if ((d.windows || []).length) {
-            notes.push(`<div class="cu-note"><span${tip('cu.rv.windows')} tabindex="0">창 제목 저장 ${d.windows.length}</span>
-                ${d.windows.map(w => `<button type="button" class="btn btn-ghost btn-sm" data-cu="rv-window" data-app="${esc(w.app)}"${tip('cu.rv.windowBtn')}>${esc(w.app || '창')} 제목${w.edited ? ' (고침)' : ''}</button>`).join(' ')}</div>`);
-        }
-        if (d.script_skipped) {
-            notes.push(`<div class="cu-note" data-tone="paused"><span${tip('cu.rv.script')} tabindex="0">안 옮김 · 페이지 스크립트 ${d.script_skipped}</span></div>`);
-        }
-        if ((d.excluded || []).length || d.folded) {
-            const parts = [];
-            if (d.excluded.length) parts.push(`실패 ${d.excluded.length}`);
-            if (d.folded) parts.push(`접힌 단계 ${d.folded}`);
-            notes.push(`<p class="text-muted text-sm cu-rv-excluded"><span${tip('cu.rv.skipped')} tabindex="0">안 옮김 · ${esc(parts.join(' · '))}</span></p>`);
-        }
-        const rows = d.steps.map(s => this.cuReviewRow(s)).join('');
-        const inputs = this.cuReviewInputs(d);
-        const warnings = (d.warnings || []).length
-            ? `<details class="cu-raw"><summary class="text-sm"${tip('cu.rv.warnings')}>알아 둘 점 ${d.warnings.length}</summary><ul>${d.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></details>` : '';
-        const ready = d.ready;
-        // 막힌 단추는 마우스 신호를 받지 않는 브라우저가 있어 설명을 감싼 칸에 단다.
-        const waitWhy = ready ? '' : (d.remaining ? `정하지 않은 단계 ${d.remaining}개` : (d.blocked_reason || ''));
+        if (!d) { box.innerHTML = '<p class="text-muted text-sm">변환을 분석하는 중</p>'; return; }
+        // 변환기가 스스로 뺀 단계(창 앞으로 가져오기처럼 다른 단계에 합쳐진 것)는 목록이 아니라 '옮기지 않은 것'에 까닭과 함께 보인다.
+        const merged = d.steps.filter(s => s.status === 'removed' && s.decision?.keep !== 'drop');
+        const steps = d.steps.filter(s => !merged.includes(s));
+        rv.numbers = Object.fromEntries(steps.map((s, k) => [s.id, k + 1]));
         box.innerHTML = `
             <div class="cu-review">
                 <div class="cu-analysis-head">
-                    <button type="button" class="btn btn-ghost btn-sm" data-cu="rv-back"${tip('cu.rv.back')}>← 작업 목록</button>
-                    <span class="cu-analysis-summary"${tip('cu.rv.title')} tabindex="0">실행 단위로 만들기</span>
-                    <span class="cu-counts text-sm">${head}</span>
-                    <span class="cu-analysis-tools">${d.remaining ? `<span class="cu-flag" data-tone="paused"${tip('cu.rv.remaining')} tabindex="0">남은 결정 ${d.remaining}</span>
-                        <button type="button" class="btn btn-ghost btn-sm" data-cu="rv-next"${tip('cu.rv.next')}>다음 ▸</button>
-                        ${c.unconvertible_open ? `<button type="button" class="btn btn-ghost btn-sm" data-cu="rv-drop-unconv"${tip('cu.rv.dropUnconv')}>변환 불가 ${c.unconvertible_open}개 빼기</button>` : ''}`
-                        : `<span class="cu-flag" data-tone="success"${tip('cu.rv.done')} tabindex="0">결정 끝</span>`}</span>
+                    <button type="button" class="btn btn-ghost btn-sm" data-cu="rv-back">← 작업 목록</button>
+                    <span class="cu-analysis-summary">매크로로 만들기</span>
                 </div>
-                ${notes.join('')}
-                <ol class="cu-rv-steps">${rows}</ol>
-                ${inputs}
-                ${warnings}
+                ${rv.save ? this.cuReviewSaveHtml() : this.cuReviewStatusHtml(d, steps)}
+                ${d.script_skipped ? `<div class="cu-note" data-tone="paused">AI가 웹 페이지 안에서 코드로 한 일 ${d.script_skipped}개는 변환하지 못했습니다. 매크로가 중간에 정지하면 그 일을 먼저 직접 하고 실행하세요.</div>` : ''}
+                ${d.stale ? `<div class="cu-note" data-tone="paused">기록을 읽는 방법이 변경돼, 이전에 선택한 내용 ${d.stale}개를 적용하지 않았습니다. 단계를 다시 확인하세요.</div>` : ''}
+                ${d.retried ? `<div class="cu-note" data-tone="paused">AI가 다시 하거나 실행 취소한 동작 ${d.retried}개는 매크로에 추가하지 않습니다. 확인하려면 [← 작업 목록]을 누르고 작업을 펼친 뒤 탐색·재시도 버튼을 누르세요.</div>` : ''}
                 ${this.cuReviewRehearsalHtml()}
-                ${this.cuReviewSaveHtml()}
-                <div class="cu-rv-actions">
-                    ${d.blocked_reason && !d.remaining ? `<span class="cu-rv-need text-sm">${esc(d.blocked_reason)}</span>` : ''}
-                    <span class="cu-tip-wrap"${tip('cu.rh.run', waitWhy ? `지금은 못 합니다: ${waitWhy}` : '')}><button type="button" class="btn btn-secondary" data-cu="rv-rehearse" ${ready ? '' : 'disabled'}>리허설</button></span>
-                    ${rv.save ? '' : `<span class="cu-tip-wrap"${tip('cu.sv.open', waitWhy ? `지금은 못 합니다: ${waitWhy}` : '')}><button type="button" class="btn btn-primary" data-cu="rv-save" ${ready ? '' : 'disabled'}>저장…</button></span>`}
-                </div>
+                <ol class="cu-rv-steps">${steps.map(s => this.cuReviewRow(s, rv.numbers[s.id])).join('')}</ol>
+                ${this.cuReviewMoreHtml(d, merged)}
             </div>`;
     }
 
-    cuReviewRow(s) {
+    /** 맨 위 한 칸: 지금 무엇이 남았는지, 다음에 누를 단추 하나, 그리고 저장. 강조 단추(primary)는 늘 하나만 둔다. */
+    cuReviewStatusHtml(d, steps) {
+        const esc = s => this.escapeHtml(String(s ?? ''));
+        const rv = this._cuReview;
+        const btn = (act, label, cls = 'btn-secondary', extra = '') => `<button type="button" class="btn ${cls}" data-cu="${act}"${extra}>${label}</button>`;
+        const card = (tone, title, text, buttons) => `<div class="cu-rv-status" data-tone="${tone}" role="status">
+                <div class="cu-rv-status-text"><strong>${title}</strong>${text ? `<p class="text-sm">${text}</p>` : ''}</div>
+                <div class="cu-rv-status-buttons">${buttons}</div></div>`;
+        const save = btn('rv-save', '매크로로 저장', 'btn-secondary', ' disabled');
+        const other = s => (s.options || []).some(o => ['launch', 'goto', 'shell', 'dialog_title', 'reask'].includes(o));
+        const waiting = steps.filter(s => s.blocking);
+        if (!d.usable && !steps.some(other) && !steps.some(s => s.status === 'removed' && !(s.raw_status || []).includes('unresolved'))) {
+            return card('error', '이 작업은 매크로로 만들 수 없습니다', '아래 단계가 모두 RUNNIVE가 다시 할 수 없는 동작입니다. [← 작업 목록]에서 다른 작업을 선택하세요.',
+                btn('rv-back', '작업 목록으로', 'btn-primary'));
+        }
+        if (waiting.length) {
+            const jump = waiting.slice(0, 8).map(s => `<button type="button" class="cu-rv-jump" data-cu="rv-jump" data-id="${esc(s.id)}">${rv.numbers[s.id]}번</button>`).join(' ')
+                + (waiting.length > 8 ? ` 외 ${waiting.length - 8}개` : '');
+            const title = `저장하려면 단계 ${waiting.length}개를 더 정해야 합니다`;
+            const where = `<span class="cu-rv-jumps">정할 단계: ${jump}</span>`;
+            const guess = waiting.filter(s => s.why === 'window_guess' && s.window_app === d.calibration?.app).length;
+            const placed = waiting.filter(s => s.why === 'window_guess' || s.why === 'screen_position').length;
+            const acceptAll = placed > 1 ? btn('rv-accept-positions', `위치 ${placed}개 모두 그대로 사용`) : '';
+            if (guess) {
+                const app = this.cuAppName(d.calibration?.app);
+                return card('paused', title, `${app ? `‘${esc(app)}’` : '이 작업에 사용한'} 창을 화면에 열어 둔 채 [창에 맞추기]를 누르세요. 클릭 ${guess}개의 위치가 한 번에 맞춰집니다. 창을 열 수 없으면 각 단계에서 [그대로 사용]을 누르세요.${where}`,
+                    btn('rv-calibrate', '창에 맞추기', 'btn-primary', ` data-app="${esc(d.calibration?.app || '')}"`) + acceptAll + save);
+            }
+            const drop = d.counts?.unconvertible_open || 0;
+            if (drop && drop === waiting.length && d.usable) {
+                return card('paused', title, `변환 불가 단계입니다. 제외하면 매크로가 해당 단계를 건너뛰고 다음 단계를 실행합니다. 반드시 필요한 단계인지 먼저 확인하세요.${where}`,
+                    btn('rv-drop-unconv', `변환 불가 단계 ${drop}개 제외`, 'btn-primary') + save);
+            }
+            return card('paused', title, `단계마다 표시된 버튼 가운데 하나를 누르세요. 모두 정하면 [매크로로 저장]을 누를 수 있습니다.${where}`,
+                btn('rv-next', `${rv.numbers[waiting[0].id]}번 단계 정하기`, 'btn-primary')
+                + (drop > 1 ? btn('rv-drop-unconv', `변환 불가 단계 ${drop}개 제외`) : '') + acceptAll + save);
+        }
+        if (!d.ready) {
+            const empty = steps.length && steps.every(s => s.status === 'removed');
+            return card('paused', '아직 저장할 수 없습니다', empty ? '단계를 모두 제외해서 매크로에 추가할 것이 없습니다. 필요한 단계에서 [다시 추가]를 누르세요.' : esc(d.blocked_reason || ''), save);
+        }
+        const kept = steps.filter(s => s.status !== 'removed').length;
+        return card('success', `단계 ${kept}개를 매크로로 저장할 수 있습니다`,
+            `${rv.fitted ? '열려 있는 창에 맞춰 클릭 위치를 정했습니다. ' : ''}[리허설]을 누르면 마우스와 키보드를 움직이지 않고 실행 순서를 미리 확인합니다. 건너뛰어도 됩니다.`,
+            btn('rv-save', '매크로로 저장', 'btn-primary') + btn('rv-rehearse', '리허설'));
+    }
+
+    cuReviewRow(s, number) {
         const esc = x => this.escapeHtml(String(x ?? ''));
+        const rv = this._cuReview;
         const tip = (key, extra) => (window.RunTips ? RunTips.attrs(key, extra) : '');
+        const dropped = s.status === 'removed';
         const [tone, text] = this.cuReviewStatusText(s.status);
+        const choose = s.blocking && s.status === 'confirmed';      // 옮길 수는 있는데 사람이 골라야 하는 단계
         const how = this.cuReviewHowText(s.how);
-        // 왜 이 상태인지(서버가 쓴 긴 까닭)는 줄로 늘어놓지 않고 상태 표시에 올리면 보인다.
-        const why = (s.reasons || [])[0] ? String(s.reasons[0]).replace(/\s*\(검토: 빼기\)\s*$/, '') : '';
-        // 신호는 뜻이 다른 세 갈래다: 실행 입력 결정(매개변수) · 화면에서 가져온 값 가능성 · 판단 참고(막지 않음)
-        const sigHead = { input: ['active', '📥 입력', 'cu.rv.input'], dynamic: ['paused', '🔎 화면 값?', 'cu.rv.screen'], hint: ['', '💡 참고', 'cu.rv.hint'] };
-        const sig = ['input', 'dynamic', 'hint'].map(kind => {
-            const items = (s.signals || []).filter(x => x.kind === kind);
-            if (!items.length) return '';
-            const [tone, head, key] = sigHead[kind];
-            return `<span class="cu-flag"${tone ? ` data-tone="${tone}"` : ''} data-kind="${kind}"${tip(key, items.map(x => x.text).join(' '))} tabindex="0">${head}</span>`;
-        }).join('');
         const dec = s.decision || {};
         const chosen = [];
-        if (dec.keep === 'accept') chosen.push('그대로');
-        if (dec.keep === 'drop') chosen.push('뺌');
-        if (dec.judge) chosen.push({ fixed: '고정 동작', agent: `AI 판단 “${dec.judge.prompt || ''}”`, human: `사람 확인 “${dec.judge.prompt || ''}”` }[dec.judge.as]);
-        if (dec.launch) chosen.push('실행 경로');
-        if (dec.goto) chosen.push('시작 주소');
-        if (dec.start_url) chosen.push('시작 주소');
-        if (dec.continue_page) chosen.push('앞 페이지에서 이어서');
+        if (dec.keep === 'accept') chosen.push('그대로 사용');
+        if (dec.judge) chosen.push({ fixed: '항상 똑같이 하기', agent: `AI에게 질문 “${dec.judge.prompt || ''}”`, human: `사용자에게 질문 “${dec.judge.prompt || ''}”` }[dec.judge.as]);
+        if (dec.launch) chosen.push('프로그램 위치 입력함');
+        if (dec.goto || dec.start_url) chosen.push('웹 주소를 입력함');
+        if (dec.continue_page) chosen.push('앞 페이지에서 이어서 하기');
         const confirmPick = (s.confirm || []).find(c => c.id === dec.confirm_text);
-        if (confirmPick) chosen.push(`‘${confirmPick.text}’ 기다리기`);
-        // AI가 동작 뒤 화면을 읽어 확인했던 것 - 매크로도 그 글자가 나타나는지 확인하게 할 수 있다(고르지 않아도 된다)
-        const confirm = (s.confirm || []).length && s.status !== 'removed'
-            ? `<div class="cu-rv-confirm text-sm"><span class="text-muted"${tip('cu.rv.confirm')} tabindex="0">결과 확인</span> ${s.confirm.map(c => `<button type="button" class="btn ${dec.confirm_text === c.id ? 'btn-secondary' : 'btn-ghost'} btn-sm" data-cu="rv-confirm" data-id="${esc(s.id)}" data-hash="${esc(c.id)}"${tip('cu.rv.confirm')}>‘${esc(c.text)}’</button>`).join(' ')}</div>`
-            : '';
-        if (dec.shell) chosen.push('셸 단계');
-        if (dec.input?.mode === 'literal') chosen.push('고정값');
-        if (dec.input?.mode === 'run_input') chosen.push('실행 입력');
-        if (dec.dialog_title) chosen.push(`대화 상자 “${dec.dialog_title}”`);
-        if (dec.check_file) chosen.push(`결과 파일 “${dec.check_file}”`);
-        const opt = (op, label, key, cls = 'btn-ghost') => `<button type="button" class="btn ${cls} btn-sm" data-cu="rv-decide" data-op="${op}" data-id="${esc(s.id)}"${tip(key)}>${label}</button>`;
-        // [서버에 보낼 결정, 단추 글, 설명 열쇠]
-        const map = { accept: ['accept', '그대로 쓰기', 'cu.op.accept'], drop: ['drop', '빼기', 'cu.op.drop'], launch: ['launch', '실행 경로…', 'cu.op.launch'],
-            goto: ['goto', '시작 주소…', 'cu.op.start_url'], start_url: ['start_url', '시작 주소…', 'cu.op.start_url'],
-            input_run: ['input_run', '실행 입력', 'cu.op.input_run'], input_literal: ['input_literal', '고정값', 'cu.op.input_literal'],
-            continue_page: ['continue_page', '앞 페이지에서 이어서', 'cu.op.continue_page'], shell: ['shell', '셸 단계로…', 'cu.op.shell'],
-            judge_fixed: ['fixed', '고정 동작', 'cu.op.fixed'], judge_agent: ['agent', 'AI 판단…', 'cu.op.agent'],
-            judge_human: ['human', '사람 확인…', 'cu.op.human'], human_check: ['human', '사람 확인 넣기', 'cu.op.human_check'],
-            dialog_title: ['dialog_title', '대화 상자 제목…', 'cu.op.dialog_title'], check_file: ['check_file', '결과 파일 확인…', 'cu.op.check_file'] };
-        const buttons = (s.options || []).map(o => map[o] ? opt(map[o][0], map[o][1], map[o][2], o === 'accept' ? 'btn-secondary' : 'btn-ghost') : '').join('');
-        const clear = Object.keys(dec).length ? opt('clear', '되돌리기', 'cu.op.clear') : '';
-        const form = this._cuReview.form?.stepId === s.id ? this.cuReviewJudgeForm(s) : '';
-        // 무엇을 골라야 하는지 - 단추가 바로 아래 있으니 화면에는 '결정 필요'만, 고를 것은 올리면 보인다.
-        const needText = { review: '그대로 쓰기나 빼기', unconvertible: '빼기, 또는 실행 경로·시작 주소 같은 다른 방법', judgment: '고정 동작·AI 판단·사람 확인 가운데 하나',
-            input_choice: '실행 입력이나 고정값', dynamic_value: '고정값·실행 입력·AI 판단·사람 확인 가운데 하나', human: '빼기, 또는 사람 확인 넣기',
-            start_url: '처음 열 시작 주소, 또는 열린 매크로에 넣을 거면 앞 페이지에서 이어서' };
-        const needs = (s.needs || []).map(n => needText[n] || n).join(' / ');
+        if (confirmPick) chosen.push(`‘${confirmPick.text}’ 텍스트가 표시될 때까지 대기`);
+        if (dec.shell) chosen.push('명령·파일 내용을 추가함');
+        if (dec.reask) chosen.push(`AI에게 다시 요청 “${dec.reask.text}”`);
+        if (dec.input?.mode === 'literal') chosen.push('기록한 텍스트 그대로 입력');
+        if (dec.input?.mode === 'run_input') chosen.push('실행할 때마다 입력받기');
+        if (dec.dialog_title) chosen.push(`창 제목 “${dec.dialog_title}”`);
+        if (dec.check_file) chosen.push(`파일 확인 “${dec.check_file}”`);
+        const map = this.cuReviewOptionMap();
+        const option = o => {
+            const [op, label, key] = map[o];
+            const why = window.RunTips?.TIPS?.[key]?.tip || '';
+            return `<div class="cu-rv-option"><button type="button" class="btn btn-secondary btn-sm" data-cu="rv-decide" data-op="${op}" data-id="${esc(s.id)}">${label}</button>
+                <span class="text-sm">${esc(why)}</span></div>`;
+        };
+        const open = rv.open?.has(s.id);
+        const main = s.blocking ? this.cuReviewMainOptions(s) : [];
+        const rest = (s.options || []).filter(o => map[o] && !main.includes(o));
+        const more = (rest.length || (s.confirm || []).length || how) && !dropped;
+        const form = rv.form?.stepId === s.id ? this.cuReviewJudgeForm(s) : '';
+        // AI가 동작 뒤 화면을 읽어 확인했던 글자 - 매크로도 그 글자가 나타나는지 확인하게 할 수 있다(고르지 않아도 된다)
+        const confirm = (s.confirm || []).length
+            ? `<div class="cu-rv-option"><span class="text-sm">이 단계 뒤에 아래 텍스트가 표시될 때까지 대기하게 할 수 있습니다. 선택하지 않아도 됩니다.</span></div>
+               <div class="cu-rv-confirm">${s.confirm.map(c => `<button type="button" class="btn ${dec.confirm_text === c.id ? 'btn-secondary' : 'btn-ghost'} btn-sm" data-cu="rv-confirm" data-id="${esc(s.id)}" data-hash="${esc(c.id)}" aria-pressed="${dec.confirm_text === c.id}">‘${esc(c.text)}’</button>`).join(' ')}</div>` : '';
+        const cleared = !dropped && Object.keys(dec).length
+            ? `<div class="cu-rv-option"><button type="button" class="btn btn-secondary btn-sm" data-cu="rv-decide" data-op="clear" data-id="${esc(s.id)}">선택 항목 삭제</button>
+                <span class="text-sm">이 단계의 선택을 모두 해제하고 처음 상태로 복원합니다.</span></div>` : '';
+        const panel = open && more ? `<div class="cu-rv-panel">
+                ${how ? `<p class="text-sm text-muted">${esc(window.RunTips?.TIPS?.[`cu.how.${s.how}`]?.tip || how)}</p>` : ''}
+                ${rest.map(o => option(o)).join('')}${cleared}${confirm}</div>` : '';
         return `
             <li class="cu-rv-row${s.blocking ? ' is-blocking' : ''}" data-status="${esc(s.status)}" data-step="${esc(s.id)}">
                 <div class="cu-rv-top">
-                    <span class="cu-badge" data-state="${tone}"${tip(`cu.rv.${s.status}`, why)} tabindex="0">${text}</span>
+                    <span class="cu-rv-no">${number}</span>
                     <span class="cu-rv-label">${esc(s.label)}</span>
-                    ${how ? `<span class="cu-rv-how text-sm"${tip(`cu.how.${s.how}`)} tabindex="0">${esc(how)}</span>` : ''}
-                    ${sig}
-                    ${s.irreversible ? `<span class="cu-flag" data-tone="error"${tip('cu.rv.irreversible')} tabindex="0">되돌리기 어려움</span>` : ''}
-                    ${s.blocking ? `<span class="cu-flag" data-tone="paused"${tip('cu.rv.need', needs ? `고를 것: ${needs}` : '')} tabindex="0">결정 필요</span>` : ''}
+                    ${s.blocking || dropped ? `<span class="cu-badge" data-state="${choose ? 'paused' : tone}"${tip(choose ? 'cu.rv.choose' : `cu.rv.${s.status}`)} tabindex="0">${choose ? '선택 필요' : text}</span>` : ''}
+                    ${s.irreversible && !dropped ? `<span class="cu-flag" data-tone="error"${tip('cu.rv.irreversible')} tabindex="0">되돌리기 어려움</span>` : ''}
+                    ${dropped ? `<button type="button" class="btn btn-ghost btn-sm cu-rv-edit" data-cu="rv-decide" data-op="clear" data-id="${esc(s.id)}">다시 추가</button>`
+                        : more ? `<button type="button" class="btn btn-ghost btn-sm cu-rv-edit" data-cu="rv-open" data-id="${esc(s.id)}" aria-expanded="${!!open}">${open ? '접기' : s.blocking ? '다른 방법' : '<span class="ui-icon ui-icon-edit" aria-hidden="true"></span> 수정'}</button>` : ''}
                 </div>
                 ${s.detail ? `<div class="cu-step-detail">${esc(s.detail)}</div>` : ''}
-                ${chosen.length ? `<div class="cu-rv-chosen text-sm">고름 · ${chosen.map(esc).join(' · ')}</div>` : ''}
+                ${chosen.length && !dropped ? `<div class="cu-rv-chosen text-sm">선택한 것: ${chosen.map(esc).join(' · ')}</div>` : ''}
                 ${s.error ? `<div class="cu-rv-error text-sm">${esc(s.error)}</div>` : ''}
-                <div class="cu-rv-buttons">${buttons}${clear}</div>
-                ${confirm}
+                ${s.blocking ? `<p class="cu-rv-why">${esc(this.cuReviewWhy(s))}</p>${main.map(o => option(o)).join('')}` : ''}
+                ${panel}
                 ${form}
             </li>`;
+    }
+
+    /** 저장을 막지 않는 것들: 옮기지 않은 것, 실행할 때 묻는 값, 창 제목, 경고. 평소엔 접어 둔다(개수는 늘 보인다). */
+    cuReviewMoreHtml(d, merged) {
+        const esc = s => this.escapeHtml(String(s ?? ''));
+        const rv = this._cuReview;
+        const left = [];
+        if ((d.excluded || []).length) left.push(`AI가 하다가 실패한 동작 ${d.excluded.length}개`);
+        if (d.folded) left.push(`AI가 화면을 보거나 다시 해 본 단계 ${d.folded}개`);
+        merged.forEach(s => left.push(`${s.label}: ${this.cuReviewWhy(s) || '다른 단계에 이미 포함되어 있습니다.'}`));
+        const inputs = this.cuReviewInputs(d);
+        const windows = d.windows || [];
+        const warnings = d.warnings || [];
+        if (!left.length && !inputs && !windows.length && !warnings.length) return '';
+        const head = `<button type="button" class="btn btn-ghost btn-sm" data-cu="rv-more" aria-expanded="${!!rv.more}">${rv.more ? '▾' : '▸'} 변환하지 않은 동작과 상세 설정${left.length ? ` (${left.length})` : ''}</button>`;
+        if (!rv.more) return `<div class="cu-rv-more">${head}</div>`;
+        const app = d.calibration?.app;
+        return `<div class="cu-rv-more">${head}
+            ${left.length ? `<h4 class="cu-rv-more-title">변환하지 않은 단계</h4><ul class="text-sm">${left.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+            ${inputs}
+            ${windows.length ? `<h4 class="cu-rv-more-title">매크로가 찾을 창</h4>
+                <p class="text-sm">매크로는 저장된 창 제목으로 창을 찾습니다. 제목에 문서 이름이 포함되어 있으면 [창 제목 수정]에서 그 부분을 삭제하세요.</p>
+                ${windows.map(w => `<div class="cu-rv-option"><button type="button" class="btn btn-ghost btn-sm" data-cu="rv-window" data-app="${esc(w.app)}">창 제목 수정</button><span class="text-sm">${esc(this.cuAppName(w.app) || '창')}${w.edited ? ' (수정함)' : ''}</span></div>`).join('')}` : ''}
+            ${d.calibration?.needed && app ? `<div class="cu-rv-option"><button type="button" class="btn btn-ghost btn-sm" data-cu="rv-calibrate" data-app="${esc(app)}">창에 다시 맞추기</button><span class="text-sm">열려 있는 ‘${esc(this.cuAppName(app))}’ 창의 크기를 측정해 클릭 위치를 맞춥니다. 창을 움직이거나 누르지 않습니다.</span></div>` : ''}
+            ${warnings.length ? `<h4 class="cu-rv-more-title">참고 사항</h4><ul class="text-sm">${warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
+        </div>`;
     }
 
     cuReviewJudgeForm(s) {
@@ -8844,19 +9500,19 @@ class ApiClient {
         // 칸 이름은 짧게, 뜻·조건은 이름에 올리면 보인다.
         return `
             <div class="cu-rv-form" data-step="${esc(s.id)}">
-                <label class="text-sm"><span${tip(human ? 'cu.q.human' : 'cu.q.prompt')}>질문</span> <input type="text" class="input-field" id="cu-rv-prompt" maxlength="300" value="${esc(f.prompt || '')}"
+                <label class="text-sm"><span${tip(human ? 'cu.q.human' : 'cu.q.prompt')}>${human ? '사용자에게 할 질문' : 'AI에게 질문 내용'}</span> <input type="text" class="input-field" id="cu-rv-prompt" maxlength="300" value="${esc(f.prompt || '')}"
                     placeholder="${human ? '예: 로그인을 마쳤나요?' : '예: 이 주문을 처리할까요?'}"></label>
-                <label class="text-sm"><span${tip('cu.q.output')}>답</span>
+                <label class="text-sm"><span${tip('cu.q.output')}>답의 종류</span>
                     <select class="input-field" id="cu-rv-output">
                         <option value="boolean"${f.output === 'boolean' ? ' selected' : ''}>예/아니오</option>
-                        <option value="choice"${f.output === 'choice' ? ' selected' : ''}>후보 고르기</option>
-                        <option value="text"${f.output === 'text' ? ' selected' : ''}>글자</option>
+                        <option value="choice"${f.output === 'choice' ? ' selected' : ''}>여러 개 중 하나 선택</option>
+                        <option value="text"${f.output === 'text' ? ' selected' : ''}>텍스트</option>
                     </select></label>
                 <div class="cu-rv-form-extra" ${f.output === 'boolean' ? 'hidden' : ''}>
-                    <label class="text-sm"><span${tip('cu.q.into')}>담을 변수</span> <input type="text" class="input-field" id="cu-rv-into" maxlength="30" value="${esc(f.into || '')}" placeholder="예: 고른_주문"></label>
-                    <label class="text-sm" ${f.output === 'choice' ? '' : 'hidden'}><span${tip('cu.q.options')}>후보</span> <textarea class="input-field" id="cu-rv-options" rows="3" placeholder="한 줄에 하나">${esc((f.options || []).join('\n'))}</textarea></label>
+                    <label class="text-sm"><span${tip('cu.q.into')}>답을 저장할 변수 이름</span> <input type="text" class="input-field" id="cu-rv-into" maxlength="30" value="${esc(f.into || '')}" placeholder="예: 선택한_주문"></label>
+                    <label class="text-sm" ${f.output === 'choice' ? '' : 'hidden'}><span${tip('cu.q.options')}>선택할 수 있는 답</span> <textarea class="input-field" id="cu-rv-options" rows="3" placeholder="한 줄에 하나">${esc((f.options || []).join('\n'))}</textarea></label>
                 </div>
-                ${human ? '' : `<label class="text-sm"><span${tip('cu.q.ask')}>물을 곳</span>
+                ${human ? '' : `<label class="text-sm"><span${tip('cu.q.ask')}>질문 대상</span>
                     <select class="input-field" id="cu-rv-ask">
                         <option value=""${!f.ask ? ' selected' : ''}>연결된 AI</option>
                         <option value="codex_cli"${f.ask === 'codex_cli' ? ' selected' : ''}>Codex(창 없이)</option>
@@ -8866,7 +9522,7 @@ class ApiClient {
                         <option value="local_ai"${f.ask === 'local_ai' ? ' selected' : ''}>PC 안 AI</option>
                     </select></label>`}
                 <div class="cu-rv-buttons">
-                    <button type="button" class="btn btn-secondary btn-sm" data-cu="rv-judge-apply" data-id="${esc(s.id)}"${tip('cu.q.apply')}>적용</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-cu="rv-judge-apply" data-id="${esc(s.id)}">질문 추가</button>
                     <button type="button" class="btn btn-ghost btn-sm" data-cu="rv-judge-cancel">취소</button>
                 </div>
             </div>`;
@@ -8880,17 +9536,18 @@ class ApiClient {
             const secret = inp.mode === 'secret' || inp.source === 'secret_like';
             const source = this.cuValueSourceText(inp.source);
             return `<li class="cu-rv-input">
-                ${inp.mode === 'literal' ? '<span class="cu-rv-label">저장할 값</span>'
+                ${inp.mode === 'literal' ? '<span class="cu-rv-label">매크로에 저장하는 텍스트</span>'
                     : `<input type="text" class="input-field cu-rv-param" data-k="${k}" maxlength="30" value="${esc(inp.name)}" aria-label="입력 이름">`}
                 <span class="text-muted text-sm">${inp.length != null ? inp.length + '자' : ''}${source ? ' · ' + esc(source) : ''}</span>
                 ${secret ? `<span class="cu-flag" data-tone="paused"${tip('cu.in.secret')} tabindex="0">비밀 입력</span>`
                     : `<span class="cu-tip-wrap"${tip('cu.in.mode')}><select class="input-field cu-rv-mode" data-k="${k}" aria-label="받는 방식">
-                        <option value="run_input"${inp.mode !== 'literal' ? ' selected' : ''}>실행 때 입력</option>
-                        <option value="literal"${inp.mode === 'literal' ? ' selected' : ''}>값 저장</option>
+                        <option value="run_input"${inp.mode !== 'literal' ? ' selected' : ''}>실행할 때마다 입력받기</option>
+                        <option value="literal"${inp.mode === 'literal' ? ' selected' : ''}>기록한 텍스트 그대로 입력</option>
                     </select></span>`}
             </li>`;
         }).join('');
-        return `<div class="cu-rv-inputs"><div class="cu-turn-head"><span${tip('cu.in.head')} tabindex="0">입력값</span></div><ul>${rows}</ul></div>`;
+        return `<div class="cu-rv-inputs"><h4 class="cu-rv-more-title">AI가 입력한 텍스트</h4>
+            <p class="text-sm">[실행할 때마다 입력받기]로 두면 매크로를 시작할 때 텍스트 입력란이 표시됩니다. 입력란의 이름은 여기서 변경합니다.</p><ul>${rows}</ul></div>`;
     }
 
     cuReviewRehearsalHtml() {
@@ -8898,8 +9555,8 @@ class ApiClient {
         if (!r) return '';
         const esc = x => this.escapeHtml(String(x ?? ''));
         const done = ['completed', 'failed', 'stopped', 'cancelled'].includes(r.status);
-        const label = { starting: '준비 중', running: '리허설 중', attention_required: '질문에 답해 주세요', completed: '✓ 리허설 끝',
-            failed: '리허설이 멈췄습니다', stopped: '멈춤' }[r.status] || r.status || '';
+        const label = { starting: '준비 중', running: '리허설 중', attention_required: '질문에 답해 주세요', completed: '✓ 리허설 완료',
+            failed: '리허설이 정지했습니다', stopped: '정지' }[r.status] || r.status || '';
         const logs = (r.logs || []).slice(-12).map(l => `<li>${esc(l.message || l.text || l.msg || l)}</li>`).join('');
         const cp = r.checkpoint;
         let ask = '';
@@ -8914,7 +9571,7 @@ class ApiClient {
         const tipRh = window.RunTips ? RunTips.attrs('cu.rh.head') : '';
         return `<div class="cu-rv-rehearsal"><div class="cu-turn-head"><span${tipRh} tabindex="0">리허설</span></div>
             <p class="text-sm"><strong>${esc(label)}</strong> ${r.failure_message ? esc(r.failure_message) : ''}
-            ${!done ? '<button type="button" class="btn btn-ghost btn-sm" data-cu="rh-stop">멈추기</button>' : ''}</p>
+            ${!done ? '<button type="button" class="btn btn-ghost btn-sm" data-cu="rh-stop">정지</button>' : ''}</p>
             ${ask}${logs ? `<ul class="cu-rv-logs">${logs}</ul>` : ''}</div>`;
     }
 
@@ -8926,35 +9583,30 @@ class ApiClient {
         const dest = sv.destination;
         const openInfo = p.destination || {};
         const forced = p.needs_sequence;
-        const tip = (key, extra) => (window.RunTips ? RunTips.attrs(key, extra) : '');
+        const made = `${(p.cycles || []).length ? `사이클 ‘${(p.cycles || []).join('’, ‘')}’` : '사이클 없음'} · 액션 ${p.actions}개${(p.conditions || []).length ? ` · 조건 ${p.conditions.length}개` : ''}`;
+        const taken = dest === 'new_file' && p.file_exists;
         return `<div class="cu-rv-save">
-            <div class="cu-turn-head">저장</div>
-            <div class="cu-rv-save-grid">
-                <span class="cu-settings-label">어디에</span>
-                <span><label class="cu-check"><input type="radio" name="cu-dest" value="open_macro" ${dest === 'open_macro' ? 'checked' : ''} ${openInfo.exists ? '' : 'disabled'}>
-                        지금 열린 매크로${openInfo.name ? ` '${esc(openInfo.name)}'` : openInfo.exists ? '(저장 안 한 매크로)' : ' - 열린 매크로 없음'}</label>
-                    <label class="cu-check" ${p.continues_page ? 'title="앞 단계 페이지에서 이어서를 고른 작업은 열린 매크로에만 넣습니다"' : ''}><input type="radio" name="cu-dest" value="new_file" ${dest === 'new_file' ? 'checked' : ''} ${p.continues_page ? 'disabled' : ''}> 새 매크로 파일</label></span>
-                <span class="cu-settings-label">무엇으로</span>
-                <span><label class="cu-check"${tip('cu.sv.cycle')}><input type="radio" name="cu-as" value="cycle" ${sv.as === 'cycle' ? 'checked' : ''}> 사이클</label>
-                    <label class="cu-check"${tip('cu.sv.action', p.as_action_ok && dest === 'open_macro' ? '' : (dest === 'new_file' ? '새 파일은 사이클로 만듭니다.' : (p.as_action_problems || [])[0] || ''))}>
-                        <input type="radio" name="cu-as" value="action" ${sv.as === 'action' ? 'checked' : ''} ${p.as_action_ok && dest === 'open_macro' ? '' : 'disabled'}> 액션</label></span>
-                <label class="cu-settings-label" for="cu-save-name">이름</label>
-                <span><input type="text" class="input-field" id="cu-save-name" maxlength="60" value="${esc(sv.name)}">
-                    ${dest === 'new_file' && p.file_exists ? '<span class="cu-flag" data-tone="error">같은 이름 파일이 있습니다 - 다른 이름을 쓰세요</span>' : ''}</span>
-                ${dest === 'open_macro' && sv.as === 'cycle' ? `<span class="cu-settings-label">실행 순서</span>
-                    <span><label class="cu-check"${tip('cu.sv.seq')}><input type="checkbox" id="cu-save-seq" ${forced || sv.seq ? 'checked' : ''} ${forced ? 'disabled' : ''}>
-                    순서 끝에 넣기${forced ? ' (꼭)' : ''}</label></span>` : ''}
-            </div>
+            <div class="cu-rv-save-title">매크로로 저장</div>
+            <label class="cu-rv-field"><span>이름</span><input type="text" class="input-field" id="cu-save-name" maxlength="60" value="${esc(sv.name)}"></label>
+            ${taken ? '<p class="cu-rv-error text-sm">같은 이름의 매크로가 이미 있습니다. 이름을 변경하세요.</p>' : ''}
+            <div class="cu-rv-field"><span>저장할 곳</span>
+                <label class="cu-check"><input type="radio" name="cu-dest" value="new_file" ${dest === 'new_file' ? 'checked' : ''} ${p.continues_page ? 'disabled' : ''}> 새 매크로 파일로 저장</label>
+                ${openInfo.exists ? `<label class="cu-check"><input type="radio" name="cu-dest" value="open_macro" ${dest === 'open_macro' ? 'checked' : ''}>
+                    ${openInfo.name ? `현재 열린 매크로 ‘${esc(openInfo.name)}’에 추가` : '지금 편집 중인 매크로에 추가'}</label>` : ''}
+                ${p.continues_page ? '<p class="text-sm text-muted">‘앞 페이지에서 이어서 하기’를 선택한 단계가 있어서 열린 매크로에만 추가할 수 있습니다.</p>' : ''}</div>
+            ${dest === 'open_macro' ? `<div class="cu-rv-field"><span>추가 방법</span>
+                <label class="cu-check"><input type="radio" name="cu-as" value="cycle" ${sv.as === 'cycle' ? 'checked' : ''}> 새 사이클로 추가</label>
+                ${p.as_action_ok ? `<label class="cu-check"><input type="radio" name="cu-as" value="action" ${sv.as === 'action' ? 'checked' : ''}> 액션 목록에만 추가</label>` : ''}
+                ${sv.as === 'cycle' ? `<label class="cu-check"><input type="checkbox" id="cu-save-seq" ${forced || sv.seq ? 'checked' : ''} ${forced ? 'disabled' : ''}> 전체 실행 순서의 맨 끝에도 추가${forced ? ' (이 작업은 반드시 추가해야 합니다)' : ''}</label>` : ''}</div>` : ''}
             <ul class="cu-rv-save-list text-sm">
-                <li>사이클: ${esc((p.cycles || []).join(', ') || '없음')} · 액션 ${p.actions} · 판단·대기 조건 ${(p.conditions || []).length}</li>
-                ${(p.inputs || []).length ? `<li>실행 입력: ${esc(p.inputs.map(i => i.name + (i.type === 'secret' ? '(비밀)' : '')).join(', '))}</li>` : ''}
-                ${(p.windows || []).map(w => `<li>창 안에서: '${esc(w.title)}'${w.process ? ' · ' + esc(w.process) : ''}</li>`).join('')}
+                <li>생성되는 항목: ${esc(made)}</li>
+                ${(p.inputs || []).length ? `<li>매크로를 시작할 때 입력받는 값: ${esc(p.inputs.map(i => i.name + (i.type === 'secret' ? '(비밀)' : '')).join(', '))}</li>` : ''}
+                ${(p.windows || []).map(w => `<li>실행하기 전에 열어 둘 창: ‘${esc(w.title)}’</li>`).join('')}
                 ${(p.warnings || []).slice(0, 5).map(w => `<li class="text-muted">${esc(w)}</li>`).join('')}
-                ${this._cuReview.rehearsal?.status === 'completed' ? '' : `<li class="text-muted"><span${tip('cu.sv.norehearsal')} tabindex="0">리허설 안 함</span></li>`}
             </ul>
             <div class="cu-rv-buttons">
-                <button type="button" class="btn btn-ghost btn-sm" data-cu="sv-cancel">취소</button>
-                <span class="cu-tip-wrap"${tip('cu.sv.create')}><button type="button" class="btn btn-primary btn-sm" data-cu="sv-create" ${dest === 'new_file' && p.file_exists ? 'disabled' : ''}>만들기</button></span>
+                <button type="button" class="btn btn-primary" data-cu="sv-create" ${taken ? 'disabled' : ''}>저장</button>
+                <button type="button" class="btn btn-ghost" data-cu="sv-cancel">취소</button>
             </div></div>`;
     }
 
@@ -8973,15 +9625,28 @@ class ApiClient {
         }
         if (act === 'rv-drop-unconv') {
             const res = await this.cuReviewCall('review/drop-unconvertible', {});
-            if (res) this.showToast(`변환 불가 단계 ${res.dropped}개를 뺐습니다. 되돌리기로 하나씩 살릴 수 있습니다.`);
+            if (res) this.showToast(`단계 ${res.dropped}개를 제외했습니다. 복원하려면 그 단계의 [다시 추가]나 화면 맨 위의 [↩ 실행 취소]를 누르세요.`);
             return true;
         }
-        if (act === 'rv-next') {
-            const row = document.querySelector('#cu-analysis .cu-rv-row.is-blocking');
-            row?.scrollIntoView({ block: 'center' }); row?.querySelector('button')?.focus();
+        if (act === 'rv-accept-positions') { await this.cuReviewCall('review/accept-positions', {}); return true; }
+        if (act === 'rv-next' || act === 'rv-jump') {
+            const rows = [...document.querySelectorAll('#cu-analysis .cu-rv-row')];
+            const row = act === 'rv-jump' ? rows.find(x => x.dataset.step === id) : rows.find(x => x.classList.contains('is-blocking'));
+            row?.scrollIntoView({ block: 'center' });
+            row?.querySelector('.cu-rv-option button')?.focus({ preventScroll: true });
             return true;
         }
-        if (act === 'rv-calibrate') { await this.cuReviewCall('review/calibrate', { app: el.dataset.app }); return true; }
+        if (act === 'rv-open') {
+            if (rv.open.has(id)) rv.open.delete(id); else rv.open.add(id);
+            this.cuRenderAnalysis();
+            return true;
+        }
+        if (act === 'rv-more') { rv.more = !rv.more; this.cuRenderAnalysis(); return true; }
+        if (act === 'rv-calibrate') {
+            const res = await this.cuReviewCall('review/calibrate', { app: el.dataset.app });
+            if (res) { rv.fitted = true; this.cuRenderAnalysis(); }
+            return true;
+        }
         if (act === 'rv-window') { await this.cuReviewWindowTitle(el.dataset.app); return true; }
         if (act === 'rv-decide') { await this.cuReviewDecide(id, el.dataset.op); return true; }
         if (act === 'rv-judge-cancel') { rv.form = null; this.cuRenderAnalysis(); return true; }
@@ -9018,28 +9683,30 @@ class ApiClient {
         if (op === 'agent' || op === 'human') {
             const j = step?.decision?.judge && step.decision.judge.as === op ? step.decision.judge : {};
             const human = step.role === 'human';
-            rv.form = { stepId, as: op, prompt: j.prompt || (human ? '이 자리에서 사람이 할 일을 마쳤나요?' : ''), output: j.output || 'boolean',
+            rv.form = { stepId, as: op, prompt: j.prompt || (human ? '직접 할 작업을 완료했나요?' : ''), output: j.output || 'boolean',
                 into: j.into || '', options: j.options || [],
-                ask: j.ask || (!human && !step?.decision?.judge ? await this.defaultJudgeAsk() : '') };
+                ask: j.ask || '' };
             this.cuRenderAnalysis();
             document.getElementById('cu-rv-prompt')?.focus();
+            // 바로 답할 수 있는 AI는 창을 연 뒤에 찾는다. 처음 찾을 때는 몇 초 걸린다. 사용자에게 묻는 질문에는 필요 없다.
+            if (op === 'agent' && !human && !step?.decision?.judge) this.cuReviewFillAsk(rv.form);
             return null;
         }
         if (op === 'launch' || op === 'goto' || op === 'start_url') {
-            const value = await this.promptInput({ title: op === 'launch' ? '실행 경로 지정' : '시작 주소 지정',
-                label: op === 'launch' ? '프로그램 경로' : '주소(http/https)', value: step?.decision?.[op] || '',
-                placeholder: op === 'launch' ? 'C:\\Windows\\notepad.exe' : 'https://', okText: '지정',
-                message: op === 'launch' ? '기록에는 앱 이름만 있고 실행 경로가 없습니다. 이 경로의 프로그램을 실행하는 단계가 됩니다.'
-                    : op === 'start_url' ? 'RUNNIVE 브라우저는 빈 페이지에서 시작합니다. 이 단계 앞에서 이 주소를 먼저 엽니다.' : '' });
+            const value = await this.promptInput({ title: op === 'launch' ? '프로그램 위치 입력' : '웹 주소 입력',
+                label: op === 'launch' ? '프로그램 파일 위치' : '웹 주소', value: step?.decision?.[op] || '',
+                placeholder: op === 'launch' ? 'C:\\Windows\\notepad.exe' : 'https://', okText: '추가',
+                message: op === 'launch' ? '여기에 입력한 프로그램을 켜는 단계가 됩니다. 예: C:\\Windows\\notepad.exe'
+                    : op === 'start_url' ? '이 단계를 하기 전에 RUNNIVE 브라우저가 이 주소를 엽니다.' : '' });
             if (!value) return null;
             if (op === 'start_url') delete base.continue_page;      // 둘 중 하나만
             return this.cuReviewCall('review/decision', { step_id: stepId, decision: { ...base, [op]: value } });
         }
         if (op === 'dialog_title' || op === 'check_file') {
             const dialog = op === 'dialog_title';
-            const value = await this.promptInput({ title: dialog ? '대화 상자 제목 지정' : '결과 파일 확인', label: dialog ? '대화 상자 창 제목' : '생겨야 하는 파일 경로',
-                value: step?.decision?.[op] || '', placeholder: dialog ? '다른 이름으로 저장' : 'C:\\폴더\\결과.txt', okText: '지정',
-                message: dialog ? '재생 때 이 제목의 창을 찾아 그 안을 누릅니다. 먼저 앱 창을 보정하세요.' : '이 동작 뒤 5초 안에 파일이 없으면 매크로를 실패로 멈춥니다.' });
+            const value = await this.promptInput({ title: dialog ? '누를 창 제목 입력' : '파일이 생겼는지 확인하기', label: dialog ? '창 제목' : '생겨야 하는 파일의 위치',
+                value: step?.decision?.[op] || '', placeholder: dialog ? '다른 이름으로 저장' : 'C:\\폴더\\결과.txt', okText: '추가',
+                message: dialog ? '매크로가 이 제목의 창을 찾아 창 안을 클릭합니다.' : '이 단계 뒤 5초 안에 이 파일이 생기지 않으면 매크로가 정지합니다.' });
             if (!value) return null;
             return this.cuReviewCall('review/decision', { step_id: stepId, decision: { ...base, [op]: value } });
         }
@@ -9047,12 +9714,65 @@ class ApiClient {
             const a = this._cuAnalysis;
             const cmd = await this.post(`cu/records/${encodeURIComponent(a.record_id)}/review/reveal`, { step_id: stepId, what: 'command' });
             if (!cmd || cmd.status === 'error') { await this.reportRequestFailure(cmd, '명령을 읽지 못했습니다'); return null; }
-            const ok = await this.confirmDialog(`AI가 돌린 명령입니다. 이대로 RUNNIVE 셸 단계(${cmd.shell === 'cmd' ? 'CMD' : 'Windows PowerShell'})가 되어 매크로에 저장됩니다.\n\n${cmd.command}${cmd.cwd ? `\n\n작업 폴더: ${cmd.cwd}` : ''}\n\n파일을 지우거나 보내는 명령인지 꼭 확인하세요. 리허설에서는 실행되지 않습니다.`,
-                { title: '명령을 셸 단계로', okText: '이 명령을 쓰기' });
+            const info = step?.shell || {};
+            const notes = ['AI가 실행한 명령이나 수정한 파일입니다. [이 내용 추가]를 누르면 아래 내용이 매크로에 그대로 저장됩니다.'];
+            if (info.danger) notes.push(`되돌릴 수 없는 것으로 보이는 동작이 ${info.danger}개 있습니다. 실행할 때 그 앞에서 먼저 확인합니다.`);
+            if (info.rest) notes.push(`이 단계에 함께 있던 변환 불가 동작 ${info.rest}개는 매크로에 추가하지 않습니다.`);
+            const ok = await this.confirmDialog(`${notes.join('\n')}\n\n${cmd.command}\n\n파일을 삭제하거나 외부로 전송하는 내용이 있는지 반드시 확인하세요. 리허설에서는 실행되지 않습니다.`,
+                { title: '내용 보고 추가', okText: '이 내용 추가' });
             if (!ok) return null;
-            return this.cuReviewCall('review/decision', { step_id: stepId, decision: { ...base, shell: true } });
+            return this.cuReviewCall('review/decision', { step_id: stepId,
+                decision: { ...base, keep: undefined, shell: cmd.seen, ...(info.rest ? { rest: 'drop' } : {}) } });
+        }
+        if (op === 'reask') {
+            // 시킬 글의 초안을 보여 주고, 사람이 고친 글로만 단계가 된다(명령·파일의 '내용 보고 쓰기…'와 같은 원칙).
+            const a = this._cuAnalysis;
+            const draft = await this.post(`cu/records/${encodeURIComponent(a.record_id)}/review/reveal`, { step_id: stepId, what: 'reask' });
+            if (!draft || draft.status === 'error') { await this.reportRequestFailure(draft, '초안을 읽지 못했습니다'); return null; }
+            const was = step?.decision?.reask || {};
+            const picked = await this.cuReaskDialog({ text: was.text || draft.text, ai: was.ai || draft.ai,
+                folder: was.folder || draft.folder, edits: was.edits === true });
+            if (!picked) return null;
+            return this.cuReviewCall('review/decision', { step_id: stepId, decision: { reask: { ...picked, seen: draft.seen } } });
         }
         return null;
+    }
+
+    /** '다시 시키기…' 창: AI·글·폴더·파일 고치기. 확인을 누르면 고친 값, 취소면 null. */
+    cuReaskDialog(init) {
+        return new Promise(resolve => {
+            const modal = document.getElementById('cu-reask-modal');
+            const $ = id => document.getElementById(id);
+            $('cu-reask-ai').value = init.ai === 'codex_cli' ? 'codex_cli' : 'claude_cli';
+            $('cu-reask-text').value = init.text || '';
+            $('cu-reask-folder').value = init.folder || '';
+            $('cu-reask-edits').checked = !!init.edits;
+            const done = value => {
+                modal.style.display = 'none';
+                $('cu-reask-ok').onclick = $('cu-reask-cancel').onclick = null;
+                resolve(value);
+            };
+            $('cu-reask-cancel').onclick = () => done(null);
+            $('cu-reask-ok').onclick = () => {
+                const text = $('cu-reask-text').value.trim();
+                const folder = $('cu-reask-folder').value.trim();
+                if (!text || !folder) { $('cu-reask-text').focus(); return; }
+                done({ text, folder, ai: $('cu-reask-ai').value, edits: $('cu-reask-edits').checked });
+            };
+            modal.style.display = 'flex';
+            $('cu-reask-text').focus();
+        });
+    }
+
+    cuReviewFillAsk(form) {
+        document.getElementById('cu-rv-ask')?.addEventListener('change', () => { form.asked = true; }, { once: true });
+        form.finding = this.defaultJudgeAsk().then(ask => {
+            this.cuReviewKeepForm();
+            if (form.asked || form.ask) return;             // 그사이 직접 골랐다
+            form.ask = ask;
+            const select = document.getElementById('cu-rv-ask');
+            if (select && this._cuReview?.form === form) select.value = ask;
+        }).catch(() => {});
     }
 
     cuReviewKeepForm() {
@@ -9069,6 +9789,9 @@ class ApiClient {
         const rv = this._cuReview;
         this.cuReviewKeepForm();
         const f = rv.form;
+        await f.finding;
+        if (rv.form !== f) return;                          // 기다리는 동안 취소했다
+        this.cuReviewKeepForm();
         f.output = document.getElementById('cu-rv-output')?.value || f.output;
         const judge = { as: f.as, prompt: f.prompt, output: f.output };
         if (f.as === 'agent' && f.ask) judge.ask = f.ask;
@@ -9104,7 +9827,7 @@ class ApiClient {
         const info = await this.post(`cu/records/${encodeURIComponent(a.record_id)}/review/reveal`, { step_id: step.id, what: 'window' });
         if (!info || info.status === 'error') { await this.reportRequestFailure(info, '창 제목을 읽지 못했습니다'); return; }
         const value = await this.promptInput({ title: '저장될 창 제목', label: '창 제목(일부만 있어도 찾습니다)', value: info.title || '',
-            okText: '바꾸기', message: '실행할 때 이 글자가 들어 있는 창을 찾습니다. 문서 이름처럼 바뀌는 부분은 지우세요. 비우면 기록의 제목으로 돌아갑니다.' });
+            okText: '변경', message: '실행할 때 이 텍스트가 포함된 창을 찾습니다. 문서 이름처럼 변경되는 부분은 삭제하세요. 입력하지 않으면 기록의 제목을 사용합니다.' });
         if (value === null) return;
         await this.cuReviewCall('review/window-title', { app, title: value });
     }
@@ -9157,8 +9880,11 @@ class ApiClient {
         const a = this._cuAnalysis;
         const rv = this._cuReview;
         const useName = name ?? rv.save?.name ?? rv.data.default_name;
-        const preview = await this.post(`cu/records/${encodeURIComponent(a.record_id)}/review/preview`,
-            { select: this.cuReviewSelectBody(), name: useName });
+        const ask = title => this.post(`cu/records/${encodeURIComponent(a.record_id)}/review/preview`,
+            { select: this.cuReviewSelectBody(), name: title });
+        let preview = await ask(useName);
+        // 처음 열 때 같은 이름의 매크로가 이미 있으면 뒤에 번호를 붙여 둔다 - 열자마자 저장이 막혀 있지 않게.
+        for (let n = 2; name === undefined && !rv.save && preview?.file_exists && n < 30; n++) preview = await ask(`${useName.slice(0, 56)} ${n}`);
         if (!preview || preview.status === 'error') { await this.reportRequestFailure(preview, '저장 내용을 만들지 못했습니다'); return; }
         const defaultDest = preview.destination?.default || 'new_file';
         rv.save = { preview, name: preview.name, destination: dest || rv.save?.destination || defaultDest,
@@ -9168,6 +9894,7 @@ class ApiClient {
         if (rv.save.as === 'action' && (!preview.as_action_ok || rv.save.destination !== 'open_macro')) rv.save.as = 'cycle';
         this.cuRenderAnalysis();
         document.querySelector('#cu-analysis .cu-rv-save')?.scrollIntoView({ block: 'nearest' });
+        if (name === undefined) document.getElementById('cu-save-name')?.focus({ preventScroll: true });
     }
 
     /** 검토 화면의 입력 칸 바뀜(판단 형식·입력 이름·받는 방식·저장 칸) - 다시 그려도 잃지 않게 한 곳에서 받는다. */
@@ -9191,28 +9918,47 @@ class ApiClient {
         if (target.name === 'cu-dest') await this.cuReviewOpenSave(sv.name, target.value);
         else if (target.name === 'cu-as') { sv.as = target.value; this.cuRenderAnalysis(); }
         else if (target.id === 'cu-save-seq') sv.seq = target.checked;
-        else if (target.id === 'cu-save-name') await this.cuReviewOpenSave(target.value);
+        else if (target.id === 'cu-save-name') {
+            // [저장]을 누르느라 이름 칸을 벗어났다: 여기서 다시 그리면 누르던 버튼이 사라진다. cuReviewCreate가 바뀐 이름을 확인한다.
+            if (document.querySelector('[data-cu="sv-create"]:active')) return;
+            await this.cuReviewOpenSave(target.value);
+        }
     }
 
     async cuReviewCreate() {
         const a = this._cuAnalysis;
         const rv = this._cuReview;
-        const sv = rv.save;
-        const name = document.getElementById('cu-save-name')?.value || sv.name;
-        if (name !== sv.name) { await this.cuReviewOpenSave(name); return; }       // 이름이 바뀌면 내용을 다시 확인한 뒤
+        let sv = rv.save;
+        if (rv.creating) return;                            // 두 번 누름
+        rv.creating = true;
+        try {
+            const name = document.getElementById('cu-save-name')?.value || sv.name;
+            if (name !== sv.name) {
+                // 이름을 바꾸고 바로 저장: 바뀐 이름으로 다시 확인하고, 새로 알릴 것이 없으면 이어서 저장한다.
+                const was = sv;
+                await this.cuReviewOpenSave(name);
+                sv = rv.save;
+                if (this._cuReview !== rv || !sv || sv === was) return;
+                const told = new Set(was.preview.warnings || []);
+                if ((sv.destination === 'new_file' && sv.preview.file_exists) || sv.destination !== was.destination || sv.as !== was.as
+                    || (sv.preview.warnings || []).some(w => !told.has(w))) return;
+            }
+            await this.cuReviewPromote(a, rv, sv);
+        } finally { rv.creating = false; }
+    }
+
+    async cuReviewPromote(a, rv, sv) {
         const res = await this.post('cu/review/promote', {
             record_id: a.record_id, select: this.cuReviewSelectBody(), name: sv.name, as: sv.as, destination: sv.destination,
             add_to_sequence: !!(sv.preview.needs_sequence || sv.seq), preview_token: sv.preview.preview_token });
         if (!res || res.status === 'error') { await this.reportRequestFailure(res, '만들지 못했습니다'); return; }
-        if (res.destination === 'new_file') {
-            this.showToast(`새 매크로 '${res.file}'를 만들었습니다. 파일 목록에서 열 수 있습니다.`);
-        } else {
-            const what = res.as === 'action' ? `액션 ${res.created.actions.length}개` : `사이클 '${res.created.cycles.join("', '")}'`;
-            this.showToast(`${what}를 열린 매크로에 넣었습니다. 💾 저장해야 파일에 남습니다. 실행 취소로 되돌릴 수 있습니다.`);
-        }
+        const done = res.destination === 'new_file' ? { file: res.file }
+            : { what: res.as === 'action' ? `액션 ${res.created.actions.length}개` : `사이클 ‘${res.created.cycles.join('’, ‘')}’` };
         this._cuReview = null;
         this.cuStopRehearsalPoll();
         await this.cuOpenTasks(a.record_id);
+        this._cuDone = done;
+        this.cuRenderAnalysis();
     }
 
     /** AI 판단 조건의 답 형식 한 줄 요약(목록·관리 화면이 같이 쓴다). */
@@ -9220,14 +9966,14 @@ class ApiClient {
         const out = cond.agent_output?.type ? cond.agent_output : { type: 'boolean' };
         const into = out.into ? ` → \${${out.into}}` : '';
         const ask = Array.isArray(cond.agent_executors) ? cond.agent_executors.join(',') : '';
-        const who = ask === 'human' ? ' · 사람에게'
+        const who = ask === 'human' ? ' · 사용자에게'
             : ask === 'connected_agent' ? ' · AI에게만'
             : ask.startsWith('claude_cli') ? ' · Claude Code(창 없이)'
             : ask.startsWith('codex_cli') ? ' · Codex(창 없이)'
             : ask.startsWith('local_ai') ? ' · PC 안 AI' : '';
         if (out.type === 'choice') return `후보 ${(out.options || []).length}개 중 하나${into}${who}`;
         if (out.type === 'number') return `숫자${into}${who}`;
-        if (out.type === 'text') return `글자${into}${who}`;
+        if (out.type === 'text') return `텍스트${into}${who}`;
         const choices = Array.isArray(cond.agent_choices) && cond.agent_choices.length ? cond.agent_choices : ['예', '아니오'];
         return `${choices.join(' / ')}${into}${who}`;
     }
@@ -9298,7 +10044,7 @@ class ApiClient {
         if (type === 'number') {
             // 빈 칸이나 숫자가 아닌 글자는 숫자로 바꿔 보내지 않는다 - 서버도 같은 규칙으로 거절한다.
             if (input.value.trim() === '' || !Number.isFinite(Number(input.value))) {
-                this._showJudgmentError('숫자를 적어 주세요.');
+                this._showJudgmentError('숫자를 입력해 주세요.');
                 return;
             }
             this.answerJudgment(Number(input.value), false);
@@ -9393,10 +10139,10 @@ class ApiClient {
         // 등록은 살아 있는데 AI가 도구를 못 보고 우회하는 중. 겉으로는 "AI가 느리다"로만
         // 보이므로 여기서 말해주지 않으면 사용자가 원인을 알 방법이 없다.
         if (client.bypassing_mcp) {
-            return { text: 'AI가 RUNNIVE 도구를 못 보고 있습니다 · AI 앱에서 확인하세요', css: 'error' };
+            return { text: 'AI가 RUNNIVE 도구를 인식하지 못했습니다 · AI 앱에서 확인하세요', css: 'error' };
         }
         if (client.stale_bridge) {
-            return { text: `옛 버전의 RUNNIVE 연결 · ${this._agentRestartHint(client)}`, css: 'error' };
+            return { text: `이전 버전의 RUNNIVE 연결 · ${this._agentRestartHint(client)}`, css: 'error' };
         }
         // 여기서부터는 "설정이 됐는가"(state)와 "지금 켜져 있는가"(bridge_online)를 나눠 읽는다.
         // 하나로 묶었을 때는 17시간 전에 끊긴 연결도 초록불이었다.
@@ -9412,7 +10158,7 @@ class ApiClient {
             // 브리지가 살아 있는 것과 AI가 실제로 Ornel을 쓴 것은 다르다. 둘 다 보여준다.
             const used = this._agentLastSeen(client.last_used_seconds);
             return {
-                text: used ? `사용 가능 · 마지막 사용 ${used}` : '사용 가능 · 아직 쓴 적 없음',
+                text: used ? `사용 가능 · 마지막 사용 ${used}` : '사용 가능 · 아직 사용한 적 없음',
                 css: 'connected',
             };
         }
@@ -9467,12 +10213,12 @@ class ApiClient {
         // 체크마다 한 줄 설명 - 말풍선이 없어 무엇을 끄는지 짐작했다(2026-11-23 17차 a).
         const permissionTips = {
             read: '저장된 매크로를 찾고 내용을 읽습니다.',
-            author: '매크로를 새로 만들거나 고칩니다. 저장할 때 묻는지는 아래 \'AI가 매크로를 저장·수정할 때\'에서 정합니다.',
-            run: '매크로를 돌립니다. 처음 돌리는 매크로는 이 화면에서 한 번 허락해야 합니다.',
-            capture: '화면을 봅니다. 꺼 두면 AI가 처음 보려 할 때 이 화면에서 묻습니다.',
-            record: '마우스·키보드 녹화를 시작합니다(시작할 때마다 묻습니다).',
-            usage: 'AI가 쓴 양(토큰)을 📊 AI 활동에 남깁니다.',
-            recovery: '실패를 고친 방법을 저장해 다음에 다시 씁니다.',
+            author: '매크로를 새로 만들거나 수정합니다. 저장할 때 확인하는지는 아래 \'AI가 매크로를 저장·수정할 때\'에서 정합니다.',
+            run: '매크로를 실행합니다. 처음 실행하는 매크로는 이 화면에서 한 번 승인해야 합니다.',
+            capture: '화면을 봅니다. 꺼 두면 AI가 화면을 처음 요청할 때 이 앱에서 승인 여부를 확인합니다.',
+            record: '마우스·키보드 녹화를 시작합니다(시작할 때마다 확인합니다). 녹화를 매크로에 저장하려면 매크로 만들기·수정도 켜야 합니다.',
+            usage: 'AI가 사용한 토큰을 📊 AI 활동에 저장합니다.',
+            recovery: '실패를 수정한 방법을 저장하고 찾습니다. 저장한 방법을 매크로에 적용하려면 매크로 만들기·수정도 켜야 합니다.',
         };
         const html = this._agentConnectionData.map(client => {
             const state = this._agentStatus(client);
@@ -9484,7 +10230,7 @@ class ApiClient {
             `).join('');
             // 연결 전에는 '연결하면 이 권한으로 시작'을 적는다 - 예전엔 전부 꺼진 체크라 먼저 켜야 하는 줄 알았다(17차 a).
             const permissionNote = client.configured ? ''
-                : '<p class="text-muted text-sm agent-permission-note">연결하면 체크된 권한으로 시작합니다(🖼 화면 확인은 AI가 처음 화면을 보려 할 때 묻고 켭니다). 미리 바꿔 두면 바로 저장되고 연결할 때 그대로 씁니다.</p>';
+                : '<p class="text-muted text-sm agent-permission-note">연결하면 체크된 권한으로 시작합니다(🖼 화면 확인은 AI가 처음 화면을 보려 할 때 확인하고 켭니다). 미리 변경해 두면 바로 저장되고 연결할 때 그대로 사용합니다.</p>';
             const primary = client.configured
                 ? `<button class="btn btn-secondary text-sm" onclick="api.testAgentConnection(${jsq(client.client_id)})">연결 확인</button>
                    <button class="btn btn-secondary text-sm" onclick="api.disconnectAgent(${jsq(client.client_id)})">연결 해제</button>`
@@ -9523,20 +10269,20 @@ class ApiClient {
         const parts = [];
         if (k.locked) {
             parts.push(`<span class="status-pill" data-state="error"><span class="status-dot"></span>잠김</span>`
-                + ` <span class="text-sm">🛑 전부 끊기로 잠갔습니다. Ornel.exe --agent 같은 명령줄 연결이 막혀 있습니다.</span>`
+                + ` <span class="text-sm">🛑 전체 연결 해제로 잠갔습니다. Ornel.exe --agent 같은 명령줄 연결이 차단돼 있습니다.</span>`
                 + ` <button class="btn btn-secondary text-sm" onclick="api.updateLocalKey({ unlock: true })">다시 열기</button>`);
         }
         if (k.capture) {
-            parts.push(`<span class="text-sm">🖼 화면 보기 허락됨</span>`
-                + ` <button class="btn btn-ghost text-sm" onclick="api.updateLocalKey({ capture: false })">거두기</button>`);
+            parts.push(`<span class="text-sm">🖼 화면 보기 승인됨</span>`
+                + ` <button class="btn btn-ghost text-sm" onclick="api.updateLocalKey({ capture: false })">허용 취소</button>`);
         }
         return `<div class="agent-connection-row" style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:var(--space-3);">`
-            + `<b class="text-sm">🔑 명령줄 열쇠</b> ${parts.join(' ')}</div>`;
+            + `<b class="text-sm">🔑 명령줄 연결 키</b> ${parts.join(' ')}</div>`;
     }
 
     async updateLocalKey(change) {
         const res = await this.post('settings/local-key', change);
-        if (!res || res.status !== 'ok') { await this.reportRequestFailure(res, '명령줄 열쇠를 바꾸지 못했습니다'); return; }
+        if (!res || res.status !== 'ok') { await this.reportRequestFailure(res, '명령줄 연결 키를 변경하지 못했습니다'); return; }
         this._localKeyState = res.local_key;
         this.renderAgentConnections();
     }
@@ -9545,11 +10291,11 @@ class ApiClient {
      *  폐기하고, 그 순간 도는 AI 실행이 있으면 함께 정지한다(서버가 처리한다). */
     async disconnectAllAgents() {
         const okay = await this.confirmDialog(
-            '연결된 모든 AI 앱의 연결을 즉시 끊습니다. 실행 중인 매크로, AI가 요청한 녹화(녹화한 내용은 버림), AI 브라우저 작업도 함께 끝냅니다. AI 앱은 다시 연결해야 쓸 수 있습니다.\n\n'
+            '연결된 모든 AI 앱의 연결을 즉시 해제합니다. 실행 중인 매크로, AI가 요청한 녹화(녹화한 내용은 삭제), AI 브라우저 작업도 함께 종료합니다. AI 앱은 다시 연결해야 사용할 수 있습니다.\n\n'
             // 도움말에만 있어 찾아야 알았다(2026-11-23 17차 a).
-            + '• 이미 허락해 둔 매크로 목록은 남습니다. 지우려면 아래 \'허락한 매크로 실행\'에서 철회하세요.\n'
-            + '• 이 PC의 명령줄 열쇠(Ornel.exe --agent)도 잠급니다. 다시 쓰려면 이 화면에서 \'다시 열기\'를 누르세요. 해당 AI 앱도 직접 꺼 주세요.',
-            { title: 'AI 연결 전부 끊기', okText: '전부 끊기', danger: true }
+            + '• 이미 승인한 매크로 목록은 유지됩니다. 삭제하려면 아래 \'승인한 매크로 실행\'에서 철회하세요.\n'
+            + '• 이 PC의 명령줄 연결 키(Ornel.exe --agent)도 잠급니다. 다시 사용하려면 이 화면에서 \'다시 열기\'를 누르세요. 해당 AI 앱도 직접 꺼 주세요.',
+            { title: '모든 AI 연결 해제', okText: '전체 연결 해제', danger: true }
         );
         if (!okay) return;
         const result = await this.post('settings/agent-connections/disconnect-all');
@@ -9565,16 +10311,16 @@ class ApiClient {
         const failed = Array.isArray(result?.failed) ? result.failed : [];
         const tail = failed.length
             ? `\n\n다만 ${failed.length}곳은 AI 앱 설정 파일을 정리하지 못했습니다`
-              + '(연결 키는 폐기됐으므로 접속은 이미 막혔습니다):\n'
+              + '(연결 키는 폐기됐으므로 접속은 이미 차단됐습니다):\n'
               + failed.map(item => `· ${item.client_id}: ${item.message}`).join('\n')
             : '';
         await this.notify(
             (count > 0
-                ? `AI 연결 ${count}개를 끊었습니다.` + (result.stopped_run ? ' 실행 중이던 매크로도 정지했습니다.' : '')
+                ? `AI 연결 ${count}개를 해제했습니다.` + (result.stopped_run ? ' 실행 중이던 매크로도 정지했습니다.' : '')
                   + (result.dropped_recording ? ' AI가 요청한 녹화를 버렸습니다.' : '')
-                  + (result.stopped_browser ? ' AI 브라우저 작업을 끝냈습니다.' : '')
+                  + (result.stopped_browser ? ' AI 브라우저 작업을 종료했습니다.' : '')
                 : '끊을 연결이 없었습니다.') + tail,
-            'AI 연결 전부 끊기'
+            '모든 AI 연결 해제'
         );
     }
 
@@ -9587,7 +10333,7 @@ class ApiClient {
         if (!root) return;
         const approvals = data?.approvals || [];
         if (approvals.length === 0) {
-            root.innerHTML = '<p class="text-muted text-sm">아직 허락한 매크로가 없습니다.</p>';
+            root.innerHTML = '<p class="text-muted text-sm">아직 승인한 매크로가 없습니다.</p>';
             return;
         }
         approvals.sort((a, b) => (b.approved_at || 0) - (a.approved_at || 0));
@@ -9605,7 +10351,7 @@ class ApiClient {
                         <div>
                             <b>${esc(item.macro)}</b>
                             <div class="text-muted text-sm">
-                                ${esc(item.connection || '알 수 없음')}의 요청 · ${날짜} 허락 · 지문 ${esc(지문)}
+                                ${esc(item.connection || '알 수 없음')}의 요청 · ${날짜} 승인 · 지문 ${esc(지문)}
                             </div>
                         </div>
                     </div>
@@ -9682,7 +10428,7 @@ class ApiClient {
         if (!bar) return;
         if (!skills || skills.status !== 'ok') { bar.innerHTML = ''; return; }
         const keep = this._agentSkillTargets || {};
-        bar.innerHTML = `<span class="text-muted">AI 앱에 알려 두면 해당 작업을 요청받을 때 화면을 다시 조작하지 않고 RUNNIVE 작업을 부릅니다. 알려 둘 앱:</span>
+        bar.innerHTML = `<span class="text-muted">AI 앱에 등록하면 해당 작업을 요청받을 때 화면을 다시 조작하지 않고 RUNNIVE 작업을 실행합니다. 등록할 앱:</span>
             ${skills.targets.map(t => `<label class="cu-check" style="margin-left:8px;" ${t.available ? '' : 'title="이 PC에서 찾지 못했습니다"'}>
                 <input type="checkbox" data-skill-target="${esc(t.key)}" ${t.available && keep[t.key] !== false ? 'checked' : ''} ${t.available ? '' : 'disabled'}
                     onchange="api._agentSkillTargets = { ...(api._agentSkillTargets || {}), [this.dataset.skillTarget]: this.checked }">
@@ -9694,18 +10440,18 @@ class ApiClient {
         this._agentSkillOrphans = orphans;
         if (orphans.length) {
             bar.innerHTML += `<div style="margin-top:var(--space-1); color:var(--st-paused);">⚠ 없어진 작업의 설명서 ${orphans.length}개가 AI 앱에 남아 있습니다(AI가 없는 작업을 부를 수 있습니다).
-                <button class="btn btn-ghost btn-sm" onclick="api.agentSkillRemoveOrphans()">남은 설명서 지우기</button></div>`;
+                <button class="btn btn-ghost btn-sm" onclick="api.agentSkillRemoveOrphans()">남은 설명서 삭제</button></div>`;
         }
     }
 
     async agentSkillRemoveOrphans() {
         const ids = this._agentSkillOrphans || [];
         if (!ids.length) return;
-        const ok = await this.confirmDialog(`RUNNIVE에서 없어진 작업 ${ids.length}개의 설명서를 Claude Code·Codex 설명서 폴더에서 지웁니다(휴지통으로 이동).`,
-            { title: '남은 설명서 지우기', okText: '지우기' });
+        const ok = await this.confirmDialog(`RUNNIVE에서 없어진 작업 ${ids.length}개의 설명서를 Claude Code·Codex 설명서 폴더에서 삭제합니다(휴지통으로 이동).`,
+            { title: '남은 설명서 삭제', okText: '삭제' });
         if (!ok) return;
         const res = await this.post('settings/agent-skills/uninstall', { workflow_ids: ids, targets: ['claude_code', 'codex'] });
-        if (!res || res.status === 'error') { await this.reportRequestFailure(res, '지우지 못했습니다'); return; }
+        if (!res || res.status === 'error') { await this.reportRequestFailure(res, '삭제하지 못했습니다'); return; }
         await this.loadAgentLibrary();
     }
 
@@ -9724,25 +10470,25 @@ class ApiClient {
 
     async agentSkillInstall(id) {
         const targets = this._agentSkillChosenTargets();
-        if (!targets.length) { this.showToast('알려 둘 AI 앱(Claude Code·Codex)을 위에서 골라 주세요.'); return; }
+        if (!targets.length) { this.showToast('알려 둘 AI 앱(Claude Code·Codex)을 위에서 선택해 주세요.'); return; }
         const pv = await this.post('settings/agent-skills/preview', { workflow_id: id });
         if (!pv || pv.status === 'error') { await this.reportRequestFailure(pv, '설명서를 만들지 못했습니다'); return; }
-        const ok = await this.confirmDialog(`아래 설명서를 고른 AI 앱의 설명서 폴더에 저장합니다. AI는 이 글을 보고 작업을 언제, 어떻게 부를지 판단합니다(작업의 액션 내용은 포함되지 않습니다).\n\n${pv.text}`,
-            { title: 'AI 앱에 알려 두기', okText: '알려 두기' });
+        const ok = await this.confirmDialog(`아래 설명서를 선택한 AI 앱의 설명서 폴더에 저장합니다. AI는 이 설명을 읽고 작업을 언제, 어떻게 실행할지 판단합니다(작업의 액션 내용은 포함되지 않습니다).\n\n${pv.text}`,
+            { title: 'AI 앱에 등록', okText: '등록' });
         if (!ok) return;
         const res = await this.post('settings/agent-skills/install', { workflow_ids: [id], targets });
-        if (!res || res.status === 'error') { await this.reportRequestFailure(res, '알려 두지 못했습니다'); return; }
-        if (res.skipped?.length) this.showToast(`같은 이름의 다른 설명서가 있어 ${res.skipped.length}곳은 건드리지 않았습니다.`);
-        else this.showToast('알려 두었습니다. AI 앱을 다시 시작하면 반영됩니다.');
+        if (!res || res.status === 'error') { await this.reportRequestFailure(res, '등록하지 못했습니다'); return; }
+        if (res.skipped?.length) this.showToast(`같은 이름의 다른 설명서가 있어 ${res.skipped.length}곳은 변경하지 않았습니다.`);
+        else this.showToast('등록했습니다. AI 앱을 다시 시작하면 반영됩니다.');
         await this.loadAgentLibrary();
     }
 
     async agentSkillUninstall(id) {
-        const ok = await this.confirmDialog('이 작업의 설명서를 Claude Code·Codex 설명서 폴더에서 지웁니다(휴지통으로 이동). RUNNIVE 작업은 그대로 남습니다.',
-            { title: '알림 지우기', okText: '지우기' });
+        const ok = await this.confirmDialog('이 작업의 설명서를 Claude Code·Codex 설명서 폴더에서 삭제합니다(휴지통으로 이동). RUNNIVE 작업은 삭제되지 않습니다.',
+            { title: '알림 삭제', okText: '삭제' });
         if (!ok) return;
         const res = await this.post('settings/agent-skills/uninstall', { workflow_ids: [id], targets: ['claude_code', 'codex'] });
-        if (!res || res.status === 'error') { await this.reportRequestFailure(res, '지우지 못했습니다'); return; }
+        if (!res || res.status === 'error') { await this.reportRequestFailure(res, '삭제하지 못했습니다'); return; }
         await this.loadAgentLibrary();
     }
 
@@ -9762,15 +10508,15 @@ class ApiClient {
 
     nlSetEditTarget(id, name) {
         this._nlEditTarget = id || null;
-        document.getElementById('nl-title').textContent = id ? '💬 말로 고치기' : '💬 말로 만들기';
-        document.getElementById('nl-target').textContent = id ? `고칠 작업: ${name || id}` : '';
+        document.getElementById('nl-title').textContent = id ? '💬 말로 수정' : '💬 말로 만들기';
+        document.getElementById('nl-target').textContent = id ? `수정할 작업: ${name || id}` : '';
         document.getElementById('nl-cancel-edit').style.display = id ? '' : 'none';
         document.getElementById('nl-request').placeholder = id
-            ? '예: 마지막에 완료 알림을 띄워 줘 / 기다리는 시간을 10초로 늘려 줘'
+            ? '예: 마지막에 완료 알림을 표시해 줘 / 대기하는 시간을 10초로 늘려 줘'
             : "예: 엣지로 사내 포털을 열고 '근태' 메뉴를 눌러 오늘 출근 버튼을 누른다";
         document.getElementById('nl-preview').style.display = 'none';
         if (id) {
-            if (!this._nlReady) this.showToast('⚙️ 설정 → AI 연결 → 창 없이 묻기에서 Claude Code·Codex·PC 안 AI 중 하나를 먼저 켜 주세요.');
+            if (!this._nlReady) this.showToast('⚙️ 설정 → AI 연결 → 창 없이 질문에서 Claude Code·Codex·PC 안 AI 중 하나를 먼저 켜 주세요.');
             document.getElementById('nl-builder')?.scrollIntoView({ block: 'nearest' });
             document.getElementById('nl-request')?.focus();
         }
@@ -9779,17 +10525,17 @@ class ApiClient {
     async nlDraft() {
         const request = document.getElementById('nl-request').value.trim();
         const provider = document.getElementById('nl-provider').value;
-        if (!request) { this.showToast('무엇을 하는 작업인지 적어 주세요.'); return; }
+        if (!request) { this.showToast('무엇을 하는 작업인지 입력해 주세요.'); return; }
         const editing = this._nlEditTarget;
         if (editing) {
-            const ok = await this.confirmDialog('작업을 고치려면 비밀 값을 뺀 작업 내용 전체(입력할 글자 포함)와 적은 내용이 고른 AI 회사로 전송됩니다. 화면은 보내지 않습니다.',
-                { title: '말로 고치기', okText: '보내기' });
+            const ok = await this.confirmDialog('작업을 수정하려면 저장한 보안 키를 제외한 작업 내용 전체(입력할 텍스트 포함)와 입력한 내용이 선택한 AI 회사로 전송됩니다. 화면은 전송하지 않습니다.',
+                { title: '말로 수정', okText: '전송' });
             if (!ok) return;
         }
         const go = document.getElementById('nl-go');
         const busy = document.getElementById('nl-busy');
         go.disabled = true;
-        busy.textContent = '만드는 중… 1~3분 걸릴 수 있습니다';
+        busy.textContent = '만드는 중 1~3분 걸릴 수 있습니다';
         const cancel = document.getElementById('nl-cancel');
         if (cancel) cancel.style.display = '';
         try {
@@ -9808,7 +10554,7 @@ class ApiClient {
     async openLoginBrowser() {
         const url = document.getElementById('set-login-browser-url')?.value.trim() || '';
         const out = document.getElementById('set-login-browser-result');
-        if (out) out.textContent = 'Edge 창을 여는 중…';
+        if (out) out.textContent = 'Edge 창을 여는 중';
         const res = await this.post('settings/managed-browser/login', { url });
         if (!res || res.status === 'error') {
             if (out) out.textContent = res?.message || '창을 열지 못했습니다.';
@@ -9844,18 +10590,18 @@ class ApiClient {
         const warnings = d.warnings || [];
         const edit = !!d.workflow_id;
         box.innerHTML = `
-            <h4 class="edit-section-title" style="margin-bottom:4px;">${edit ? '고친 초안' : '초안'} <span class="text-muted text-sm">· ${esc(d.label || '')}</span></h4>
+            <h4 class="edit-section-title" style="margin-bottom:4px;">${edit ? '수정한 초안' : '초안'} <span class="text-muted text-sm">· ${esc(d.label || '')}</span></h4>
             ${edit ? `<p class="text-sm" style="margin:0 0 6px;">${esc(d.summary || '')}</p>`
                    : `<div class="settings-row"><label>이름:</label><input id="nl-name" class="input-field" maxlength="60" value="${esc(d.name || '')}"></div>`}
-            ${notes ? `<p class="text-sm" style="margin:6px 0; color:var(--st-paused);"><b>AI가 짐작한 것 — 확인하세요</b><br>${esc(notes).replace(/\n/g, '<br>')}</p>` : ''}
-            ${!edit && d.metadata ? `<p class="text-muted text-sm" style="margin:6px 0;">${esc(d.metadata.description || '')}${(d.metadata.aliases || []).length ? ` · 부르는 말: ${d.metadata.aliases.map(a => `“${esc(a)}”`).join(', ')}` : ''}${d.metadata.safety === 'confirmation_required' ? ' · <span style="color:var(--st-paused);">되돌릴 수 없는 동작이 있어 AI가 실행할 때마다 확인합니다</span>' : ''}</p>` : ''}
+            ${notes ? `<p class="text-sm" style="margin:6px 0; color:var(--st-paused);"><b>AI가 추정한 값 — 확인하세요</b><br>${esc(notes).replace(/\n/g, '<br>')}</p>` : ''}
+            ${!edit && d.metadata ? `<p class="text-muted text-sm" style="margin:6px 0;">${esc(d.metadata.description || '')}${(d.metadata.aliases || []).length ? ` · 호출 문구: ${d.metadata.aliases.map(a => `“${esc(a)}”`).join(', ')}` : ''}${d.metadata.safety === 'confirmation_required' ? ' · <span style="color:var(--st-paused);">되돌릴 수 없는 동작이 있어 AI가 실행할 때마다 확인합니다</span>' : ''}</p>` : ''}
             ${warnings.length ? `<p class="text-muted text-sm" style="margin:6px 0;">검사 메모: ${warnings.map(esc).join(' · ')}</p>` : ''}
             <pre class="text-sm" style="max-height:280px; overflow:auto; white-space:pre-wrap; margin:6px 0;">${esc(edit ? d.diff : d.script)}</pre>
             <div style="display:flex; gap:var(--space-2);">
                 <button class="btn btn-primary btn-sm" onclick="api.nlCommit()">${edit ? '적용' : '저장'}</button>
                 <button class="btn btn-ghost btn-sm" onclick="api.nlDiscard()">버리기</button>
             </div>
-            <p class="text-muted text-sm" style="margin:6px 0 0;">${edit ? '적용하면 수정 직전 상태가 버전으로 남아 🕘에서 되돌릴 수 있습니다.' : '저장하면 아래 목록에 들어갑니다. 실행 전에 🔍 리허설로 확인하세요.'}</p>`;
+            <p class="text-muted text-sm" style="margin:6px 0 0;">${edit ? '적용하면 수정 직전 상태가 버전으로 남아 🕘에서 되돌릴 수 있습니다.' : '저장하면 아래 목록에 추가됩니다. 실행 전에 🔍 리허설로 확인하세요.'}</p>`;
         box.style.display = '';
         this._nlDraft = d;
     }
@@ -9867,7 +10613,7 @@ class ApiClient {
             ? await this.post('settings/nl-builder/apply', { draft_id: d.draft_id })
             : await this.post('settings/nl-builder/save', { draft_id: d.draft_id, name: document.getElementById('nl-name')?.value || null });
         if (!res || res.status !== 'ok') { await this.reportRequestFailure(res, d.workflow_id ? '적용하지 못했습니다' : '저장하지 못했습니다'); return; }
-        this.showToast(d.workflow_id ? '고쳤습니다. 🕘에서 되돌릴 수 있습니다.' : `'${res.id || d.name}'을(를) 저장했습니다.`);
+        this.showToast(d.workflow_id ? '수정했습니다. 🕘에서 되돌릴 수 있습니다.' : `'${res.id || d.name}'을(를) 저장했습니다.`);
         this._nlDraft = null;
         document.getElementById('nl-request').value = '';
         this.nlSetEditTarget(null);
@@ -9901,17 +10647,17 @@ class ApiClient {
                         <div class="text-muted text-sm">${esc(w.description || '설명 없음')}</div>
                     </div></div>
                     <div class="agent-connection-actions">
-                        ${skills?.status === 'ok' ? `<button class="btn btn-ghost btn-sm" data-file="${esc(w.id)}" onclick="api.agentSkillInstall(this.dataset.file)">${this._agentSkillState(skills, w.id).stale ? '다시 알려 두기' : 'AI에 알려 두기'}</button>
-                            ${this._agentSkillState(skills, w.id).any ? `<button class="btn btn-ghost btn-sm" data-file="${esc(w.id)}" onclick="api.agentSkillUninstall(this.dataset.file)">알림 지우기</button>` : ''}` : ''}
-                        <button class="btn btn-ghost btn-sm" data-file="${esc(w.id)}" data-name="${esc(w.name || w.id)}" onclick="api.nlSetEditTarget(this.dataset.file, this.dataset.name)">말로 고치기</button>
+                        ${skills?.status === 'ok' ? `<button class="btn btn-ghost btn-sm" data-file="${esc(w.id)}" onclick="api.agentSkillInstall(this.dataset.file)">${this._agentSkillState(skills, w.id).stale ? '다시 등록' : 'AI에 등록'}</button>
+                            ${this._agentSkillState(skills, w.id).any ? `<button class="btn btn-ghost btn-sm" data-file="${esc(w.id)}" onclick="api.agentSkillUninstall(this.dataset.file)">알림 삭제</button>` : ''}` : ''}
+                        <button class="btn btn-ghost btn-sm" data-file="${esc(w.id)}" data-name="${esc(w.name || w.id)}" onclick="api.nlSetEditTarget(this.dataset.file, this.dataset.name)">말로 수정</button>
                         <button class="btn btn-secondary btn-sm" data-file="${esc(w.id)}" onclick="api.openAgentLibraryWorkflow(this.dataset.file)">열기</button>
                     </div>
                 </div>
                 <p class="text-muted text-sm" style="margin-top:6px;">
-                    ${w.aliases.length ? `부르는 말: ${w.aliases.map(a => `“${esc(a)}”`).join(', ')}` : '부르는 말 없음'}
+                    ${w.aliases.length ? `호출 문구: ${w.aliases.map(a => `“${esc(a)}”`).join(', ')}` : '호출 문구 없음'}
                     ${w.inputs.length ? ` · 입력값: ${w.inputs.map(esc).join(', ')}` : ''}
                     ${w.updated_at ? ` · ${esc(when(w.updated_at))}` : ''}
-                    ${this._agentSkillState(skills, w.id).any ? ` · <span style="color:var(--st-success);">${esc(this._agentSkillState(skills, w.id).where.join('·'))}에 알려 둠</span>${this._agentSkillState(skills, w.id).stale ? ' <span style="color:var(--st-paused);">(작업이 바뀜 - 다시 알려 두기)</span>' : ''}` : ''}
+                    ${this._agentSkillState(skills, w.id).any ? ` · <span style="color:var(--st-success);">${esc(this._agentSkillState(skills, w.id).where.join('·'))}에 알려 둠</span>${this._agentSkillState(skills, w.id).stale ? ' <span style="color:var(--st-paused);">(작업이 변경됨 - 다시 등록)</span>' : ''}` : ''}
                 </p>
             </div>`).join('')
             : '<p class="text-muted text-sm">AI가 저장한 작업이 아직 없습니다.</p>';
@@ -9921,8 +10667,8 @@ class ApiClient {
                 <b>${esc(r.title || '복구 방법')}</b>
                 <div class="text-muted text-sm">${esc(r.description || '')}</div>
                 <p class="text-muted text-sm" style="margin-top:6px;">
-                    ${r.workflow_id ? `작업: ${esc(r.workflow_id)} · ` : ''}통함 ${r.success_count || 0}회 · 안 통함 ${r.failure_count || 0}회
-                    ${r.last_applied_at ? ` · 마지막으로 씀 ${esc(when(r.last_applied_at))}` : ' · 아직 쓴 적 없음'}
+                    ${r.workflow_id ? `작업: ${esc(r.workflow_id)} · ` : ''}성공 ${r.success_count || 0}회 · 실패 ${r.failure_count || 0}회
+                    ${r.last_applied_at ? ` · 마지막으로 사용함 ${esc(when(r.last_applied_at))}` : ' · 아직 사용한 적 없음'}
                 </p>
             </div>`).join('')
             + (data.recipe_count > recipes.length ? `<p class="text-muted text-sm">최근 ${recipes.length}개만 보입니다 (전체 ${data.recipe_count}개).</p>` : '')
@@ -9952,8 +10698,8 @@ class ApiClient {
             // 직접 하는 것보다 싸지 않다는 뜻이라 "계산 불가"로 둔다.
             const 분기 = e.break_even_possible
                 ? (e.break_even_additional_runs === 0
-                    ? '이미 이득'
-                    : `${e.break_even_additional_runs}번 더 돌리면 본전`)
+                    ? '절약 중'
+                    : `${e.break_even_additional_runs}번 더 실행하면 본전`)
                 : '아직 판단 불가';
             const 성공률 = w.runs > 0 ? Math.round((w.successful_runs / w.runs) * 100) : null;
             return `<div class="agent-connection-item">
@@ -9976,7 +10722,7 @@ class ApiClient {
                 <p class="text-muted text-sm" style="margin-top:6px;">
                     만들 때 ${this._shortCount(e.creation_tokens)}
                     · AI가 직접 하면 1회 ${this._shortCount(e.direct_tokens_per_run)}
-                    · 매크로로 돌리면 1회 ${this._shortCount(e.replay_tokens_per_run)}
+                    · 매크로로 실행하면 1회 ${this._shortCount(e.replay_tokens_per_run)}
                     <span style="margin-left:6px;">→ ${esc(분기)}</span>
                 </p>
             </div>`;
@@ -9994,7 +10740,7 @@ class ApiClient {
             const state = this._runStatus(run.status);
             const 시각 = run.started_at
                 ? new Date(run.started_at * 1000).toLocaleString(UI_LOCALE, { hour12: false })
-                : '시각 모름';
+                : '시각 알 수 없음';
             const 소요 = run.duration_seconds != null
                 ? `${Number(run.duration_seconds).toFixed(1)}초` : '-';
             const 곁들임 = [];
@@ -10022,8 +10768,8 @@ class ApiClient {
 
     async revokeRunApproval(macro, fingerprint) {
         const okay = await this.confirmDialog(
-            `'${macro}' 매크로의 실행 허락을 철회할까요? 다음에 AI가 이 매크로를 실행하려 하면 다시 확인 창이 뜹니다.`,
-            { title: '실행 허락 철회', okText: '철회', danger: true }
+            `'${macro}' 매크로의 실행 승인을 철회할까요? 다음에 AI가 이 매크로를 실행하려 하면 다시 확인 창이 표시됩니다.`,
+            { title: '실행 승인 철회', okText: '철회', danger: true }
         );
         if (!okay) return;
         const result = await this.post('settings/agent-run-approvals/revoke', { macro, fingerprint });
@@ -10063,7 +10809,7 @@ class ApiClient {
         if (app?.running) {
             const now = await this.confirmDialog(
                 `${done}${why ? ` ${why}` : ''}\n\n${app.label}은 창을 닫아도 트레이에 남아 꺼지지 않습니다. `
-                + `지금 RUNNIVE가 완전히 끄고 다시 켤까요? ${app.label}에서 진행 중이던 답변이나 작업은 멈춥니다.`,
+                + `지금 RUNNIVE가 완전히 끄고 다시 켤까요? ${app.label}에서 진행 중이던 답변이나 작업은 정지합니다.`,
                 { title, okText: '🔄 지금 다시 시작', cancelText: '나중에' }
             );
             if (now) await this.restartAiApp(clientId, { asked: true, expectConnection });
@@ -10072,7 +10818,7 @@ class ApiClient {
         const tail = !expectConnection ? '' : client?.client_id === 'claude_code'
             ? '\n\n열려 있는 Claude Code 대화는 새 설정을 읽지 않습니다. 새 대화를 시작하세요(터미널은 /exit 뒤 claude를 다시 실행).'
             : client?.client_id === 'codex'
-                ? '\n\nCodex 앱을 켜면 바로 연결됩니다. 터미널에서 codex를 쓰는 중이면 끄고 다시 실행하세요.'
+                ? '\n\nCodex 앱을 켜면 바로 연결됩니다. 터미널에서 codex를 사용하는 중이면 끄고 다시 실행하세요.'
                 : app ? `\n\n${app.label}을 켜면 바로 연결됩니다.`
                     : '\n\nAI 앱을 완전히 껐다 다시 켜면 연결됩니다.';
         await this.notify(`${done}${tail}`, title);
@@ -10091,14 +10837,14 @@ class ApiClient {
         if (!asked) {
             const okay = await this.confirmDialog(
                 `${label}을 완전히 끄고 다시 켭니다. 창을 닫는 것만으로는 꺼지지 않아(트레이에 남음) 새 연결을 읽지 못합니다.\n\n`
-                + `${label}에서 진행 중이던 답변이나 작업(그 안의 Claude Code·Codex 작업 포함)은 멈춥니다. 터미널에서 따로 쓰는 것은 건드리지 않습니다.`,
+                + `${label}에서 진행 중이던 답변이나 작업(그 안의 Claude Code·Codex 작업 포함)은 정지합니다. 터미널에서 따로 사용하는 것은 변경하지 않습니다.`,
                 { title: `🔄 ${label} 다시 시작`, okText: '다시 시작' }
             );
             if (!okay) return;
         }
         this._agentRestarting = clientId;
         try {
-            this.showToast?.(`${label}을 끄고 다시 켜는 중…`);
+            this.showToast?.(`${label}을 끄고 다시 켜는 중`);
             const startedAt = Date.now();
             const result = await this.post(`settings/agent-connections/${encodeURIComponent(clientId)}/restart-app`);
             if (!result || result.status === 'error') {
@@ -10112,7 +10858,7 @@ class ApiClient {
             }
             // 다시 켰다고 끝이 아니다 - 새로 켜진 앱이 Ornel 연결을 붙였는지(시작 뒤 첫 신호)까지 보고 알려 준다.
             // 예전엔 "다시 켰습니다"만 말하고, 정말 됐는지는 사용자가 [연결 확인]을 눌러 봐야 알았다.
-            this.showToast?.(`${result.message} 연결을 확인하는 중…`);
+            this.showToast?.(`${result.message} 연결을 확인하는 중`);
             // Codex는 앱이 켜질 때가 아니라 새 대화를 열 때 Ornel을 붙일 수 있다(추측 - 출시_전_할일 §4-1) - 오래 붙잡지 않는다.
             const tries = clientId === 'codex' ? 4 : 15;
             let linked = false;
@@ -10125,10 +10871,10 @@ class ApiClient {
                     && now.last_seen_seconds <= sinceRestart && !now.stale_bridge && !now.restart_required);
             }
             await this.notify(linked
-                ? `✅ ${label}이 RUNNIVE와 연결됐습니다. ${label}에서 RUNNIVE 도구를 쓸 수 있습니다.`
+                ? `✅ ${label}이 RUNNIVE와 연결됐습니다. ${label}에서 RUNNIVE 도구를 사용할 수 있습니다.`
                 : clientId === 'codex'
-                    ? `${label}을 다시 켰습니다. Codex에서 새 대화를 열면 RUNNIVE가 붙고, 이 줄이 '사용 가능'으로 바뀝니다.`
-                    : `${label}을 다시 켰지만 45초 동안 RUNNIVE 연결 신호가 오지 않았습니다. ${label} 창이 다 떴는지 보고, 잠시 뒤 [연결 확인]을 눌러 보세요.`,
+                    ? `${label}을 다시 켰습니다. Codex에서 새 대화를 열면 RUNNIVE가 연결되고, 상태가 '사용 가능'으로 변경됩니다.`
+                    : `${label}을 다시 켰지만 45초 동안 RUNNIVE 연결 신호가 오지 않았습니다. ${label} 창이 다 표시됐는지 보고, 잠시 뒤 [연결 확인]을 눌러 보세요.`,
                 `🔄 ${label}`);
         } finally {
             this._agentRestarting = null;
@@ -10154,7 +10900,7 @@ class ApiClient {
         if (this._agentClient(clientId)?.app_restart?.running) {
             await this._offerAiAppRestart(clientId, '연결을 해제했습니다.', {
                 title: 'AI 연결 해제', expectConnection: false,
-                why: '연결 키를 지워 AI는 이제 RUNNIVE를 쓸 수 없습니다. 다만 AI 앱을 다시 켜기 전까지는 도구 목록에 RUNNIVE가 남아 보입니다.',
+                why: '연결 키를 삭제해 AI는 이제 RUNNIVE를 사용할 수 없습니다. 다만 AI 앱을 다시 켜기 전까지는 도구 목록에 RUNNIVE가 남아 보입니다.',
             });
         }
     }
@@ -10179,7 +10925,7 @@ class ApiClient {
         if (day && document.activeElement !== day) day.value = res.per_day;
         const today = document.getElementById('ai-cap-today');
         const t = res.today || {};
-        if (today) today.textContent = `오늘 ${t.used ?? 0}번 물음` + (t.limit > t.base_limit ? ` (오늘만 ${t.limit}번까지 늘림)` : '');
+        if (today) today.textContent = `오늘 ${t.used ?? 0}번 질문함` + (t.limit > t.base_limit ? ` (오늘만 ${t.limit}번까지 늘림)` : '');
     }
 
     async saveAiCallLimits() {
@@ -10190,7 +10936,7 @@ class ApiClient {
             await this.loadAiCallLimits();
             return;
         }
-        this.showToast(`✓ 저장됨 — AI에게 실행 한 번에 ${res.per_run}번, 하루에 ${res.per_day}번까지 묻습니다.`);
+        this.showToast(`✓ 저장됨 — AI에게 실행 한 번에 ${res.per_run}번, 하루에 ${res.per_day}번까지 질문합니다.`);
         await this.loadAiCallLimits();
     }
 
@@ -10274,7 +11020,7 @@ class ApiClient {
         const configured = data.clients.filter(client => client.configured).length;
         // 숫자 한 줄만으로는 무엇을 봤고 다음에 뭘 할지 몰랐다(17차 a) - 할 일을 문장으로.
         const next = configured === 0
-            ? '아직 연결한 AI 앱이 없습니다 — 쓰려는 AI 앱 줄의 [연결]을 누르세요.'
+            ? '아직 연결한 AI 앱이 없습니다 — 사용하려는 AI 앱 줄의 [연결]을 누르세요.'
             : connected === 0
                 ? '설정은 되어 있지만 지금 연결된 AI 앱이 없습니다. 각 줄의 상태를 확인하세요(처음 연결했다면 AI 앱을 완전히 껐다 켠 뒤 [연결 확인]을 누르세요).'
                 : '연결한 AI 앱이 지금 정상 연결되어 있습니다.';
@@ -10311,7 +11057,7 @@ class ApiClient {
     async setStartAtSignIn(enabled) {
         const res = await this.post('settings/start-at-signin', { enabled: !!enabled });
         if (res?.status !== 'ok') {
-            await this.notify(res?.message || '로그인하면 켜기 설정을 바꾸지 못했습니다.', '🔁 로그인하면 켜기');
+            await this.notify(res?.message || '로그인하면 켜기 설정을 변경하지 못했습니다.', '🔁 로그인하면 켜기');
         } else {
             this.showToast(enabled ? '🔁 다음 로그인부터 RUNNIVE가 작업 표시줄에 켜집니다.' : '🔁 로그인할 때 켜지 않습니다.');
         }
@@ -10387,7 +11133,7 @@ class ApiClient {
         const names = res.cycles_using_window_binding || [];
         if (inuse) {
             if (names.length) {
-                inuse.textContent = `⚠ 지금 ‘창 안에서’를 쓰고 있는 사이클: ${names.join(', ')}`
+                inuse.textContent = `⚠ 지금 ‘창 안에서’를 사용하고 있는 사이클: ${names.join(', ')}`
                     + ' — 기능을 꺼도 이 사이클들은 계속 창 기준으로 실행됩니다.';
                 inuse.style.display = '';
             } else {
@@ -10437,12 +11183,12 @@ class ApiClient {
         }
         this.appSettings = res.settings;
         // 키 칸은 저장 단추가 없어 들어갔는지 몰랐다 - 창을 닫았다 열어 보고서야 알았다(2026-11-23 16차 a). 바뀐 때만 알린다.
-        const keyWords = { stop: ['멈추는 키', 'F10', '정지 키 하나 더'], start: ['시작하는 키', 'F9', '시작 키 하나 더'],
+        const keyWords = { stop: ['정지 키', 'F10', '정지 키 하나 더'], start: ['시작하는 키', 'F9', '시작 키 하나 더'],
                            pause: ['일시정지 키', 'Pause', '일시정지 키 하나 더'] };
         for (const [kind, [what, base, label]] of Object.entries(keyWords)) {
             const key = String(res.settings?.[`extra_${kind}_hotkey`] || '');
             if (key === prevKeys[kind]) continue;
-            this.showToast(key ? `✓ 저장됨 — 이제 ${what}: ${base} 또는 ${key}` : `✓ 저장됨 — ${label}를 지웠습니다. ${what}: ${base}`);
+            this.showToast(key ? `✓ 저장됨 — 이제 ${what}: ${base} 또는 ${key}` : `✓ 저장됨 — ${label}를 삭제했습니다. ${what}: ${base}`);
             const field = document.getElementById(`set-extra-${kind}-hotkey`);
             if (field && field.value.trim() !== key) field.value = key;   // 서버가 정리한 모양(소문자 등)으로
         }
@@ -10476,6 +11222,7 @@ class ApiClient {
 
     /** 🌐 화면 언어. 사전은 화면을 처음 그릴 때 입히므로 바꾸면 다시 연다(서버가 <html data-lang>을 넣는다). */
     async setUiLanguage(value) {
+        if (globalThis.RecordTimeline?.dirty?.()) return this.notify('녹화 편집을 먼저 저장하거나 닫아 주세요.');
         const res = await this.post('settings/app', { ui_language: value });
         if (res?.status !== 'ok') {
             await this.reportRequestFailure(res, '🌐 화면 언어', '화면 언어를 저장하지 못했습니다.');
@@ -10489,7 +11236,7 @@ class ApiClient {
         const value = this.applyTheme(theme);
         const res = await this.post('settings/app', { theme: value });
         if (res?.status !== 'ok') {
-            await this.reportRequestFailure(res, '🌙 화면 밝기', '화면 밝기를 저장하지 못했습니다.');
+            await this.reportRequestFailure(res, '🌙 화면 모드', '화면 모드를 저장하지 못했습니다.');
             return;
         }
         this.appSettings = res.settings;
@@ -10505,7 +11252,7 @@ class ApiClient {
         const f9Only = st.f9_starts === false ? '' : (st.f9_scope === 'ornel_front' ? 'F9 - RUNNIVE 창이 앞에 있을 때' : 'F9');
         const f9 = [f9Only, extraStart].filter(Boolean).join(' 또는 ');
         const stopBtn = document.getElementById('btn-stop');
-        if (stopBtn) stopBtn.title = `실행 멈추기 (${stopKeys} - 어느 프로그램에서 눌러도 됩니다)`;
+        if (stopBtn) stopBtn.title = `실행 정지 (${stopKeys} - 어느 프로그램에서 눌러도 됩니다)`;
         const startBtn = document.getElementById('btn-start');
         if (startBtn) startBtn.title = f9 ? `매크로 시작 (${f9})` : '매크로 시작 (F9로 시작은 꺼 두었습니다 - ⚙️ 설정 → ▶ 실행)';
         const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -10523,6 +11270,20 @@ class ApiClient {
         if (pauseItem) {
             const extra = String(st.extra_pause_hotkey || '').trim();
             pauseItem.innerHTML = '<kbd>Pause</kbd>' + (extra ? ` 또는 <kbd>${esc(extra)}</kbd>` : '') + '일시정지·재개';
+        }
+        for (const kind of ['stop', 'start', 'pause']) {
+            const field = document.getElementById(`set-extra-${kind}-hotkey`);
+            const row = field?.closest?.(".settings-row-item")?.querySelector(".settings-row-label");
+            if (!row) continue;
+            let note = row.querySelector('.hotkey-redo');
+            if (!this._modifiersOnly(st[`extra_${kind}_hotkey`])) { note?.remove(); continue; }
+            if (!note) {
+                note = document.createElement('span');
+                note.className = 'hotkey-redo text-sm';
+                note.style.color = 'var(--st-paused)';
+                row.appendChild(note);
+            }
+            note.textContent = '글자나 기능 키가 없어 ctrl·alt만 눌러도 작동합니다. 다시 정하세요(예: ctrl+alt+q).';
         }
         const pauseBtn = document.getElementById('btn-pause');
         if (pauseBtn && !this._execStatus?.is_paused) pauseBtn.textContent = `⏸ 일시정지 (${this._pauseKeysText()})`;
@@ -10603,6 +11364,8 @@ class ApiClient {
     filterSettings() {
         const q = (document.getElementById('settings-search')?.value || '').trim().toLowerCase();
         const panes = [...document.querySelectorAll('.settings-pane')];
+        // 찾는 말이 ? 뒤에 접힌 설명 안에 있을 수 있다 - 검색하는 동안은 설명을 펼쳐 둔다(help_fold.js).
+        document.querySelectorAll('#settings-modal .fold-help').forEach(el => el.classList.toggle('fold-search-open', !!q));
         const hits = {};
         panes.forEach(pane => {
             // 숨김은 클래스로 한다 - 예전엔 style.display를 덮어써서, 검색을 지우면 앱이 일부러 숨겨 둔 줄(스토어판이 아닐 때의
@@ -10658,7 +11421,10 @@ class ApiClient {
         if (target) this.showSettingsPane(target);
     }
 
-    toggleRecord() { this.post('engine/toggle_record'); }
+    toggleRecord() {
+        if (!this.appState?.is_recording && window.RecordScenes) return window.RecordScenes.choose(this);
+        this.post('engine/toggle_record');
+    }
 
     // 녹화 옵션 컨트롤은 설정 창으로 옮겨졌다. 앱 설정에 저장해야 재시작 후에도 유지되므로
     // (예전 record/settings는 엔진 속성만 바꿔서 앱을 껐다 켜면 초기화됐다) 그쪽으로 보낸다.
@@ -10782,16 +11548,26 @@ class ApiClient {
         return ['action', 'cycle', 'condition', 'global', 'simple'].includes(tab) ? tab : null;
     }
 
+    _anyModalOpen() { return [...document.querySelectorAll('.modal-overlay')].some(m => getComputedStyle(m).display !== 'none'); }
+
     undo(scope = this.currentUndoScope()) { return this._undoOrRedo('undo', scope); }
     redo(scope = this.currentUndoScope()) { return this._undoOrRedo('redo', scope); }
 
     async _undoOrRedo(kind, scope) {
         const verb = kind === 'undo' ? '실행 취소' : '다시 실행';
-        if (!scope) {
-            this.showToast(`${verb}는 왼쪽 ‘세부 편집’의 액션·사이클·조건·전체 실행 관리 탭에서 합니다 — 그 탭에서 한 일만 되돌립니다.`);
-            return null;
-        }
-        let res = await this.post(`engine/${kind}`, { scope });
+        if (!scope && (this._editorUndoOrRedo(kind) || await this._cuUndoOrRedo(kind))) return null;
+        // 홈처럼 자기 기록이 없는 탭에서는 매크로에서 가장 최근에 한 일을 되돌린다. 예전엔 "세부 편집 탭에서 하세요"라고만 하고
+        // 아무것도 하지 않아, 그 탭을 찾느라 화면을 다 훑어야 했다(2026-12-27 사용자 시험).
+        const anywhere = !scope;
+        // 매크로를 연 일까지 되돌리면 다른 매크로가 열린다. 그 일이 아니라고 서버가 말할 때만 묻지 않는다.
+        const scopes = this.appState?.undo_scopes || {};
+        const opens = (scope ? [scopes[scope] || {}] : Object.values(scopes))
+            .some(can => can[`can_${kind}`] !== false && can[`${kind}_opens`] !== false);
+        if (opens && !await this._confirmLeaveDraft(
+            `다른 매크로로 돌아가면 최소화한 녹화 편집은 이 매크로로 돌아와야 다시 열 수 있습니다. 그래도 ${verb}할까요?`,
+            { okText: `그래도 ${verb}` })) return { status: 'cancelled' };
+        let res = await this.post(`engine/${kind}`, scope ? { scope } : {});
+        if (anywhere && res?.scope) scope = res.scope;      // 어느 탭의 일이었는지 서버가 알려 준다 - 충돌을 물은 뒤 같은 일을 되돌리게
         if (res?.status === 'conflict') {
             // 다른 탭에서 같은 부분을 나중에 바꿨다. 말없이 덮어쓰지 않고 묻는다.
             const go = await this.confirmDialog(res.message,
@@ -10800,11 +11576,98 @@ class ApiClient {
             res = await this.post(`engine/${kind}`, { scope, force: true });
         }
         if (res?.status === 'nothing_to_undo' || res?.status === 'nothing_to_redo') {
-            this.showToast(`이 탭에서 ${verb}할 것이 없습니다.`);
+            this.showToast(anywhere ? (kind === 'undo' ? '되돌릴 것이 없습니다.' : '다시 실행할 것이 없습니다.') : `이 탭에서 ${verb}할 것이 없습니다.`);
+        } else if (anywhere && (res?.status === 'undone' || res?.status === 'redone')) {
+            const what = { action: '액션', cycle: '사이클', condition: '조건·변수', global: '전체 실행 순서', simple: '간단 모드' }[res.scope] || '매크로';
+            this.showToast(kind === 'undo' ? `↩ ${what}에서 마지막으로 변경한 것을 되돌렸습니다.` : `↪ ${what}에서 되돌린 것을 다시 했습니다.`);
         } else if (res?.status === 'error') {
             await this.reportRequestFailure?.(res, `${verb} 실패`);
         }
         return res;
+    }
+
+    /** 지금 탭이 스스로 되돌리는 편집기인가: 'script'(스크립트 편집란) · 'blocks'(블록 작업 공간) · null. */
+    _ownUndoEditor() {
+        const tab = document.querySelector('.nav-item.active')?.getAttribute('data-tab');
+        return tab === 'script' || tab === 'blocks' ? tab : null;
+    }
+
+    /** 스크립트 글을 불러온 자리까지 왔는가 - 그 앞의 브라우저 기록은 갈아 끼우기 전의 글이다. */
+    _scriptHistoryEnds(kind) {
+        if (this._scriptLoadedText === undefined) return false;
+        return kind === 'redo' ? !this._scriptTypedSinceLoad
+            : document.getElementById('script-editor').value === this._scriptLoadedText;
+    }
+
+    /** 스크립트·블록 편집 탭에서는 편집란 밖에서 눌러도 그 편집기의 내용을 되돌린다. 이 탭의 일이었으면 true. */
+    _editorUndoOrRedo(kind) {
+        const editor = this._ownUndoEditor();
+        if (!editor) return false;
+        let done;
+        if (editor === 'script') {
+            // 브라우저의 되돌리기 기록은 모든 칸이 함께 쓴다 - 닫힌 창의 칸(Ctrl+K 검색어 등)에 친 것은 화면에 바뀌는 것이 없으니 건너뛴다.
+            const box = document.getElementById('script-editor');
+            const text = box.value;
+            box.focus();
+            do {
+                done = !this._scriptHistoryEnds(kind) && document.execCommand(kind);
+            } while (done && box.value === text && document.activeElement === box);
+        } else {
+            done = window.OrnelBlocks.undo(kind === 'redo');
+        }
+        if (!done) this.showToast(kind === 'undo' ? '되돌릴 것이 없습니다.' : '다시 실행할 것이 없습니다.');
+        return true;
+    }
+
+    /** 🤖 AI Computer Use에서 작업 내역(나누기·병합·이름 변경)을 보는 중이면 그 기록, 아니면 null. */
+    _cuShownTasks() {
+        const a = this._cuAnalysis;
+        return a && !this._cuDone && a.record_id === this._cuSelected ? a : null;
+    }
+
+    /** 🤖 AI Computer Use 탭의 되돌리기: 매크로로 만들기에서 고른 것 → 작업 나누기·합치기·이름. 이 탭의 일이었으면 true. */
+    async _cuUndoOrRedo(kind) {
+        if (document.querySelector('.nav-item.active')?.getAttribute('data-tab') !== 'cu') return false;
+        const d = this.cuShownReview()?.data;
+        if (d) {
+            if (!(kind === 'undo' ? d.can_undo : d.can_redo)) {
+                this.showToast(kind === 'undo' ? '되돌릴 것이 없습니다.' : '다시 실행할 것이 없습니다.');
+                return true;
+            }
+            this._cuReview.form = null;
+            const res = await this.cuReviewCall(`review/${kind}`, {});
+            if (res) this.showToast(kind === 'undo' ? '↩ 마지막 선택을 취소했습니다.' : '↪ 되돌린 것을 다시 했습니다.');
+            return true;
+        }
+        const tasks = this._cuShownTasks();
+        if (!tasks) return false;
+        // 여기서 끝낸다 - 매크로 쪽으로 넘기면 화면에 안 보이는 매크로의 액션이 바뀐다. 작업 내역에는 다시 실행이 없다.
+        if (kind === 'undo' && tasks.edit_count) await this.cuEdit(null, true);
+        else this.showToast(kind === 'undo' ? '되돌릴 것이 없습니다.' : '다시 실행할 것이 없습니다.');
+        return true;
+    }
+
+    /** 맨 위에 늘 있는 [↩ 실행 취소]·[↪ 다시 실행]을 지금 탭에서 되돌릴 것이 있을 때만 켠다. */
+    renderUndoButtons() {
+        const undo = document.getElementById('topbar-undo');
+        const redo = document.getElementById('topbar-redo');
+        if (!undo || !redo) return;
+        undo.hidden = redo.hidden = !!this._ownUndoEditor();
+        const scopes = this.appState?.undo_scopes || {};
+        const scope = this.currentUndoScope();
+        const has = key => (scope ? !!scopes[scope]?.[key] : Object.values(scopes).some(x => x?.[key]));
+        let can = [has('can_undo'), has('can_redo')];
+        if (document.querySelector('.nav-item.active')?.getAttribute('data-tab') === 'cu') {
+            const d = this.cuShownReview()?.data;
+            if (d) can = [!!d.can_undo, !!d.can_redo];
+            else if (this._cuShownTasks()) can = [!!this._cuShownTasks().edit_count, false];
+        }
+        undo.disabled = !can[0];
+        redo.disabled = !can[1];
+        // 단추가 한 쌍뿐이라 무엇을 되돌리는지 풍선 글에서 말한다(2026-12-27 - 탭 안에 있던 한 쌍을 합쳤다).
+        const where = { action: '액션 관리 탭에서', cycle: '사이클 관리 탭에서', condition: '조건 관리 탭에서', global: '전체 실행 관리 탭에서', simple: '간단 모드에서' }[scope] || '';
+        undo.title = `${where} 마지막으로 변경한 것을 되돌립니다 (Ctrl+Z)`.trim();
+        redo.title = `${where} 되돌린 것을 다시 실행합니다 (Ctrl+Y)`.trim();
     }
 
     /** 🗑 전체 삭제 - 그 탭이 다루는 것만. 무엇이 지워지고 무엇이 남는지 먼저 말한다. */
@@ -10812,14 +11675,14 @@ class ApiClient {
         const s = this.appState || {};
         const count = (v) => Array.isArray(v) ? v.length : (v && typeof v === 'object' ? Object.keys(v).length : 0);
         const messages = {
-            action: [`액션 ${count(s.action_order)}개를 모두 지웁니다. 사이클에 넣어 둔 자리도 함께 빠집니다.`, '액션 전체 삭제'],
-            cycle: [`사이클 ${count(s.cycles)}개를 모두 지우고 빈 '사이클 1'만 남깁니다. 액션 풀은 그대로 둡니다.`, '사이클 전체 삭제'],
-            condition: [`조건 ${count(s.conditions)}개와 변수 ${count(s.variables)}개를 모두 지웁니다.`, '조건·변수 전체 삭제'],
-            global: [`실행 순서와 백그라운드 감시 ${count(s.global_sequence)}개 항목을 모두 지웁니다. 반복 설정은 그대로 둡니다.`, '전체 실행 목록 전체 삭제'],
+            action: [`액션 ${count(s.action_order)}개를 모두 삭제합니다. 사이클에 추가해 둔 위치도 함께 빠집니다.`, '액션 전체 삭제'],
+            cycle: [`사이클 ${count(s.cycles)}개를 모두 삭제하고 빈 '사이클 1'을 만듭니다. 액션 라이브러리는 변경하지 않습니다.`, '사이클 전체 삭제'],
+            condition: [`조건 ${count(s.conditions)}개와 변수 ${count(s.variables)}개를 모두 삭제합니다.`, '조건·변수 전체 삭제'],
+            global: [`실행 순서와 백그라운드 감시 ${count(s.global_sequence)}개 항목을 모두 삭제합니다. 반복 설정은 변경하지 않습니다.`, '전체 실행 목록 전체 삭제'],
         };
         const [message, title] = messages[scope] || [];
         if (!message) return null;
-        if (!await this.confirmDialog(`${message}\n이 탭의 ↩ 실행 취소로 되돌릴 수 있습니다.`,
+        if (!await this.confirmDialog(`${message}\n화면 맨 위의 ↩ 실행 취소(Ctrl+Z)로 되돌릴 수 있습니다.`,
                 { title, okText: '전체 삭제', danger: true })) return null;
         const res = await this.post('engine/clear_scope', { scope });
         if (res?.status === 'empty') this.showToast(res.message);
@@ -10864,7 +11727,7 @@ class ApiClient {
         const cycle = this.appState.cycles[cycleIdx];
         this._editingCycle = cycleIdx;
 
-        document.getElementById('cycle-edit-name').value = cycle.name;
+        document.getElementById('cycle-edit-name').value = cycle.name || `사이클 ${cycleIdx + 1}`;
         document.getElementById('cycle-edit-loop-mode').value = cycle.loop_mode;
         // 홈 사이클의 '이 부분 반복: 3회'는 실행 순서 줄의 반복이고, 여기 '사이클 반복'은 그 한 번 안의 반복이다. 둘이 다르게
         // 보여 어느 쪽이 진짜인지 헷갈렸다(10차 b) - 실행 순서에서 되풀이하면 여기서 함께 말한다.
@@ -10876,7 +11739,7 @@ class ApiClient {
                 .filter(Boolean);
             flowNote.style.display = desc.length ? '' : 'none';
             flowNote.textContent = desc.length
-                ? `홈 목록(실행 순서)에서 이 사이클을 ${desc.join(', ')} 되풀이합니다 — 그건 홈의 ‘반복·대기 고치기’에서 고칩니다. 여기 ‘사이클 반복’은 그 한 번 안에서 다시 되풀이하는 횟수입니다.`
+                ? `홈 목록(실행 순서)에서 이 사이클을 ${desc.join(', ')} 반복합니다 — 그건 홈의 ‘반복·대기 수정’에서 수정합니다. 여기 ‘사이클 반복’은 그 한 번 안에서 다시 반복하는 횟수입니다.`
                 : '';
         }
         
@@ -10904,6 +11767,8 @@ class ApiClient {
             document.getElementById('cycle-edit-loop-value').value = cycle.loop_count;
         } else if (cycle.loop_mode === 'duration') {
             document.getElementById('cycle-edit-loop-value').value = cycle.loop_duration;
+        } else {
+            document.getElementById('cycle-edit-loop-value').value = cycle.loop_count || 1;     // 앞서 연 사이클의 값이 남지 않게
         }
 
         // 창 바인딩 (기능 #1) - 백엔드 투영이 항상 기본값을 채워주지만 방어적으로 || {}
@@ -10941,30 +11806,32 @@ class ApiClient {
     //
     // 이 예약은 사람이 안 보는 사이에 남의 창으로 키보드를 쓴다. 그래서 화면이 지켜야
     // 하는 것은 예쁘게 보이기가 아니라 **새벽에 무엇이 어디로 나갈지 지금 알 수 있게
-    // 하는 것**이다 - 목록에 대상 창과 보낼 내용을 접지 않고 그대로 보여주는 이유다.
+    // 하는 것**이다 - 목록에 대상 창과 전송 내용을 접지 않고 그대로 보여주는 이유다.
 
     _relayResultLabel(item) {
         const 표 = {
-            sent: ['보냈습니다', 'var(--accent-green, #2a2)'],
+            sent: ['전송했습니다', 'var(--accent-green, #2a2)'],
             missed: ['놓쳤습니다', 'var(--accent-orange)'],
             skipped_busy: ['건너뛰었습니다', 'var(--accent-orange)'],
-            failed: ['보내지 못했습니다', 'var(--accent-red, #d33)'],
-            running: ['도는 중', 'var(--st-running, teal)'],
-            waiting: ['한도가 풀리길 기다리는 중', 'var(--st-paused, orange)'],
-            cancelled: ['멈췄습니다', 'var(--accent-orange)'],
+            failed: ['전송하지 못했습니다', 'var(--accent-red, #d33)'],
+            running: ['실행 중', 'var(--st-running, teal)'],
+            waiting: ['한도가 풀리길 대기하는 중', 'var(--st-paused, orange)'],
+            cancelled: ['정지했습니다', 'var(--accent-orange)'],
         };
         // 도는 중으로 적혀 있는데 지금 돌고 있지 않으면 앱이 닫히며 끊긴 것이다.
-        if (item.last_result === 'running' && !item.running_now) return ['앱이 닫혀 끊겼습니다', 'var(--accent-orange)'];
+        if (item.last_result === 'running' && !item.running_now) return ['앱이 종료되어 연결이 끊겼습니다', 'var(--accent-orange)'];
         return 표[item.last_result] || null;
     }
 
     _relayWhen(item) {
-        if (!item.next_run_at) return item.enabled === false ? '꺼둠' : '다음 차례 없음';
+        // 켜짐·꺼짐은 예약 실행(_scheduleStatusText)과 같은 말로.
+        if (item.enabled === false) return '⏰ OFF — 켜기를 누르면 ON으로 변경됩니다';
+        if (!item.next_run_at) return '⏰ ON — 다음 실행 없음';
         const 남은밀리초 = new Date(item.next_run_at) - new Date();
-        if (남은밀리초 < 0) return '곧';
+        if (남은밀리초 < 0) return '⏰ ON — 곧 전송';
         const 분 = Math.round(남은밀리초 / 60000);
-        if (분 < 60) return 분 + '분 뒤';
-        return Math.floor(분 / 60) + '시간 ' + (분 % 60) + '분 뒤';
+        if (분 < 60) return `⏰ ON — ${분}분 뒤 전송`;
+        return `⏰ ON — ${Math.floor(분 / 60)}시간 ${분 % 60}분 뒤 전송`;
     }
 
     async renderRelayList() {
@@ -10975,8 +11842,8 @@ class ApiClient {
         this._relaySchedules = res?.schedules || [];
         if (status) {
             status.textContent = res?.running
-                ? '예약을 지켜보는 중입니다 (앱이 켜져 있는 동안).'
-                : '예약을 지켜보고 있지 않습니다. 앱을 다시 켜보세요.';
+                ? '예약 시각을 확인하는 중입니다. RUNNIVE를 켜 두세요.'
+                : '예약 시각을 확인하지 못하고 있습니다. RUNNIVE를 다시 시작하세요.';
         }
         if (!this._relaySchedules.length) {
             // empty-state는 grid라 <b>가 제 칸으로 떨어진다 - 문장을 span 하나로 묶는다.
@@ -10986,25 +11853,27 @@ class ApiClient {
         }
         root.innerHTML = this._relaySchedules.map(item => {
             const 결과 = this._relayResultLabel(item);
-            const 종류 = item.kind === 'prime' ? '🔥 한도 미리 켜기' : '✉️ 프롬프트 보내기';
+            const 종류 = item.kind === 'prime' ? '🔥 한도 미리 시작' : '✉️ 프롬프트 전송';
             const 반복 = item.repeat === 'daily' ? '매일' : (item.date || '한 번만');
-            const 내용 = item.text.length > 120 ? item.text.slice(0, 120) + '…' : item.text;
+            const 내용 = ApiClient.shownText(item.text, 1000);
             const 창없이 = { claude_cli: 'Claude Code', codex_cli: 'Codex' }[item.via];
             const 대상 = 창없이
                 ? esc(창없이) + ' 창 없이' + (item.folder ? ' · 폴더 ' + esc(item.folder) : '')
-                    + (item.allow_edits ? ' · 파일 고치기 허용' : '')
+                    + (item.allow_edits ? ' · 파일 수정 허용' : '')
                 : '대상 창 "' + esc(item.window_title) + '"';
             const 마지막 = 결과
                 ? '<span class="action-details" style="color:' + 결과[1] + ';">마지막: '
                   + esc(결과[0]) + (item.last_detail ? ' — ' + esc(item.last_detail) : '') + '</span>'
                 : '';
+            const 켜고끄기 = item.enabled === false
+                ? ['켜기', '예약 시각에 다시 전송합니다'] : ['끄기', '삭제하지 않고 예약 시각에 전송하지 않습니다'];
             // 다른 탭의 목록(액션 카드)과 같은 모양으로 그린다.
             return '<div class="action-card">'
                 + '<div class="action-info">'
-                +   '<span class="action-type">' + (item.enabled === false ? '⏸ ' : '') + esc(item.name)
+                +   '<span class="action-type">' + esc(item.name)
                 +     '<span class="text-muted text-sm" style="font-weight:400;"> · ' + esc(종류) + '</span></span>'
+                +   '<span class="action-details">' + esc(this._relayWhen(item)) + '</span>'
                 +   '<span class="action-details">' + esc(item.time) + (item.time === '00:00' ? '(자정)' : item.time === '12:00' ? '(정오)' : '') + ' ' + esc(반복)
-                +     ' · ' + esc(this._relayWhen(item))
                 +     ' · ' + 대상 + '</span>'
                 +   '<span class="action-details" style="white-space:pre-wrap; color:var(--text-primary);">'
                 +     esc(내용) + '</span>'
@@ -11012,10 +11881,11 @@ class ApiClient {
                 + '</div>'
                 + '<div class="action-buttons" style="flex-shrink:0;">'
                 +   (item.running_now
-                    ? '<button class="btn btn-secondary text-sm" title="지금 도는 AI 일을 멈춥니다" onclick="api.stopRelay(\'' + esc(item.id) + '\')">멈추기</button>'
-                    : '<button class="btn btn-secondary text-sm" title="지금 바로 그 창에 이 글을 실제로 보냅니다 — 창 찾기만 보려면 수정 창의 지금 맞는 창" onclick="api.sendRelayNow(\'' + esc(item.id) + '\')">지금 보내기</button>')
-                +   '<button class="btn btn-secondary text-sm" title="이 예약을 고칩니다 — 창 제목 아래에 지금 맞는 창이 보입니다(보내지 않음)" onclick="api.openRelayModal(\'' + esc(item.id) + '\')">수정</button>'
-                +   '<button class="btn btn-secondary text-sm text-red" title="이 예약을 지웁니다" onclick="api.deleteRelay(\'' + esc(item.id) + '\')">삭제</button>'
+                    ? '<button class="btn btn-secondary text-sm" title="지금 실행 중인 AI 작업을 정지합니다" onclick="api.stopRelay(\'' + esc(item.id) + '\')">정지</button>'
+                    : '<button class="btn btn-secondary text-sm" title="이 예약의 내용을 지금 바로 전송합니다" onclick="api.sendRelayNow(\'' + esc(item.id) + '\')">지금 바로 전송</button>')
+                +   '<button class="btn btn-secondary text-sm" title="' + 켜고끄기[1] + '" onclick="api.setRelayEnabled(\'' + esc(item.id) + '\', ' + (item.enabled === false) + ')">' + 켜고끄기[0] + '</button>'
+                +   '<button class="btn btn-secondary text-sm" title="이 예약의 시각·대상·내용을 수정합니다" onclick="api.openRelayModal(\'' + esc(item.id) + '\')">수정</button>'
+                +   '<button class="btn btn-secondary text-sm text-red" title="이 예약을 삭제합니다" onclick="api.deleteRelay(\'' + esc(item.id) + '\')">삭제</button>'
                 + '</div>'
                 + '</div>';
         }).join('');
@@ -11026,6 +11896,14 @@ class ApiClient {
                 if (document.querySelector('#relay-tab.active')) this.renderRelayList();
             }, 5000);
         }
+    }
+
+    async setRelayEnabled(scheduleId, enabled) {
+        const res = await this.post('prompt-schedules/' + scheduleId + '/enabled', { enabled });
+        if (!res || res.status === 'error') {
+            await this.notify(res?.message || '예약을 저장하지 못했습니다.', 'AI 이어가기');
+        }
+        await this.renderRelayList();
     }
 
     async stopRelay(scheduleId) {
@@ -11042,25 +11920,25 @@ class ApiClient {
         document.getElementById('relay-folder-row').style.display = !창 && !한도켜기 ? '' : 'none';
         document.getElementById('relay-edits-row').style.display = !창 && !한도켜기 ? '' : 'none';
         if (창) {
-            힌트.innerHTML = '창을 앞으로 가져와 붙여넣고 <b>Enter</b>를 한 번 칩니다. <b>화면이 잠겨 있으면 보내지 못합니다.</b>';
+            힌트.innerHTML = '대상 창에 붙여넣고 <b>Enter</b>를 누릅니다. <b>화면이 잠겨 있으면 전송할 수 없습니다.</b>';
         } else if (한도켜기) {
-            힌트.innerHTML = '화면이 잠겨 있어도 됩니다. 도구를 모두 끈 채 글만 보냅니다. ⚙️ 설정 → AI 연결 → <b>창 없이 묻기</b>에서 켜 두어야 합니다.';
+            힌트.innerHTML = '화면이 잠겨 있어도 전송합니다. AI의 도구를 모두 끄고 글만 전송합니다. 먼저 ⚙️ 설정 → AI 연결 → <b>창 없이 질문</b>에서 사용할 AI를 켜세요.';
         } else {
-            힌트.innerHTML = '화면이 잠겨 있어도 됩니다. 작업 폴더의 가장 최근 대화를 이어 갑니다. '
-                + '아래를 켜지 않으면 <b>아무것도 고치지 못합니다</b>' + (via === 'claude_cli' ? '(Claude Code 설정에서 미리 허용한 도구는 씁니다).' : '.')
-                + ' ⚙️ 설정 → AI 연결 → <b>창 없이 묻기</b>에서 켜 두어야 합니다.';
+            힌트.innerHTML = '화면이 잠겨 있어도 전송합니다. 작업 폴더의 가장 최근 대화에 이어서 전송합니다. '
+                + '아래의 파일 수정 허용을 켜지 않으면 <b>AI가 파일을 수정하지 못합니다</b>' + (via === 'claude_cli' ? '(Claude Code 설정에서 미리 허용한 도구는 사용합니다).' : '.')
+                + ' 먼저 ⚙️ 설정 → AI 연결 → <b>창 없이 질문</b>에서 사용할 AI를 켜세요.';
         }
     }
 
     async loadWindowListForRelay() {
         // 창 목록은 초 단위로 변하는 정보라 열 때마다 새로 읽는다(사이클 창 바인딩과 같다).
         const sel = document.getElementById('relay-window-list');
-        sel.innerHTML = '<option value="">▾ 열린 창 목록에서 선택...</option>';
+        sel.innerHTML = '<option value="">▾ 열린 창 목록에서 선택</option>';
         const res = await this.get('window/list');
         (res?.windows || []).forEach(w => {
             const opt = document.createElement('option');
             opt.value = JSON.stringify({ t: w.title, p: w.process_name });
-            const 짧은제목 = w.title.length > 46 ? w.title.slice(0, 46) + '…' : w.title;
+            const 짧은제목 = w.title;
             opt.text = 짧은제목 + '  (' + (w.process_name || '?') + ')';
             sel.appendChild(opt);
         });
@@ -11085,16 +11963,14 @@ class ApiClient {
         this.onRelayViaChanged();
         if (종류 === 'prime') {
             if (!내용.value.trim()) 내용.value = UI_LOCALE === 'en-US' ? 'Hello' : '안녕';
-            종류힌트.innerHTML = '5시간 한도는 <b>처음 쓴 순간부터</b> 세어집니다. 작업을 시작하기 '
-                + '몇 시간 전에 짧은 인사를 한 번 보내 <b>시계를 미리 돌려 두면</b>, 작업 중에 '
-                + '두 번째 5시간을 받게 됩니다.';
-            내용힌트.innerHTML = '<b>일을 시키지 않는 짧은 인사여야 합니다.</b> 여기 적은 글은 '
-                + '사람이 안 보는 사이에 그대로 나가므로, 작업 지시를 적으면 그 작업이 돌아갑니다.';
+            종류힌트.innerHTML = '5시간 한도는 <b>처음 사용한 시점부터</b> 계산됩니다. 작업을 시작하기 몇 시간 전에 '
+                + '짧은 인사말을 전송해 두면, 작업 중에 새 5시간 한도를 사용할 수 있습니다.';
+            내용힌트.innerHTML = '<b>작업 지시가 아닌 짧은 인사말만 입력하세요.</b> 작업 지시를 입력하면 '
+                + '확인하는 사람 없이 AI가 작업할 수 있습니다.';
         } else {
-            종류힌트.innerHTML = '한도가 풀리는 시각에 맞춰 <b>미리 적어둔 작업 지시</b>를 보냅니다. '
-                + '자고 일어나면 그 사이에 일이 진행되어 있습니다.';
-            내용힌트.innerHTML = '붙여넣은 뒤 <b>Enter</b>를 한 번 칩니다. 여러 줄을 적으면 프로그램에 '
-                + '따라 첫 줄에서 전송될 수 있으니, <b>지금 보내기</b>로 한 번 확인해 보세요.';
+            종류힌트.innerHTML = '지정한 시각에 <b>작업 지시</b>를 전송합니다.';
+            내용힌트.innerHTML = '붙여넣은 뒤 <b>Enter</b>를 누릅니다. 프로그램에 따라 여러 줄 중 첫 줄만 전송될 수 있으니, '
+                + '저장한 뒤 목록의 <b>지금 바로 전송</b>으로 테스트해 보세요!';
         }
     }
 
@@ -11144,13 +12020,13 @@ class ApiClient {
             if (!res || res.status !== 'ok') { box.textContent = ''; return; }
             const names = (res.windows || []).map(w => `‘${w.title}’${w.process_name ? ` (${w.process_name})` : ''}`);
             if (res.count === 1) {
-                box.textContent = `✓ 지금 맞는 창: ${names[0]} — 그 시각에도 이 창 하나뿐이면 여기로 보냅니다.`;
+                box.textContent = `✓ 지금 맞는 창: ${names[0]} — 전송 시각에도 맞는 창이 하나면 이 창에 전송합니다.`;
                 box.style.color = 'var(--st-success)';
             } else if (res.count === 0) {
-                box.textContent = '⚠ 지금 맞는 창이 없습니다 — 그 프로그램을 켜 두세요. 그 시각에도 없으면 보내지 않습니다.';
+                box.textContent = '⚠ 지금 맞는 창이 없습니다. 전송할 프로그램을 실행하세요. 전송 시각에도 창이 없으면 전송하지 않습니다.';
                 box.style.color = 'var(--st-paused)';
             } else {
-                box.textContent = `⚠ 맞는 창이 ${res.count}개라 이대로면 보내지 않습니다: ${names.join(', ')} — 제목을 더 자세히 적으세요.`;
+                box.textContent = `⚠ 맞는 창이 ${res.count}개라 이대로면 전송하지 않습니다: ${names.join(', ')} — 제목을 더 자세히 입력하세요.`;
                 box.style.color = 'var(--st-error)';
             }
         };
@@ -11177,7 +12053,6 @@ class ApiClient {
             via: document.getElementById('relay-via').value,
             folder: document.getElementById('relay-folder').value.trim(),
             allow_edits: document.getElementById('relay-allow-edits').checked,
-            enabled: true,
         };
         const path = this._relayEditingId
             ? 'prompt-schedules/' + this._relayEditingId : 'prompt-schedules';
@@ -11194,11 +12069,11 @@ class ApiClient {
         // 확인창은 confirmDialog다. 예전엔 없는 this.confirm을 불러 여기서 멈췄고,
         // 삭제 버튼을 눌러도 아무 일도 일어나지 않았다.
         const running = (this._relaySchedules || []).some(item => item.id === scheduleId && item.running_now);
-        if (!await this.confirmDialog(running ? '이 예약을 지울까요?\n\n지금 도는 AI 일도 함께 멈춥니다.' : '이 예약을 지울까요?',
+        if (!await this.confirmDialog(running ? '이 예약을 삭제할까요?\n\n지금 실행 중인 AI 작업도 함께 정지합니다.' : '이 예약을 삭제할까요?',
             { title: 'AI 이어가기', okText: '삭제', danger: true })) return;
         const res = await this.post('prompt-schedules/' + scheduleId + '/delete', {});
         if (res?.status === 'error') {
-            await this.notify(res.message || '예약을 지우지 못했습니다.', 'AI 이어가기');
+            await this.notify(res.message || '예약을 삭제하지 못했습니다.', 'AI 이어가기');
         }
         await this.renderRelayList();
     }
@@ -11207,11 +12082,11 @@ class ApiClient {
         // **새벽에 나가는 것과 같은 길로 보낸다.** 여기서만 되는 시험은 시험이 아니다.
         const res = await this.post('prompt-schedules/' + scheduleId + '/send-now', {});
         const 말 = {
-            sent: '보냈습니다.',
-            failed: '보내지 못했습니다.',
-            skipped_busy: '지금은 다른 것이 키보드를 쓰고 있어 보내지 않았습니다.',
-            running: '터미널 AI에게 보냈습니다.',
-            skipped_running: '아직 도는 중이라 보내지 않았습니다.',
+            sent: '전송했습니다.',
+            failed: '전송하지 못했습니다.',
+            skipped_busy: '지금은 다른 것이 키보드를 사용하고 있어 전송하지 않았습니다.',
+            running: '터미널 AI에게 전송했습니다.',
+            skipped_running: '아직 실행 중이라 전송하지 않았습니다.',
         };
         await this.notify((말[res?.result] || '결과를 알 수 없습니다.')
             + (res?.detail ? '\n\n' + res.detail : ''), 'AI 이어가기');
@@ -11221,12 +12096,12 @@ class ApiClient {
     async loadWindowListForCycle() {
         // 모달을 열 때마다 새로 읽는다 - 창 목록은 초 단위로 변하는 정보라 캐시가 독이다.
         const sel = document.getElementById('cycle-edit-wb-list');
-        sel.innerHTML = '<option value="">▾ 열린 창 목록에서 선택...</option>';
+        sel.innerHTML = '<option value="">▾ 열린 창 목록에서 선택</option>';
         const res = await this.get('window/list');
         (res?.windows || []).forEach(w => {
             const opt = document.createElement('option');
             opt.value = JSON.stringify({ t: w.title, p: w.process_name });
-            const shortTitle = w.title.length > 46 ? w.title.slice(0, 46) + '…' : w.title;
+            const shortTitle = w.title;
             opt.text = `${shortTitle}  (${w.process_name || '?'})`;
             sel.appendChild(opt);
         });
@@ -11261,10 +12136,10 @@ class ApiClient {
             title_pattern: document.getElementById('cycle-edit-wb-title').value.trim(),
             process_name: document.getElementById('cycle-edit-wb-process').value.trim(),
             align_enabled: document.getElementById('cycle-edit-wb-align').value === '1',
-            align_x: parseInt(document.getElementById('cycle-edit-wb-x').value) || 0,
-            align_y: parseInt(document.getElementById('cycle-edit-wb-y').value) || 0,
-            align_width: parseInt(document.getElementById('cycle-edit-wb-w').value) || 1280,
-            align_height: parseInt(document.getElementById('cycle-edit-wb-h').value) || 720,
+            align_x: this._numberIn(document.getElementById('cycle-edit-wb-x')),
+            align_y: this._numberIn(document.getElementById('cycle-edit-wb-y')),
+            align_width: this._numberIn(document.getElementById('cycle-edit-wb-w'), 1280),
+            align_height: this._numberIn(document.getElementById('cycle-edit-wb-h'), 720),
         };
     }
 
@@ -11272,10 +12147,10 @@ class ApiClient {
         if (this._editingCycle === null) return;
         const wb = this._readWindowBindingForm();
         if (!wb.enabled || !wb.title_pattern) {
-            await this.notify('먼저 ‘창 안에서’를 "사용"으로 바꾸고 창 제목을 지정하세요.', '창 안에서');
+            await this.notify('먼저 ‘창 안에서’를 "사용"으로 변경하고 창 제목을 지정하세요.', '창 안에서');
             return;
         }
-        if (!await this.confirmDialog('이 사이클의 액션 좌표를 지금 창 위치를 기준으로 창 기준(상대) 좌표로 변환합니다.\n' +
+        if (!await this.confirmDialog('이 사이클의 액션 좌표를 현재 창 위치를 기준으로 창 기준(상대) 좌표로 변환합니다.\n' +
                      '대상 창이 열려 있어야 하며, 잘못 변환한 경우 실행 취소(↩)로 되돌릴 수 있습니다.\n계속할까요?')) {
             return;
         }
@@ -11297,7 +12172,7 @@ class ApiClient {
         if (res?.status === 'ok') {
             let msg = `${res.converted_count}개 액션을 창 기준 좌표로 변환했습니다.`;
             if ((res.shared_with_other_cycles || []).length) {
-                msg += `\n\n⚠️ 주의: 다음 액션은 다른 사이클에서도 사용 중이라 그쪽 동작도 함께 바뀝니다:\n· ` +
+                msg += `\n\n⚠️ 주의: 다음 액션은 다른 사이클에서도 사용 중이라 다른 사이클의 동작도 함께 변경됩니다:\n· ` +
                        res.shared_with_other_cycles.join('\n· ');
             }
             await this.notify(msg, '좌표 변환 완료');
@@ -11326,6 +12201,9 @@ class ApiClient {
         // "시간 지정"일 때만 단위 선택. 엔진은 예전부터 loop_duration_unit을 읽고 있었는데
         // 이 선택이 없어서 사이클만 초로 고정돼 있었다(액션·전체 시퀀스는 ms~시간 지원).
         if (unit) unit.style.display = (mode === 'duration') ? '' : 'none';
+        const value = document.getElementById('cycle-edit-loop-value');
+        if (value) value.min = value.step = mode === 'duration' ? '0.1' : '1';
+        this.wholeForCount('cycle-edit-loop-value', mode);
         const foreach = document.getElementById('cycle-edit-foreach-rows');
         if (foreach) foreach.style.display = (mode === 'for_each') ? '' : 'none';
     }
@@ -11347,7 +12225,13 @@ class ApiClient {
     async saveCycleSettings() {
         if (this._editingCycle === null) return;
         const mode = document.getElementById('cycle-edit-loop-mode').value;
-        const name = document.getElementById('cycle-edit-name').value;
+        const name = document.getElementById('cycle-edit-name').value.trim();
+        if (!name) {
+            this.showToast('사이클 이름을 입력하세요.');
+            document.getElementById('cycle-edit-name').focus?.();
+            return;
+        }
+        if (!this.numbersOk('cycle-settings-modal', mode === 'count' ? ['cycle-edit-loop-value'] : [])) return;
         const num = (id, dflt = 0) => {
             const v = parseFloat(document.getElementById(id).value);
             return Number.isFinite(v) ? v : dflt;
@@ -11361,7 +12245,7 @@ class ApiClient {
         };
 
         if (mode === 'count') {
-            body.loop_count = parseInt(document.getElementById('cycle-edit-loop-value').value) || 1;
+            body.loop_count = Math.max(1, Math.trunc(num('cycle-edit-loop-value', 1)));
         } else if (mode === 'duration') {
             body.loop_duration = num('cycle-edit-loop-value', 1.0);
             body.loop_duration_unit = val('cycle-edit-loop-unit');
@@ -11372,7 +12256,7 @@ class ApiClient {
         if (mode === 'for_each') {
             body.for_each_var = val('cycle-edit-foreach-var').trim();
             if (!body.for_each_var) {
-                await this.notify('돌 목록이 든 변수 이름을 적어주세요.', '목록마다 반복');
+                await this.notify('반복할 목록이 저장된 변수 이름을 입력해 주세요.', '목록마다 반복');
                 return;
             }
             body.for_each_item_var = val('cycle-edit-foreach-item').trim();
@@ -11425,10 +12309,10 @@ class ApiClient {
         const uses = this.actionUsageMap(this.appState).get(aid) || [];
         const steps = uses.reduce((n, u) => n + u.count, 0);
         const where = uses.length
-            ? `이 액션을 쓰는 사이클 ${uses.length}개에서 ${steps}곳이 함께 빠집니다:\n`
+            ? `이 액션을 사용하는 사이클 ${uses.length}개에서 ${steps}곳이 함께 빠집니다:\n`
               + uses.slice(0, 8).map(u => `· ${u.name}${u.count > 1 ? ` (${u.count}번)` : ''}`).join('\n')
               + (uses.length > 8 ? `\n· 외 ${uses.length - 8}개` : '')
-            : '어느 사이클에서도 쓰지 않는 액션입니다.';
+            : '어느 사이클에서도 사용하지 않는 액션입니다.';
         if (!await this.confirmDialog(`'${actName}'을(를) 라이브러리에서 삭제합니다.\n${where}\n\n실행 취소(Ctrl+Z)로 되돌릴 수 있습니다.`,
                 { title: '액션 삭제', okText: '삭제', danger: true })) return;
         const res = await this.post('action/delete', { action_id: aid });
@@ -11441,10 +12325,16 @@ class ApiClient {
 
     // --- Edit Action Modal ---
     async openEditActionModal(idx, isPool, cycleIdx = null) {
+        // one editor, including specialized action dialogs.
+        if (globalThis.RecordTimeline?.minimized?.() && !await globalThis.RecordTimeline.beforeOtherEdit()) return;
         let edit = null;
         let editorStarted = false;
         try {
             if (!this.appState) return;
+            // 블록 모드에서 고친 것이 아직 저장 전이면 먼저 끝낸다 - 옛 값을 열거나, 연 뒤에 저장이 끼어든다.
+            const picked = isPool ? this.appState.action_order[idx] : null;
+            await window.OrnelBlocks?.flush?.();
+            if (isPool) idx = this.appState.action_order.indexOf(picked);
             const s = this.appState;
             let action, aid;
 
@@ -11462,7 +12352,7 @@ class ApiClient {
         if (!action) return;
         this.flowchart?.selectSource({ kind: 'action', actionId: aid });
 
-        // "찾아 클릭"은 좌표 오버레이 편집이 아니라 전용 모달(이미지/텍스트 대상 편집)로 연다.
+        // "화면 인식 클릭"은 좌표 오버레이 편집이 아니라 전용 모달(이미지/텍스트 대상 편집)로 연다.
         if (action.type === 'find_click') {
             await this.openFindClickModal(aid);
             this._attachUsageNote(aid);
@@ -11487,6 +12377,11 @@ class ApiClient {
         }
         if (action.type === 'run_command') {
             await this.openRunCommandModal(aid);
+            this._attachUsageNote(aid);
+            return;
+        }
+        if (action.type === 'ai_task') {
+            this.openAiTaskModal(aid);
             this._attachUsageNote(aid);
             return;
         }
@@ -11538,6 +12433,10 @@ class ApiClient {
 
         window.OrnelBlocks?.stopCoordOverlay?.();
         edit = { actionId: aid, action: JSON.parse(JSON.stringify(action)), editorId: this.nextEditorId() };
+        edit.openCoords = JSON.parse(JSON.stringify(action.coords || []));
+        edit.pointOrder = edit.openCoords.map((_, i) => i);
+        // 어느 스텝에서 열었는가 - 녹화를 '지운 자리'에서 나눌 때 그 스텝을 가른다.
+        if (!isPool && Number.isSafeInteger(cycleIdx)) edit.stepRef = { cycleIndex: cycleIdx, stepIndex: idx };
         this._editingAction = edit;
         this._recScreenCheck = false;
         this._recScreenCheckClosing = null;
@@ -11550,14 +12449,16 @@ class ApiClient {
         const needsContext = action.type === 'record' || Array.isArray(edit.action.click_snap_slots) || edit.windowContext;
         if (needsContext && Number.isSafeInteger(s.opened_seq) && typeof s.macro_fingerprint === 'string') {
             edit.recordEditContext = { opened_seq: s.opened_seq, macro_fingerprint: s.macro_fingerprint };
+            edit.openBase = this._editBase(s, aid);
         }
-        // 화면녹화는 실제 화면 표시를 기본으로 끈다 - 이벤트가 많으면 표시가 편집 창 위까지
+        // 화면 녹화는 실제 화면 표시를 기본으로 끈다 - 이벤트가 많으면 표시가 편집 창 위까지
         // 덮어 읽을 수 없었다. 위치는 오른쪽 위치판으로 보고, 필요할 때만 켠다.
         this._hideMarkers = action.type === 'record';
         if (edit.windowContext) this._hideMarkers = true;
 
         // 종류 이름은 액션 목록과 같은 describeAction에서 - 예전 표에는 휠 클릭(middle)이 없어 영어 내부 이름이 보였다.
-        document.getElementById('edit-action-type').innerText = this.describeAction(action).typeLabel;
+        const editTime = this.actionTimeText('bare', action, s);
+        document.getElementById('edit-action-type').innerText = this.describeAction(action).typeLabel + (editTime ? ` · ${editTime}` : '');
         document.getElementById('action-edit-name').value = action.name || '';
         document.getElementById('action-edit-memo').value = action.memo || '';
         const irreversibleSelect = document.getElementById('action-edit-irreversible');
@@ -11573,7 +12474,7 @@ class ApiClient {
         // 🔁 실패하면 다시 시도
         this._fillRetrySection(action);
 
-        // 화면녹화는 이벤트가 수백 개라 창 전체를 쓰는 작업 공간으로 연다(_renderRecordEditor).
+        // 화면 녹화는 이벤트가 수백 개라 창 전체를 쓰는 작업 공간으로 연다(_renderRecordEditor).
         document.querySelector('#action-edit-modal .modal-content')
             ?.classList.toggle('rec-edit-workspace', action.type === 'record');
 
@@ -11618,7 +12519,7 @@ class ApiClient {
             // 최종 사용자에게 자바스크립트 스택 트레이스를 그대로 띄우던 자리.
             // 사용자가 할 수 있는 게 없는 정보라 콘솔로 보내고, 화면엔 읽을 수 있는 문장만 남긴다.
             console.error('[Ornel] 액션 편집 창을 여는 중 오류', e);
-            await this.notify('액션 편집 창을 여는 중 문제가 생겼습니다. 다시 열어 보고, 같으면 ⚙️ 설정 → 진단에서 진단 ZIP을 만들어 보내 주세요.', '오류');
+            await this.notify('액션 편집 창을 여는 중 문제가 생겼습니다. 다시 열어 보고, 같으면 ⚙️ 설정 → 진단에서 진단 ZIP을 만들어 전송해 주세요.', '오류');
         }
     }
 
@@ -11653,7 +12554,7 @@ class ApiClient {
         const WORDS_EN = /\b(send|submit|pay|purchase|buy|delete|remove|confirm|place (an |the )?order|order now|checkout|check out|publish|post|transfer|approve|erase|empty trash|wire|unsubscribe|cancel (my |the )?(subscription|account|order))\b/i;
         const WORDS_KO = ['보내', '전송', '제출', '결제', '구매', '주문하', '주문 확정', '삭제', '지우', '확정', '승인', '게시',
             '송금', '이체', '발송', '탈퇴', '해지', '등록하'];
-        if (!action) return null;
+        if (!action || action.type === 'notify') return null;     // 사용자에게 보내는 알림(irreversible.py와 같다)
         if (action.type === 'run_command') return '명령 실행';
         if (action.type === 'file_op' && action.op === 'delete' && action.permanent) return '파일 영구 삭제';
         const texts = [name ?? action.name, action.target_value, action.element_name];
@@ -11675,12 +12576,18 @@ class ApiClient {
         const choice = document.getElementById('action-edit-irreversible')?.value;
         if (!hint) return;
         if (choice !== 'auto') {
-            hint.textContent = choice === 'yes' ? 'AI가 길을 정한 실행이면 이 액션 앞에서 묻습니다.' : '이 액션 앞에서는 묻지 않습니다.';
+            hint.textContent = choice === 'yes' ? 'AI가 진행 방향을 정한 실행이면 이 액션 앞에서 확인합니다.' : '이 액션 앞에서는 확인하지 않습니다.';
             return;
         }
         const name = document.getElementById('action-edit-name')?.value;
         const why = this._irreversibleGuess(this._editingAction?.action, name);
-        hint.textContent = why ? `자동: 되돌릴 수 없는 액션으로 봅니다(${why}).` : '자동: 되돌릴 수 있는 액션으로 봅니다.';
+        const action = this._editingAction?.action || {};
+        const usesVariable = [name, action.target_value, action.element_name, action.text].concat(action.texts || []).some(t => String(t || '').includes('${'));
+        // 실행할 때 정해지는 것(여는 프로그램, 변수의 값)은 여기서 미리 단정하지 않는다.
+        hint.textContent = why ? `자동: 되돌릴 수 없는 액션으로 처리합니다(${why}).`
+            : action.type === 'launch' ? '자동: 명령 창이나 스크립트를 여는 프로그램이면 되돌릴 수 없는 액션으로 처리합니다.'
+            : usesVariable ? '자동: 실행할 때 변수 값에 전송·삭제·결제 같은 단어가 있으면 되돌릴 수 없는 액션으로 처리합니다.'
+            : '자동: 되돌릴 수 있는 액션으로 처리합니다.';
     }
 
     updateEditorOverlay() {
@@ -11693,7 +12600,7 @@ class ApiClient {
         const btn = document.getElementById('global-toggle-markers-btn');
         if (btn) {
             btn.innerHTML = this._recEdit ? this._recOverlayLabel()
-                : (this._hideMarkers ? "마커 보이기 👁️‍🗨️" : "마커 숨기기 👁️");
+                : (this._hideMarkers ? "마커 표시 👁️‍🗨️" : "마커 숨기기 👁️");
             btn.setAttribute('aria-pressed', String(!this._hideMarkers));
         }
         this.updateEditorOverlayFromInputs();
@@ -11703,6 +12610,7 @@ class ApiClient {
         const container = document.getElementById('edit-type-specific');
         if (!container) return;
         this._placeEditGeneral(null);      // 비우기 전에 옮겨 둔 칸을 꺼낸다
+        window.RecordScenes?.dispose('scene-editor');
         this._recEdit = null;
         container.innerHTML = '';
 
@@ -11723,7 +12631,7 @@ class ApiClient {
                         <input type="number" id="edit-coord-x" class="input-field" value="${esc(c[0])}" style="width:100px;" oninput="api.updateEditorOverlayFromInputs()">
                         <label style="margin-left:10px;">Y:</label>
                         <input type="number" id="edit-coord-y" class="input-field" value="${esc(c[1])}" style="width:100px;" oninput="api.updateEditorOverlayFromInputs()">
-                        <button class="btn btn-secondary btn-sm" onclick="api.recaptureCoord(0)" style="margin-left:10px;">📍 다시 찍기</button>
+                        <button class="btn btn-secondary btn-sm" onclick="api.recaptureCoord(0)" style="margin-left:10px;">📍 다시 지정</button>
                     </div>
                 </div>`;
         } else if (type === 'drag') {
@@ -11821,7 +12729,7 @@ class ApiClient {
                         <h4 class="edit-section-title" style="margin: 0;">${title} (${coords.length}개)</h4>
                         <button class="btn btn-secondary btn-sm" id="global-toggle-markers-btn"
                                 onclick="api.toggleEditorMarkers()"
-                                title="화면에 찍히는 좌표 마커를 잠깐 감춥니다(좌표 자체는 그대로)">${this._hideMarkers ? '마커 보이기 👁️‍🗨️' : '마커 숨기기 👁️'}</button>
+                                title="화면에 나타나는 좌표 표시를 잠시 숨깁니다(좌표 자체는 그대로)">${this._hideMarkers ? '마커 표시 👁️‍🗨️' : '마커 숨기기 👁️'}</button>
                     </div>
                     ${speedHTML}
                     <div class="edit-point-list-container mt-2" style="max-height:280px; overflow-y:auto; position:relative; border: 1px solid var(--border-color); border-radius: 6px; padding-bottom: 5px;">
@@ -11902,7 +12810,7 @@ class ApiClient {
     }
 
     // ====================================================
-    // 화면녹화 편집기 - 이벤트 수백 개를 다루는 작업 공간
+    // 화면 녹화 편집기 - 이벤트 수백 개를 다루는 작업 공간
     // ====================================================
     // 예전엔 이벤트마다 입력칸 일곱 개짜리 줄이라 한 화면에 다섯 줄쯤 보였고, 창 스크롤과
     // 목록 스크롤이 겹쳐 어디를 굴리는지 헷갈렸다. 이제 창은 화면 높이를 쓰고 목록만 스크롤된다.
@@ -11933,6 +12841,19 @@ class ApiClient {
         if (references.some(key => key !== null)) action.click_snap_slots = references;
     }
 
+    /** 편집 중 i번째 입력의 클릭 확인 그림 열쇠. 편집 창을 열 때와 자리가 달라진 클릭은 null - 그림을 그대로 두면 재생이
+     *  옛 그림을 찾아 옛 자리를 누른다. 사본의 열쇠는 지우지 않으므로 되돌리면 다시 이어진다. */
+    _recClickPicture(i) {
+        const edit = this._editingAction;
+        const picture = edit?.action.click_snap_slots?.[i] ?? null;
+        if (picture === null || !edit.openCoords) return picture;
+        const order = this._recEdit?.original || edit.pointOrder;
+        const opened = edit.openCoords[order ? order[i] : i];
+        const now = edit.action.coords[i];
+        const same = axis => Math.trunc(Number(opened?.[axis])) === Math.trunc(Number(now?.[axis]));
+        return same(0) && same(1) ? picture : null;
+    }
+
     _recEditArray(action, field, minLength) {
         const values = Array.isArray(action[field]) ? action[field] : (action[field] = []);
         const fallback = window.RecordReview.actionEventDefaults[field];
@@ -11958,6 +12879,7 @@ class ApiClient {
                     <div class="rec-list" id="rec-edit-list" role="listbox" aria-multiselectable="true"
                          aria-label="녹화 이벤트" tabindex="0" data-no-dirty="1"></div>
                     <aside class="rec-side">
+                        <div id="scene-editor" data-no-dirty="1"></div>
                         <div class="rec-map" id="rec-edit-map" data-no-dirty="1"></div>
                         <section class="rec-inspector" id="rec-edit-inspector" data-no-dirty="1"></section>
                         <section class="rec-play" data-no-dirty="1">
@@ -11969,7 +12891,7 @@ class ApiClient {
                                 </select>
                                 <span class="rec-play-est" id="rec-edit-estimate"></span>
                             </div>
-                            <p class="rec-hint">배속은 이 녹화 전체에 적용됩니다. 이 창이 열려 있는 동안은 실행할 수 없으니, 저장한 뒤 액션 목록의 🧪로 이 녹화만 한 번 돌려 보세요.</p>
+                            <p class="rec-hint">배속은 이 녹화 전체에 적용됩니다. 이 창이 열려 있는 동안은 실행할 수 없으니, 저장한 뒤 액션 목록의 🧪로 이 녹화만 한 번 실행해 보세요.</p>
                         </section>
                         <details class="rec-settings" id="rec-edit-settings">
                             <summary>액션 설정 <span>이름 · 메모 · 입력 방식 · 실패하면 다시 시도</span></summary>
@@ -11988,7 +12910,11 @@ class ApiClient {
         });
 
         const R = window.RecordReview;
-        const rec = { undo: [], baseline: null, view: null, dragUndo: null };
+        // holes: 지운 자리(이벤트와 나란한 배열, 그 이벤트 앞에서 지운 클릭·키 개수). 이 창 안에서만 들고 있고
+        // 되돌리기와 함께 돌아간다(holeUndo는 undo와 같은 길이로 쌓는다).
+        const rec = { undo: [], holeUndo: [], holes: [], baseline: null, view: null, dragUndo: null };
+        rec.original = Array.from(action.coords || [], (_, i) => i);
+        this._editingAction.openCoords ??= JSON.parse(JSON.stringify(action.coords || []));
         this._recEdit = rec;
         rec.view = new R.ReviewView({
             list: document.getElementById('rec-edit-list'),
@@ -12003,31 +12929,49 @@ class ApiClient {
             eventMeta: ev => `대기 ${R.fmtSeconds(ev.waitEnd - ev.end) || '0ms'}`,
             screen: this._editorScreen || null,
             selectionActions: view =>
-                `<button type="button" class="btn btn-secondary btn-sm" data-act="delete" title="이 액션에서 지웁니다. 저장 전까지 Ctrl+Z로 되돌릴 수 있습니다">고른 이벤트 삭제</button>`
-                + `<button type="button" class="btn btn-ghost btn-sm" data-act="undo" ${rec.undo.length ? '' : 'disabled'} title="Ctrl+Z">되돌리기</button>`,
+                `<button type="button" class="btn btn-secondary btn-sm" data-act="delete" title="이 액션에서 삭제합니다. 저장 전까지 Ctrl+Z로 되돌릴 수 있습니다">선택한 이벤트 삭제</button>`,
+            toolbarActions: view =>
+                `<button type="button" class="btn btn-ghost btn-sm" data-act="undo" ${rec.undo.length ? '' : 'disabled'} title="Ctrl+Z">실행 취소</button>`,
             onToolbarAction: act => {
                 if (act === 'delete') this.recEditDelete();
                 else if (act === 'undo') this.recEditUndo();
             },
             onDeleteKey: () => this.recEditDelete(),
+            holeActions: at => {
+                // 맨 앞 자리는 나눌 것이 없다 - 실행 순서에서 이 녹화 앞에 액션을 넣으면 된다.
+                const split = at > 0 && this._recEditStepRef();
+                const why = at === 0 ? '녹화 맨 앞 위치라 분리할 필요가 없습니다. 실행 순서에서 이 녹화 앞에 액션을 추가하세요'
+                    : split ? '녹화를 이 위치에서 앞뒤로 분리합니다. 두 녹화 사이에 대기·AI 판단 같은 액션을 추가할 수 있습니다'
+                        : '이 녹화가 실행 순서에 한 번만 있을 때 분리할 수 있습니다';
+                return '<span class="rec-hole-acts">'
+                    + '<button type="button" class="btn btn-ghost btn-sm" data-act="hole-add" title="이 위치에 클릭을 하나 추가합니다. 추가한 뒤 오른쪽에서 종류와 위치를 수정하세요">이벤트 추가</button>'
+                    + `<button type="button" class="btn btn-ghost btn-sm" data-act="hole-split" ${split ? '' : 'disabled'} title="${why}">분리</button>`
+                    + '<button type="button" class="btn btn-ghost btn-sm" data-act="hole-ok" title="이 위치는 괜찮다고 보고 경고를 삭제합니다">괜찮음</button>'
+                    + '</span>';
+            },
+            onHoleAction: (act, at) => this._recEditHoleAct(act, at),
             renderDetail: view => this._recEditInspector(view),
             onMarkersChange: () => this._recEditPushOverlay(),
             // 실제 화면 위 표시는 편집 창 위에도 그려져 목록·편집칸을 가렸다. 그래서 켜 두는 토글이
             // 아니라 "편집 창을 잠시 내리고 확인하는" 동작으로 둔다. ESC나 창으로 돌아오면 끝난다.
             mapHeadExtra: view => `<button type="button" class="btn btn-secondary btn-sm rec-screen-check" data-act="screen-check"
-                ${view.selected.size ? '' : 'disabled'} title="편집 창을 잠시 내리고, 고른 것만 실제 화면에 표시합니다. 표시를 끌어 위치를 옮길 수 있고, ESC로 돌아옵니다">실제 화면에서 확인</button>`,
+                ${view.selected.size ? '' : 'disabled'} title="편집 창을 잠시 최소화하고, 선택한 이벤트만 실제 화면에 표시합니다. 표시를 드래그해 위치를 이동할 수 있고, ESC로 돌아옵니다">실제 화면에서 확인</button>`,
             onMapAction: act => { if (act === 'screen-check') this.startRecScreenCheck(); },
             onSelectionChange: view => {
+                window.RecordScenes?.follow('scene-editor');
                 const btn = document.querySelector('#rec-edit-map [data-act="screen-check"]');
                 if (btn) btn.disabled = !view.selected.size;
             },
         });
         const insp = document.getElementById('rec-edit-inspector');
+        this._recEditHoldWhilePressing(container.querySelector('.rec-editor'), rec);
         insp.addEventListener('change', e => this._recEditField(e.target));
         insp.addEventListener('click', e => {
             const btn = e.target.closest('[data-act]');
             if (btn && !btn.disabled) this._recEditInspectorAct(btn.dataset.act);
         });
+        window.RecordScenes?.mount('scene-editor', { action: this._editingAction.actionId,
+            seq: this.appState?.opened_seq }, rec.view, rec);
         rec.baseline = this._recEditSignature();
         this._recEditRefresh();
     }
@@ -12064,22 +13008,90 @@ class ApiClient {
             || (typeof _modalIsDirty === 'function' && _modalIsDirty(modal))));
     }
 
-    _recEditPushUndo() {
+    // 칸에 친 값은 다른 곳을 누르는 순간 들어온다. 그때 바로 다시 그리면 누르던 줄·단추가 사라져 클릭이 먹지 않으니, 뗀 뒤로 미룬다.
+    _recEditHoldWhilePressing(editor, rec) {
+        const release = () => setTimeout(() => {
+            rec.pressing = null;
+            if (rec.refreshPending) this._recEditRefresh();
+        }, 0);
+        editor?.addEventListener('pointerdown', e => {
+            if (rec.timelineHistory) return;            // 타임라인은 칸을 떼지 않고 고쳐 그린다
+            rec.step = null;
+            const select = e.target.closest('select');
+            rec.pressing = select || 'pointer';
+            // 고르기 칸은 목록이 열려 있는 동안 떼는 신호가 오지 않는다 - 고르거나 칸을 떠날 때까지 미룬다.
+            if (select) select.addEventListener('blur', () => { if (rec.pressing === select) release(); }, { once: true });
+            else ['pointerup', 'pointercancel'].forEach(type => window.addEventListener(type, release, { once: true, capture: true }));
+        }, true);
+        // 누른 단추가 하는 일은 곧바로 그린다. 고르기 칸의 click은 목록이 열린 때라 칸을 떠날 때까지 계속 미룬다.
+        editor?.addEventListener('click', e => { if (!e.target.closest('select')) rec.pressing = null; }, true);
+        editor?.addEventListener('change', e => { if (rec.pressing === e.target) rec.pressing = null; }, true);
+        // Tab도 초점이 옮겨 간 뒤에 그려야 다음 칸을 찾는다.
+        editor?.addEventListener('keydown', e => {
+            if (rec.timelineHistory) return;
+            // 한 칸에서 ↑↓로 이어 고친 것은 되돌리기 하나다(타임라인의 stepping과 같다). 다른 키를 누르면 새로 시작한다.
+            const { field, i, group } = e.target.dataset || {};
+            const at = ['ArrowUp', 'ArrowDown'].includes(e.key) && !e.ctrlKey && !e.metaKey && e.target.type === 'number' && field
+                ? [field, i, group].join() : null;
+            if (!at || rec.step?.at !== at) rec.step = at && { at, undo: null };
+            if (e.key !== 'Tab') return;
+            rec.pressing = 'tab';
+            release();
+        }, true);
+    }
+
+    /** 미뤄 둔 그리기를 지금 끝낸다. 목록이 옛 값인 채로 다른 편집기가 읽지 않게 한다. */
+    _recEditSettle() {
         const rec = this._recEdit;
-        const a = this._editingAction?.action;
-        if (!rec || !a) return;
+        if (!rec) return;
+        rec.pressing = null;
+        if (rec.refreshPending) this._recEditRefresh();
+    }
+
+    _recEditSnapshot() {
+        const rec = this._recEdit;
+        const a = this._editingAction.action;
         const snap = {};
         this._recArrays().forEach(k => { if (a[k] !== undefined) snap[k] = JSON.parse(JSON.stringify(a[k])); });
         snap.playback_speed = a.playback_speed;
-        rec.undo.push(snap);
-        if (rec.undo.length > 200) rec.undo.shift();
+        if (rec.original) Object.defineProperty(snap, 'original', { value: rec.original.slice() });
+        Object.defineProperty(snap, 'selected', { value: [...rec.view.selected] });
+        return snap;
+    }
+
+    _recEditPushUndo() {
+        const rec = this._recEdit;
+        if (!rec || !this._editingAction?.action) return;
+        rec.undo.push(this._recEditSnapshot());
+        this._recHoles(rec).holeUndo.push(rec.holes.slice());
+        if (rec.undo.length > 200) { rec.undo.shift(); rec.holeUndo.shift(); }
+        rec.future = [];
+    }
+
+    /** 칸 하나를 고치기 전에 부른다. ↑↓로 이어 고치는 중이면 앞의 되돌리기를 함께 쓴다. */
+    _recEditPushFieldUndo(el) {
+        const rec = this._recEdit;
+        const { field, i, group } = el.dataset;
+        const step = rec?.step?.at === [field, i, group].join() ? rec.step : null;
+        if (!step?.undo || rec.undo.at(-1) !== step.undo) this._recEditPushUndo();
+        if (step) step.undo = rec.undo.at(-1);
     }
 
     recEditUndo() {
         const rec = this._recEdit;
         const a = this._editingAction?.action;
         if (!rec || !a || !rec.undo.length) return;
+        rec.pressing = null;                // 자료를 되돌리면 목록도 곧바로 그린다
+        // 타임라인의 다시 실행이 이것을 쓴다(타임라인이 부를 때는 제 목록을 따로 들고 있다가 되돌려 놓는다).
+        (rec.future ??= []).push({ snap: this._recEditSnapshot(), holes: this._recHoles(rec).holes.slice() });
         const snap = rec.undo.pop();
+        if (snap.original) rec.original = snap.original;
+        // 번호가 바뀌었으니 고른 것도 그때로 돌린다 - 안 그러면 다음 삭제가 다른 입력을 지운다. 타임라인은 스스로 고른다.
+        if (snap.selected && !rec.timelineHistory) {
+            rec.view.selected = new Set(snap.selected);
+            rec.view.anchor = null;
+        }
+        rec.holes = this._recHoles(rec).holeUndo.pop() || [];
         this._recArrays().forEach(k => { if (!(k in snap)) delete a[k]; });
         Object.keys(snap).forEach(k => { a[k] = snap[k]; });
         const sel = document.getElementById('edit-playback-speed');
@@ -12090,14 +13102,25 @@ class ApiClient {
     _recEditRefresh() {
         const rec = this._recEdit;
         if (!rec || !this._editingAction) return;
+        rec.refreshPending = !!rec.pressing;
+        if (rec.pressing) return;
+        const field = document.getElementById('rec-edit-inspector')?.contains?.(document.activeElement) ? document.activeElement : null;
         const R = window.RecordReview;
         const events = R.eventsFromAction(this._editingAction.action, this._recEditPlaybackOptions());
-        rec.view.setEvents(events);
+        // 지운 자리 배열은 이벤트와 나란해야 한다. 길이가 어긋나면(배열을 바꾸는 새 길) 모자란 칸은 자리 없음으로 둔다.
+        this._recHoles(rec).holes.length = Math.min(rec.holes.length, events.length);
+        rec.view.setEvents(events, { holes: R.activeHoles(events, rec.holes) });
         const sum = R.summarize(events, rec.view.groups);
         const summary = document.getElementById('rec-edit-summary');
         if (summary) summary.textContent = sum.countsText ? `${sum.headline} · ${sum.countsText}` : sum.headline;
         this._recEditEstimate(events);
         this._recEditDirtyBadge();
+        if (field?.dataset.field && !field.isConnected) {
+            const { field: name, i, group } = field.dataset;
+            const again = document.querySelector(`#rec-edit-inspector [data-field="${name}"]${i == null ? '' : `[data-i="${i}"]`}${group == null ? '' : `[data-group="${group}"]`}`);
+            again?.focus({ preventScroll: true });
+            again?.select?.();
+        }
     }
 
     _recEditPlaybackOptions() {
@@ -12193,7 +13216,7 @@ class ApiClient {
         const sel = [...view.selected].sort((x, y) => x - y);
         const add = '<button type="button" class="btn btn-ghost btn-sm" data-act="add">➕ 이벤트 추가</button>';
         if (!sel.length) {
-            return '<p class="rec-detail-empty">목록이나 화면 위치에서 이벤트를 고르면 여기서 값을 고칩니다.</p>'
+            return '<p class="rec-detail-empty">목록이나 화면 위치에서 이벤트를 선택하면 여기서 값을 수정합니다.</p>'
                 + `<div class="rec-insp-actions">${add}</div>`;
         }
         const g = view.selectedGroup();
@@ -12213,17 +13236,17 @@ class ApiClient {
                 <button type="button" class="btn btn-ghost btn-sm" data-act="delete">선택 삭제</button>
                 ${add}
             </div>
-            <p class="rec-hint rec-delete-hint">삭제는 이 액션에서 지웁니다. 저장 전까지 되돌리기(Ctrl+Z)로 복구되고, 취소하면 반영되지 않습니다.</p>
-            ${g && g.count > 1 ? '<p class="rec-hint">목록에서 ▸를 누르면 원본 이벤트를 하나씩 고칠 수 있습니다.</p>' : ''}`;
+            <p class="rec-hint rec-delete-hint">삭제는 이 액션에서 삭제합니다. 저장 전까지 실행 취소(Ctrl+Z)로 복구되고, 취소하면 반영되지 않습니다.</p>
+            ${g && g.count > 1 ? '<p class="rec-hint">목록에서 ▸를 누르면 원본 이벤트를 하나씩 수정할 수 있습니다.</p>' : ''}`;
     }
 
     // 경로 전체 옮기기 줄(이동 경로·드래그 공통).
     _recPathShiftRow(first) {
         return `<div class="rec-fields rec-shift">
-                <label class="rec-field"><span>경로 전체 옮기기 X</span><input type="number" class="input-field" data-field="path-dx" data-group="${first}" value="0" step="1"></label>
+                <label class="rec-field"><span>경로 전체 이동 X</span><input type="number" class="input-field" data-field="path-dx" data-group="${first}" value="0" step="1"></label>
                 <label class="rec-field"><span>Y</span><input type="number" class="input-field" data-field="path-dy" data-group="${first}" value="0" step="1"></label>
             </div>
-            <div class="rec-insp-actions"><button type="button" class="btn btn-secondary btn-sm" data-act="path-shift" data-group="${first}">경로 옮기기</button></div>`;
+            <div class="rec-insp-actions"><button type="button" class="btn btn-secondary btn-sm" data-act="path-shift" data-group="${first}">경로 이동</button></div>`;
     }
 
     // 마우스 이동 경로(원본 점 여러 개): 시작·끝 좌표와 전체 옮기기. 시작·끝을 바꾸면 중간 점을
@@ -12240,12 +13263,12 @@ class ApiClient {
                 ${n('path-sx', '시작 X', s0[0])}${n('path-sy', '시작 Y', s0[1])}
                 ${n('path-ex', '끝 X', s1[0])}${n('path-ey', '끝 Y', s1[1])}
             </div>
-            <p class="rec-hint">시작·끝을 바꾸면 중간 점들이 경로 모양을 유지하며 함께 옮겨집니다. 실제 화면에서 확인할 때는 시작·끝·전체 이동 손잡이를 끌어도 됩니다.</p>
+            <p class="rec-hint">시작·끝을 변경하면 중간 점들이 경로 모양을 유지하며 함께 이동합니다. 실제 화면에서 확인할 때는 시작·끝·전체 이동 손잡이를 드래그해도 됩니다.</p>
             ${this._recPathShiftRow(g.first)}
             <div class="rec-insp-actions">
                 <button type="button" class="btn btn-ghost btn-sm" data-act="delete">선택 삭제</button>
             </div>
-            <p class="rec-hint rec-delete-hint">삭제는 이 액션에서 지웁니다. 저장 전까지 되돌리기(Ctrl+Z)로 복구되고, 취소하면 반영되지 않습니다.</p>`;
+            <p class="rec-hint rec-delete-hint">삭제는 이 액션에서 삭제합니다. 저장 전까지 실행 취소(Ctrl+Z)로 복구되고, 취소하면 반영되지 않습니다.</p>`;
     }
 
     _recEditEventForm(view, i) {
@@ -12271,9 +13294,9 @@ class ApiClient {
         } else if (type === 'drag_end') {
             fields.push(n('x', 'X', ev.x), n('y', 'Y', ev.y));
         } else if (isPairKey) {
-            fields.push(`<p class="rec-hint rec-field-wide">키 ${type === 'key_down' ? '누름' : '뗌'} — 짝인 ${type === 'key_down' ? '뗌' : '누름'}과 함께 움직입니다. 지우면 둘 다 지워집니다.</p>`);
+            fields.push(`<p class="rec-hint rec-field-wide">키 ${type === 'key_down' ? '누름' : '뗌'} — 짝인 ${type === 'key_down' ? '뗌' : '누름'}과 함께 움직입니다. 삭제하면 둘 다 삭제됩니다.</p>`);
         } else {
-            const opts = [['left', '좌클릭'], ['right', '우클릭'], ['middle', '휠클릭'], ['double', '더블클릭'],
+            const opts = [['left', '좌클릭'], ['right', '우클릭'], ['middle', '휠 클릭'], ['double', '더블클릭'],
                 ['move', '마우스 이동'], ['scroll_up', '스크롤 위로'], ['scroll_down', '스크롤 아래로'],
                 ['key_tap', '키 입력'], ['key_down', '키 누름'], ['key_up', '키 뗌']];
             if (!opts.some(([v]) => v === type)) opts.push([type, type]);
@@ -12308,7 +13331,7 @@ class ApiClient {
                 <button type="button" class="btn btn-ghost btn-sm" data-act="delete">삭제</button>
                 ${'<button type="button" class="btn btn-ghost btn-sm" data-act="add">➕ 이벤트 추가</button>'}
             </div>
-            <p class="rec-hint rec-delete-hint">삭제는 이 액션에서 지웁니다. 저장 전까지 되돌리기(Ctrl+Z)로 복구되고, 취소하면 반영되지 않습니다.</p>`;
+            <p class="rec-hint rec-delete-hint">삭제는 이 액션에서 삭제합니다. 저장 전까지 실행 취소(Ctrl+Z)로 복구되고, 취소하면 반영되지 않습니다.</p>`;
     }
 
     // 녹화 시각 차이로 생긴 0.44000000000005 같은 꼬리는 보여 줄 때만 자른다(값 자체는 그대로).
@@ -12351,11 +13374,11 @@ class ApiClient {
         if (/^path-[se][xy]$/.test(field)) {
             const g = this._recEdit?.view.groups.find(gr => gr.first === Number(el.dataset.group));
             const v = Math.round(parseFloat(el.value));
-            if (!g || !Number.isFinite(v)) return;
+            if (!g || !Number.isFinite(v)) { this._recEditRefresh(); return; }
             const which = field[5] === 's' ? 'start' : 'end';
             const cur = [...a.coords[which === 'start' ? g.first : g.last]];
             cur[field[6] === 'x' ? 0 : 1] = v;
-            this._recEditPushUndo();
+            this._recEditPushFieldUndo(el);
             this._recWarpMove(a, g, which, cur);
             this._recEditRefresh();
             return;
@@ -12363,22 +13386,27 @@ class ApiClient {
         const i = Number(el.dataset.i);
         if (!Number.isInteger(i) || i < 0 || i >= (a.coords || []).length) return;
         const v = parseFloat(el.value);
-        const ok = Number.isFinite(v);
-        this._recEditPushUndo();
+        // 비웠거나 잘못 친 숫자 칸은 바뀐 게 없다 - 되돌리기 기록을 남기지 않고 원래 값을 다시 보여 준다.
+        if (/^(e?[xy]|dur|interval)$/.test(field) ? !Number.isFinite(v) : !['unit', 'type', 'key'].includes(field)) {
+            this._recEditRefresh();
+            return;
+        }
+        if (/^e[xy]$/.test(field) && a.buttons?.[i + 1] !== 'drag_end') return;
+        this._recEditPushFieldUndo(el);
         const setCoord = (k, axis) => {
             a.coords[k] = [...(a.coords[k] || [0, 0])];
             a.coords[k][axis] = Math.round(v);
         };
-        if ((field === 'x' || field === 'y') && ok) {
+        if (field === 'x' || field === 'y') {
             setCoord(i, field === 'x' ? 0 : 1);
             if (a.buttons?.[i] === 'drag') this._recRebasePath(a, i);
             if (a.buttons?.[i] === 'drag_end' && a.buttons?.[i - 1] === 'drag') this._recRebasePath(a, i - 1);
-        } else if ((field === 'ex' || field === 'ey') && ok && a.buttons?.[i + 1] === 'drag_end') {
+        } else if (field === 'ex' || field === 'ey') {
             setCoord(i + 1, field === 'ex' ? 0 : 1);
             this._recRebasePath(a, i);
-        } else if (field === 'dur' && ok) {
+        } else if (field === 'dur') {
             this._recEditArray(a, 'durations', i + 1)[i] = Math.max(0, v);
-        } else if (field === 'interval' && ok) {
+        } else if (field === 'interval') {
             this._recEditArray(a, 'intervals', i + 1)[i] = Math.max(0, v);
         } else if (field === 'unit') {
             this._recEditArray(a, 'interval_units', i + 1)[i] = el.value;
@@ -12387,9 +13415,6 @@ class ApiClient {
             if (Array.isArray(a.keys) && a.keys[i] === undefined) this._recEditArray(a, 'keys', i + 1);
         } else if (field === 'key') {
             this._recEditArray(a, 'keys', i + 1)[i] = el.value.trim();
-        } else {
-            this._recEdit.undo.pop();      // 바뀐 게 없다
-            return;
         }
         this._recEditRefresh();
     }
@@ -12444,6 +13469,7 @@ class ApiClient {
                 const values = this._recEditArray(a, field, length);
                 [values[i], values[j]] = [values[j], values[i]];
             });
+            if (rec.original) [rec.original[i], rec.original[j]] = [rec.original[j], rec.original[i]];
             rec.view.selected = new Set([j]);
             this._recEditRefresh();
             rec.view.selectIndices([j]);
@@ -12463,6 +13489,8 @@ class ApiClient {
         const events = R.eventsFromAction(a, playback);
         const drop = R.withPairs(events, rec.view.selected);
         this._recEditPushUndo();
+        // 클릭·키를 지운 자리를 남긴다 - 목록에 ⚠ 줄로 보이고, 남은 채로 저장하면 한 번 묻는다.
+        rec.holes = R.holesAfterDelete(events, drop, this._recHoles(rec).holes);
         // 지운 이벤트가 차지하던 시간은 바로 앞에 남는 이벤트의 대기시간에 얹는다. 그냥 빼면 뒤의
         // 클릭이 녹화 때보다 그만큼 일찍 눌린다 - 페이지가 뜨길 기다리던 녹화라면 그 클릭이 허공을
         // 친다. (녹화 검토 창의 "제외"도 저장할 때 실제 시각으로 간격을 다시 재므로 같은 결과다.)
@@ -12492,13 +13520,132 @@ class ApiClient {
             }
         }
         const keep = (_, idx) => !drop.has(idx);
+        if (rec.original) rec.original = rec.original.filter(keep);
         this._recArrays().forEach(k => { if (Array.isArray(a[k])) a[k] = a[k].filter(keep); });
         rec.view.selected = new Set();
         rec.view.anchor = null;
         this._recEditRefresh();
     }
 
-    recEditAdd(after) {
+    // ── 지운 자리 ──
+    // 클릭·키를 지우면 재생 때 화면이 녹화 때와 달라질 수 있다. 목록의 ⚠ 줄에서 고른다:
+    // 이벤트 넣기(대신할 클릭) / 나누기(앞뒤 두 녹화로 갈라 사이에 기다리기·AI 판단을 넣게) / 괜찮음(경고만 지움).
+    _recEditHoleAct(act, at) {
+        const rec = this._recEdit;
+        if (!rec || !Number.isInteger(at)) return;
+        if (act === 'hole-add') { this.recEditAdd(at - 1, { fillsHole: true }); return; }
+        if (act === 'hole-split') { this.recEditSplitAt(at); return; }
+        if (act === 'hole-ok') {
+            this._recEditPushUndo();
+            this._recHoles(rec).holes[at] = null;
+            this._recEditRefresh();
+        }
+    }
+
+    _recEditActiveHoleCount(except = null) {
+        const rec = this._recEdit;
+        if (!rec || !this._editingAction) return 0;
+        const R = window.RecordReview;
+        const holes = R.activeHoles(R.eventsFromAction(this._editingAction.action), this._recHoles(rec).holes);
+        holes.delete(except);
+        return holes.size;
+    }
+
+    /** 사용자가 보고 있는 목록에서 i번째 입력의 번호. 타임라인은 누름·뗌 같은 짝을 한 줄로 센다. */
+    _recEditRowNumber(i) {
+        if (!this._recEdit?.timelineHistory) return i + 1;
+        const R = window.RecordReview;
+        const pairs = R.pairPartners(R.eventsFromAction(this._editingAction.action));
+        const first = k => pairs.has(k) ? Math.min(k, pairs.get(k), pairs.get(pairs.get(k))) : k;
+        let row = 0;
+        for (let k = 0; k <= first(i); k += 1) if (first(k) === k) row += 1;
+        return row;
+    }
+
+    /** 지운 자리 배열을 늘 갖춘 rec(예전 모양으로 만든 편집 상태도 받는다). */
+    _recHoles(rec) {
+        if (!Array.isArray(rec.holes)) rec.holes = [];
+        if (!Array.isArray(rec.holeUndo)) rec.holeUndo = [];
+        return rec;
+    }
+
+    /** 이 녹화를 나눌 스텝 → {cycleIndex, stepIndex} 또는 null. 연 스텝을 먼저 보고, 액션 목록에서 열었으면
+     *  실행 순서 전체에서 이 녹화를 쓰는 스텝이 딱 하나일 때만 그 스텝이다(여럿이면 어느 것을 가를지 모른다). */
+    _recEditStepRef() {
+        const edit = this._editingAction;
+        const cycles = this.appState?.cycles || [];
+        if (!edit) return null;
+        const usesThis = step => (typeof step === 'string' ? step : step?.action_id) === edit.actionId;
+        const ref = edit.stepRef;
+        if (ref && usesThis(cycles[ref.cycleIndex]?.actions?.[ref.stepIndex])) return ref;
+        const found = [];
+        cycles.forEach((cycle, cycleIndex) => (cycle?.actions || []).forEach((step, stepIndex) => {
+            if (usesThis(step)) found.push({ cycleIndex, stepIndex });
+        }));
+        return found.length === 1 ? found[0] : null;
+    }
+
+    /** 서버가 이 자리에서 나누기를 거절할 까닭(macro_core.split_record_action_at과 같은 글), 없으면 ''.
+     *  나누기·대기 넣기는 고친 것을 먼저 저장하므로, 저장한 뒤에 거절당하면 편집 창만 닫힌다. */
+    _recSplitRefusal({ cycleIndex, stepIndex }, at) {
+        const cycle = this.appState?.cycles?.[cycleIndex];
+        const step = cycle?.actions?.[stepIndex];
+        if (String(cycle?.action_order_str || '').trim()) {
+            return '이 사이클은 사용자 지정 순서로 실행돼 여기서 분리할 수 없습니다. 스크립트 모드에서 그 사이클의 order=를 삭제한 뒤 분리하세요.';
+        }
+        if (step?.loop_mode === 'duration' || (step?.loop_mode === 'count' && parseInt(step.loop_count ?? 1, 10) > 1)) {
+            return '반복하도록 설정한 녹화는 분리할 수 없습니다. 해당 액션의 반복을 1번으로 변경한 뒤 다시 시도하세요.';
+        }
+        const R = window.RecordReview;
+        const events = R.eventsFromAction(this._editingAction?.action);
+        const pairs = R.pairPartners(events);
+        const cut = events.find(ev => ev.i < at && (pairs.get(ev.i) >= at || (ev.type === 'key_down' && !pairs.has(ev.i))));
+        if (!cut) return '';
+        return cut.type === 'drag' ? '드래그의 시작과 끝 사이에서는 분리할 수 없습니다.'
+            : '키를 누른 채인 위치에서는 분리할 수 없습니다. 그 키를 뗀 뒤의 위치에서 분리하세요.';
+    }
+
+    async recEditSplitAt(at) {
+        const ref = this._recEditStepRef();
+        const edit = this._editingAction;
+        if (!ref || !edit || !(at > 0)) return;
+        const refusal = this._recSplitRefusal(ref, at);
+        if (refusal) { await this.notify(refusal, '녹화 분리'); return; }
+        if (!await this.confirmDialog(`${this._recEditRowNumber(at)}번 입력 앞에서 녹화를 분리합니다. 지금까지 수정한 내용을 먼저 저장합니다.\n\n분리한 뒤 두 녹화 사이에 추가할 것(이미지·텍스트 대기, AI 판단)을 선택합니다.`,
+        { title: '녹화 분리', okText: '저장하고 분리', cancelText: '돌아가기' })) return;
+        if (this._editingAction !== edit) return;
+        if (!await this.saveActionEdit({ splitAt: at })) return;
+        const res = await this.post('action/split_recording_at', { cycle_index: ref.cycleIndex, step_index: ref.stepIndex, at,
+            action_id: edit.actionId, opened_seq: this.appState?.opened_seq });
+        if (!this._requestSucceeded(res, 'split')) {
+            await this.reportRequestFailure(res, '녹화 분리 실패', '녹화를 분리하지 못했습니다.');
+            await this.getAppState();
+            return;
+        }
+        await this.getAppState();
+        // 나눈 까닭이 사이에 무언가를 넣는 것이니 바로 고르게 한다. 고르면 '⏳ 조건 대기 추가' 창이 두 녹화 사이 자리로 열린다.
+        const pick = await this._openCommonModal({
+            title: '녹화 분리',
+            message: `'${res.head_name}' 다음에 '${res.tail_name}'가 오도록 분리했습니다.\n\n두 녹화 사이에 무엇을 추가할까요? 선택하면 분리한 위치에 추가하는 창이 열립니다.`
+                + (this.appSettings?.show_simple_mode === true && this.appState?.simple_mode?.compatible
+                    ? '\n\n추가하면 이 매크로는 간단 모드에서 수정할 수 없게 됩니다.' : ''),
+            okText: '이미지·텍스트 대기', extraText: 'AI 판단', extraValue: 'agent', cancelText: '나중에',
+        });
+        if (pick) this.openTriggerBetweenSplit(ref.cycleIndex, (res.step_index ?? ref.stepIndex) + 1, pick === 'agent' ? 'agent' : null);
+        else this.showToast('나중에 추가하려면 홈 목록의 ⏳ 조건 대기 추가에서 추가할 위치를 두 녹화 사이로 선택하세요.');
+    }
+
+    /** 나눈 두 녹화 사이(stepIndex 앞)에 넣는 '⏳ 조건 대기 추가' 창을 연다. condType='agent'면 새 AI 판단 조건 창까지 연다. */
+    openTriggerBetweenSplit(cycleIndex, stepIndex, condType = null) {
+        if (!this.appState?.cycles?.[cycleIndex]) return;
+        this._homeListAddTrigger(cycleIndex, false);
+        const spot = document.getElementById('trigger-bind-action');
+        if (spot && [...spot.options].some(o => o.value === String(stepIndex))) spot.value = String(stepIndex);
+        // 기다리기 창은 열자마자 조건 목록에 초점을 준다(setTimeout 0). 그 뒤에 조건 창을 열어야 초점이 조건 창에 남는다.
+        if (condType) setTimeout(() => this.createConditionForTrigger('trigger', condType), 0);
+    }
+
+    recEditAdd(after, { fillsHole = false } = {}) {
         const rec = this._recEdit;
         const a = this._editingAction?.action;
         if (!rec || !a) return;
@@ -12506,7 +13653,13 @@ class ApiClient {
         const n = (a.coords || []).length;
         let at = after == null ? n : after + 1;
         if (a.buttons?.[at] === 'drag_end') at += 1;          // 드래그 짝 사이에는 넣지 않는다
-        const base = after != null && a.coords?.[after] ? [...a.coords[after]] : [0, 0];
+        const timing = fillsHole ? this._recEditHoleTiming(at) : null;
+        // 지운 자리 배열도 한 칸 민다. 그 자리를 메우려고 넣었으면 경고는 지운다(넣은 이벤트 뒤로 밀린 칸).
+        rec.original?.splice(at, 0, null);
+        if (this._recHoles(rec).holes.length >= at) rec.holes.splice(at, 0, null);
+        if (fillsHole && rec.holes.length > at + 1) rec.holes[at + 1] = null;
+        const from = after != null && a.coords?.[after] ? after : (fillsHole && a.coords?.[at] ? at : null);
+        const base = from != null ? [...a.coords[from]] : [0, 0];
         const defaults = { coords: base, ...window.RecordReview.actionEventDefaults };
         if (!Array.isArray(a.coords)) a.coords = [];
         // 삽입 위치보다 배열이 짧으면 그 자리는 이미 재생 기본값을 쓴다.
@@ -12514,8 +13667,29 @@ class ApiClient {
             const values = a[field];
             if (Array.isArray(values) && at <= values.length) values.splice(at, 0, defaults[field]);
         });
+        if (timing) {
+            this._recEditArray(a, 'intervals', at + 1).splice(at - 1, 2, timing.before, timing.after);
+            this._recEditArray(a, 'interval_units', at + 1)[at] = 's';
+            this._recEditArray(a, 'durations', at + 1)[at] = timing.duration;
+        }
         this._recEditRefresh();
         rec.view.selectIndices([at]);
+    }
+
+    /** 지운 자리에 넣을 이벤트의 시각. 지울 때 앞 입력의 대기에 얹은 시간을 지운 때에서 갈라, 새 이벤트가 그때 나가고 뒤 입력은 밀리지 않는다.
+     *  지운 때를 모르면(맨 앞 자리·변수로 적힌 대기) null - 기본 대기로 넣는다. */
+    _recEditHoleTiming(at) {
+        const R = window.RecordReview;
+        const a = this._editingAction.action;
+        const part = this._recHoles(this._recEdit).holes[at]?.at;
+        const playback = this._recEditPlaybackOptions();
+        const prev = R.eventsFromAction(a, playback)[at - 1];
+        if (part == null || !prev || (a.intervals?.[at - 1] != null && !Number.isFinite(Number(a.intervals[at - 1])))) return null;
+        const round = n => Math.round(n * 1e6) / 1e6;
+        const rest = (prev.waitEnd - prev.end) * (1 - part);                        // 재생 초
+        const duration = Math.min(R.actionEventDefaults.durations, Math.floor(rest * 1000)) || R.actionEventDefaults.durations;
+        const held = R.eventsFromAction({ coords: [[0, 0]], buttons: ['left'], durations: [duration] }, playback)[0].end;
+        return { before: round(prev.interval * part), after: round(Math.max(0, rest - held) * playback.speed), duration };
     }
 
     // 실제 화면의 표시를 끌어 옮겼다. 묶음 표시(스크롤 ×N, 드래그)는 묶음째 옮긴다.
@@ -12527,13 +13701,22 @@ class ApiClient {
         if (!rec || !a) return;
         const virtual = rec.virtual && rec.virtual.get(idx);
         if (!virtual && !a.coords?.[idx]) return;
-        if (!rec.dragUndo) { this._recEditPushUndo(); rec.dragUndo = true; }
+        if (rec.dragUndo?.idx !== idx) {
+            this._recEditPushUndo();
+            rec.dragUndo = {
+                idx, from: rec.undo.at(-1), handle: virtual && [virtual.x, virtual.y],
+                g: rec.view.groups.find(gr => virtual ? gr.first === virtual.first : gr.indices.includes(idx)),
+            };
+        }
+        // 끄는 동안 여러 번 온다. 매번 끌기 전 자리·묶음에서 계산한다 - 반올림한 경로를 거듭 휘면 계단처럼 깨지고,
+        // 묶음을 다시 찾으면 지나가던 옆 입력까지 끌려간다.
+        const { from, handle, g } = rec.dragUndo;
+        g?.indices.forEach(i => { a.coords[i] = [...from.coords[i]]; });
+        if (g?.kind === 'drag' && from.paths) a.paths[g.first] = from.paths[g.first];
         if (virtual) {
-            const g = rec.view.groups.find(gr => gr.first === virtual.first);
-            if (g) this._recShiftGroup(a, g, x - virtual.x, y - virtual.y);
+            if (g) this._recShiftGroup(a, g, x - handle[0], y - handle[1]);
             virtual.x = x; virtual.y = y;
         } else {
-            const g = rec.view.groups.find(gr => gr.indices.includes(idx));
             const pt = [Math.round(x), Math.round(y)];
             if (g && g.kind === 'move' && g.count > 1 && (idx === g.first || idx === g.last)) {
                 this._recWarpMove(a, g, idx === g.first ? 'start' : 'end', pt);
@@ -12552,24 +13735,31 @@ class ApiClient {
         } else {
             // 끄는 동안에도 위치판과 실제 화면의 선이 따라오게(서버는 손잡이만 먼저 옮긴다).
             rec.view.events = window.RecordReview.eventsFromAction(a, this._recEditPlaybackOptions());
-            rec.view.groups = window.RecordReview.groupEvents(rec.view.events);
+            // 지운 자리에서 묶음을 끊는 것도 목록과 같아야 한다 - 안 그러면 앞뒤 경로가 하나로 이어져 함께 옮겨진다.
+            rec.view.groups = window.RecordReview.groupEvents(rec.view.events, { breakBefore: new Set(rec.view.holes?.keys()) });
             rec.view.renderMap();
             rec.view.renderDetail();
             this._recEditPushOverlay();
         }
     }
 
-    // 화면녹화 편집 창이 열려 있으면 Ctrl+Z는 그 창 안의 되돌리기다. 매크로 전체를 되돌리면
+    // 화면 녹화 편집 창이 열려 있으면 Ctrl+Z는 그 창 안의 되돌리기다. 매크로 전체를 되돌리면
     // 편집 중인 액션이 창 뒤에서 바뀐다(Ctrl+Y도 같은 이유로 창이 열려 있는 동안은 먹지 않는다).
     _recEditHandlesUndoKey(e) {
         if (!this._recEdit || !(e.ctrlKey || e.metaKey) || e.altKey) return false;
         const key = (e.key || '').toLowerCase();
         if (key !== 'z' && key !== 'y') return false;
         const el = document.activeElement;
-        if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return false;
-        if (!_modalIsOpen(document.getElementById('action-edit-modal'))) return false;
+        if (_typesText(el)) return false;
+        const editor = document.getElementById('action-edit-modal');
+        if (!_modalIsOpen(editor)) return false;
         e.preventDefault();
-        if (key === 'z' && !e.shiftKey) this.recEditUndo();
+        // 위에 뜬 물음에 답하기 전에 뒤의 편집이 바뀌면, 답한 뒤 저장되는 것이 묻던 때와 다르다.
+        if (_topOpenModal() !== editor) return true;
+        const forward = key === 'y' || e.shiftKey;
+        // 타임라인은 줄·묶음을 따로 들고 있어 스스로 되돌린다 - 여기서 자료만 되돌리면 화면과 갈린다.
+        if (this._recEdit.timelineHistory) this._recEdit.timelineHistory(forward);
+        else if (!forward) this.recEditUndo();
         return true;
     }
 
@@ -12610,13 +13800,20 @@ class ApiClient {
         }
     }
 
+    // 끌던 것이 끝 신호 없이 끊겼으면(ESC 등) 목록을 옮긴 자리로 맞춘다.
+    _recEditEndDrag() {
+        if (!this._recEdit?.dragUndo) return;
+        this._recEdit.dragUndo = null;
+        this._recEditRefresh();
+    }
+
     async endRecScreenCheck(fromServer = false) {
         const check = this._recScreenCheck;
         if (!check) return;
         this._recScreenCheck = false;
         this._hideMarkers = true;
         clearTimeout(this._recOverlayTimer);
-        if (this._recEdit) this._recEdit.dragUndo = null;
+        this._recEditEndDrag();
         const edit = this._editingAction;
         if (!edit) return;
 
@@ -12639,6 +13836,7 @@ class ApiClient {
 
     async requestCloseActionEditModal() {
         const edit = this._editingAction;
+        if (edit?.savePending) return;          // 저장이 끝나면 창이 닫힌다 - 여기서 물으면 닫힌 뒤에도 물음이 남는다
         const modal = document.getElementById('action-edit-modal');
         if (this._recEdit && (this._recEditDirty()
             || (typeof _modalIsDirty === 'function' && _modalIsDirty(modal)))) {
@@ -12663,6 +13861,7 @@ class ApiClient {
         if (action.durations) action.durations.push(100.0);
         if (action.paths) action.paths.push(null);
         if (Array.isArray(action.click_snap_slots)) action.click_snap_slots[action.coords.length - 1] = null;
+        this._editingAction.pointOrder?.push(null);
         this._renderTypeSpecificUI(action);
         this.updateEditorOverlay();
     }
@@ -12672,6 +13871,7 @@ class ApiClient {
         const action = this._editingAction.action;
         if (action.type === 'multi') this._collectPointEdits(action);
         action.coords.splice(idx, 1);
+        this._editingAction.pointOrder?.splice(idx, 1);
         this._recArrays().slice(1).forEach(k => {
             if (Array.isArray(action[k])) action[k].splice(idx, 1);
         });
@@ -12684,6 +13884,8 @@ class ApiClient {
         const action = this._editingAction.action;
         this._collectPointEdits(action);
         [action.coords[idx], action.coords[idx-1]] = [action.coords[idx-1], action.coords[idx]];
+        const order = this._editingAction.pointOrder;
+        if (order) [order[idx], order[idx - 1]] = [order[idx - 1], order[idx]];
         this._recArrays().slice(1).forEach(k => {
             if (Array.isArray(action[k])) [action[k][idx], action[k][idx - 1]] = [action[k][idx - 1], action[k][idx]];
         });
@@ -12696,6 +13898,8 @@ class ApiClient {
         if (idx >= action.coords.length - 1) return;
         this._collectPointEdits(action);
         [action.coords[idx], action.coords[idx+1]] = [action.coords[idx+1], action.coords[idx]];
+        const order = this._editingAction.pointOrder;
+        if (order) [order[idx], order[idx + 1]] = [order[idx + 1], order[idx]];
         this._recArrays().slice(1).forEach(k => {
             if (Array.isArray(action[k])) [action[k][idx], action[k][idx + 1]] = [action[k][idx + 1], action[k][idx]];
         });
@@ -12713,23 +13917,23 @@ class ApiClient {
             const type = action.type;
             
             if (type === 'single' || type === 'right' || type === 'middle') {
-                const x = parseInt(document.getElementById('edit-coord-x')?.value) || 0;
-                const y = parseInt(document.getElementById('edit-coord-y')?.value) || 0;
+                const x = this._numberIn(document.getElementById('edit-coord-x'));
+                const y = this._numberIn(document.getElementById('edit-coord-y'));
                 action.coords = [[x, y]];
             } else if (type === 'drag') {
-                const sx = parseInt(document.getElementById('edit-drag-sx')?.value) || 0;
-                const sy = parseInt(document.getElementById('edit-drag-sy')?.value) || 0;
-                const ex = parseInt(document.getElementById('edit-drag-ex')?.value) || 0;
-                const ey = parseInt(document.getElementById('edit-drag-ey')?.value) || 0;
+                const sx = this._numberIn(document.getElementById('edit-drag-sx'));
+                const sy = this._numberIn(document.getElementById('edit-drag-sy'));
+                const ex = this._numberIn(document.getElementById('edit-drag-ex'));
+                const ey = this._numberIn(document.getElementById('edit-drag-ey'));
                 action.coords = [[sx, sy], [ex, ey]];
             } else if (type === 'multi') {
                 this._collectPointEdits(action);
             } else if (type === 'scroll_up' || type === 'scroll_down') {
-                const x = parseInt(document.getElementById('edit-scroll-x')?.value) || 0;
-                const y = parseInt(document.getElementById('edit-scroll-y')?.value) || 0;
+                const x = this._numberIn(document.getElementById('edit-scroll-x'));
+                const y = this._numberIn(document.getElementById('edit-scroll-y'));
                 action.coords = [[x, y]];
             }
-            // 화면녹화는 고칠 때마다 배열에 바로 쓰므로 모을 것이 없다.
+            // 화면 녹화는 고칠 때마다 배열에 바로 쓰므로 모을 것이 없다.
             
             this.updateEditorOverlay();
         }, 200);
@@ -12738,8 +13942,8 @@ class ApiClient {
     _collectPointEdits(action) {
         const rows = document.querySelectorAll('.edit-point-row');
         rows.forEach((row, i) => {
-            const x = parseInt(row.querySelector('.edit-pt-x')?.value) || 0;
-            const y = parseInt(row.querySelector('.edit-pt-y')?.value) || 0;
+            const x = this._numberIn(row.querySelector('.edit-pt-x'));
+            const y = this._numberIn(row.querySelector('.edit-pt-y'));
             action.coords[i] = [x, y];
             if (action.buttons) action.buttons[i] = row.querySelector('.edit-pt-btn')?.value || 'left';
             if (action.intervals) {
@@ -12780,7 +13984,12 @@ class ApiClient {
 
     focusEditPoint(idx) {
         if (!this._editingAction) return;
-        if (this._recEdit) { this._recEdit.view.focusIndex(idx); return; }
+        if (this._recEdit) {
+            this._recEditEndDrag();
+            // 실제 화면 확인 중에는 고른 것만 보인다. 선택을 바꾸면 잡은 점이 화면에서 사라져 끌기가 끊긴다.
+            if (!this._recScreenCheck || !this._recEdit.view.selected.has(idx)) this._recEdit.view.focusIndex(idx);
+            return;
+        }
         
         const row = document.querySelector(`.edit-point-row[data-idx="${idx}"]`);
         if (row) {
@@ -12812,7 +14021,7 @@ class ApiClient {
     }
 
     recaptureCoord(idx) {
-        this.notify('좌표를 다시 찍으려면 이 창을 닫고 해당 액션 타입의 캡처 모드를 사용하세요.', '좌표 다시 찍기');
+        this.notify('좌표를 다시 지정하려면 이 창을 닫고 해당 액션 타입의 캡처 모드를 사용하세요.', '좌표 다시 지정');
     }
 
     closeActionEditModal() {
@@ -12825,6 +14034,10 @@ class ApiClient {
         document.querySelector('#action-edit-modal .modal-content')?.classList.remove('rec-edit-workspace');
         const badge = document.getElementById('edit-dirty-badge');
         if (badge) badge.hidden = true;
+        window.RecordScenes?.dispose('scene-editor');
+        // 남겨 두면 그 안의 처리기가 되돌리기 사본(긴 녹화면 수백 MB)을 다음 편집 때까지 붙잡는다.
+        const typeSpecific = document.getElementById('edit-type-specific');
+        if (typeSpecific) typeSpecific.innerHTML = '';
         this._recEdit = null;
         clearTimeout(this._recOverlayTimer);
         this._editingAction = null;
@@ -12862,7 +14075,7 @@ class ApiClient {
             // AI 판단은 되풀이해 살펴보는 조건이 아니라 고를 수 없다(늘 '못 찾음'이 되어 액션을 되풀이한다).
             if (c.cond_type === 'agent') {
                 o.disabled = true;
-                o.textContent += ' (AI 판단 - 성공 확인에 못 씀)';
+                o.textContent += ' (AI 판단 - 성공 확인에 사용할 수 없음)';
             }
             sel.appendChild(o);
         });
@@ -12886,7 +14099,11 @@ class ApiClient {
         document.getElementById('edit-retry-expect').value = action.retry_expect === 'disappear' ? 'disappear' : 'appear';
         document.getElementById('edit-retry-timeout').value =
             (action.retry_timeout === undefined || action.retry_timeout === null) ? 3 : action.retry_timeout;
-        document.getElementById('edit-retry-timeout-unit').value = action.retry_timeout_unit || 's';
+        const unit = document.getElementById('edit-retry-timeout-unit');
+        const choice = window.RecordReview.unitChoice(action.retry_timeout_unit);
+        // 없는 단위를 고르면 칸이 비고, 저장할 때 빈 단위가 나가 1시간이 1초가 됐다.
+        if (![...unit.options].some(o => o.value === choice)) unit.add(new Option('시간', choice));
+        unit.value = choice;
         document.getElementById('edit-retry-max').value =
             (action.retry_max === undefined || action.retry_max === null) ? 3 : action.retry_max;
         document.getElementById('edit-retry-onfail').value = action.retry_on_fail || 'continue';
@@ -12901,12 +14118,15 @@ class ApiClient {
         const sel = document.getElementById('edit-retry-cond');
         const hasCond = sel && sel.options.length > 0;
         body.retry_enabled = !!(chk.checked && hasCond);
-        // 조건 번호는 -1이 "지움"이다(서버의 _apply_retry_fields 참고).
-        body.retry_cond_index = hasCond ? parseInt(sel.value, 10) : -1;
+        // 조건 번호는 -1이 "지움"이다(서버의 _apply_retry_fields 참고). 켜지도 않았고 원래 없던 조건을 칸에 보이는
+        // 첫 조건으로 적으면, 쓰지 않는 조건이 '쓰는 중'이 된다.
+        const had = (this._editingAction?.action.retry_cond_index ?? -1) >= 0;
+        body.retry_cond_index = hasCond && (body.retry_enabled || had) ? parseInt(sel.value, 10) : -1;
         body.retry_expect = document.getElementById('edit-retry-expect').value;
-        body.retry_timeout = parseFloat(document.getElementById('edit-retry-timeout').value) || 3;
+        const number = (value, fallback) => Number.isFinite(value) ? value : fallback;     // 0도 뜻이 있는 값이다
+        body.retry_timeout = number(parseFloat(document.getElementById('edit-retry-timeout').value), 3);
         body.retry_timeout_unit = document.getElementById('edit-retry-timeout-unit').value;
-        body.retry_max = parseInt(document.getElementById('edit-retry-max').value, 10) || 3;
+        body.retry_max = number(parseInt(document.getElementById('edit-retry-max').value, 10), 3);
         body.retry_on_fail = document.getElementById('edit-retry-onfail').value;
     }
 
@@ -12914,7 +14134,7 @@ class ApiClient {
         if (!this._editingAction) return;
         const res = await this.post('action/test_background_input', { action_id: this._editingAction.actionId });
         if (res?.status === 'sent') {
-            await this.notify(`'${res.window_title}' 창에 테스트 입력을 한 번 보냈습니다.\n그 창에 실제로 반영됐는지 확인하세요. (아무 변화가 없으면 이 앱은 배경 입력을 지원하지 않는 종류입니다)`, '배경 입력 테스트');
+            await this.notify(`'${res.window_title}' 창에 테스트 입력을 한 번 전송했습니다.\n대상 창에 실제로 입력됐는지 확인하세요. (아무 변화가 없으면 이 앱은 배경 입력을 지원하지 않는 종류입니다)`, '배경 입력 테스트');
         } else {
             await this.notify(res?.message || '테스트 전송에 실패했습니다.', '배경 입력 테스트');
         }
@@ -12950,12 +14170,69 @@ class ApiClient {
         return null;
     }
 
-    async saveActionEdit() {
+    /** 저장에 성공하면 true. splitAt: 나누기가 다루는 지운 자리 - 남은 자리로 세지 않는다. */
+    /** 액션 편집을 보내고 답을 기다린다. 그동안 고친 것은 저장되지 않고 창과 함께 사라지므로 창을 잠근다. */
+    async _postActionEdit(edit, body) {
+        const content = document.getElementById('action-edit-modal')?.querySelector?.('.modal-content');
+        const focused = document.activeElement;
+        const sent = JSON.parse(JSON.stringify(body));
+        edit.locked = true;
+        if (content) content.inert = true;
+        try {
+            const res = await this.post('action/edit', sent);
+            if (res?.reason !== 'record_edit_changed' || !await this._refreshEditContext(edit)) return res;
+            return await this.post('action/edit', { ...sent, record_edit_context: edit.recordEditContext });
+        } finally {
+            edit.locked = false;
+            if (content) content.inert = false;
+            if (content?.contains(focused)) focused.focus({ preventScroll: true });
+        }
+    }
+
+    /** 매크로가 바뀌어 저장이 거절됐다. 이 녹화와 조건(번호로 가리킨다)이 연 때와 같으면 새 지문을 받아 온다 - 덮어쓸 남의 변경이 없다.
+     *  다시 저장할 때 서버가 그 지문을 또 견주므로, 그 사이 바뀌면 다시 거절된다. */
+    async _refreshEditContext(edit) {
+        const context = edit.recordEditContext;
+        const state = await this.get('state');
+        if (this._editingAction !== edit || !context || typeof state?.macro_fingerprint !== 'string'
+            || state.opened_seq !== context.opened_seq || this._editBase(state, edit.actionId) !== edit.openBase) return false;
+        context.macro_fingerprint = state.macro_fingerprint;
+        return true;
+    }
+
+    _editBase(state, actionId) {
+        return JSON.stringify([state.actions?.[actionId], state.conditions]);
+    }
+
+    async saveActionEdit({ splitAt = null } = {}) {
         const editSession = this._editingAction;
-        if (!editSession || editSession.savePending) return;
+        if (!editSession || editSession.savePending) return false;
         const { actionId, action } = editSession;
         const type = action.type;
 
+        // 물음이 끝난 뒤에 값을 담는다 - 묻는 동안 바뀐 배열과 앞서 담은 배열이 섞이면 대기가 다른 입력으로 밀린다.
+        if (type === 'record') {
+            if (this._recEdit?.sceneChoicePending) {
+                await this.notify('이동한 위치를 어디에 적용할지 먼저 선택하세요.', '녹화 액션 저장');
+                return false;
+            }
+            const incompleteKey = this._recEditNewIncompleteKey(action);
+            if (incompleteKey) {
+                const reason = !incompleteKey.key && incompleteKey.type === 'key_tap'
+                    ? '키 이름을 입력하세요.'
+                    : '같은 키의 누름과 뗌을 순서대로 지정하세요.';
+                await this.notify(`${this._recEditRowNumber(incompleteKey.i)}번 이벤트에 ${reason}`, '녹화 액션 저장');
+                return false;
+            }
+            const holes = this._recEditActiveHoleCount(splitAt);
+            if (holes && !await this.confirmDialog(this._recEdit?.timelineHistory
+                ? `삭제한 위치가 ${holes}곳 남아 있습니다. 삭제한 클릭·키가 화면을 변경하는 동작이면, 재생할 때 다음 동작이 잘못된 위치를 클릭할 수 있습니다.\n\n시간 막대의 노란 위치를 확인하세요. 대신할 이벤트는 ‘목록 편집’의 ⚠ 줄에서 추가하고, 대기·AI 판단을 추가하려면 추가할 위치에서 녹화를 분리하세요. 문제없는 위치라면 그대로 저장하세요.`
+                : `삭제한 위치가 ${holes}곳 남아 있습니다. 삭제한 클릭·키가 화면을 변경하는 동작이면, 재생할 때 다음 동작이 잘못된 위치를 클릭할 수 있습니다.\n\n목록의 ⚠ 줄에서 대신할 이벤트를 추가하거나, 녹화를 분리해 사이에 대기·AI 판단을 추가할 수 있습니다. 문제없는 위치라면 그대로 저장하세요.`,
+                { title: '삭제한 위치 확인', okText: '그대로 저장', cancelText: '돌아가기' })) return false;
+            if (this._editingAction !== editSession) return false;
+        }
+
+        if (type !== 'record' && !this.numbersOk('action-edit-modal')) return false;
         const body = { action_id: actionId, input_mode: document.getElementById('edit-input-mode').value };
         if (editSession.recordEditContext) body.record_edit_context = editSession.recordEditContext;
 
@@ -12963,18 +14240,18 @@ class ApiClient {
 
         // --- Type-specific data ---
         if (type === 'single' || type === 'right' || type === 'middle') {
-            const x = parseInt(document.getElementById('edit-coord-x')?.value) || 0;
-            const y = parseInt(document.getElementById('edit-coord-y')?.value) || 0;
+            const x = this._numberIn(document.getElementById('edit-coord-x'));
+            const y = this._numberIn(document.getElementById('edit-coord-y'));
             body.coords = [[x, y]];
         } else if (type === 'drag') {
-            const sx = parseInt(document.getElementById('edit-drag-sx')?.value) || 0;
-            const sy = parseInt(document.getElementById('edit-drag-sy')?.value) || 0;
-            const ex = parseInt(document.getElementById('edit-drag-ex')?.value) || 0;
-            const ey = parseInt(document.getElementById('edit-drag-ey')?.value) || 0;
+            const sx = this._numberIn(document.getElementById('edit-drag-sx'));
+            const sy = this._numberIn(document.getElementById('edit-drag-sy'));
+            const ex = this._numberIn(document.getElementById('edit-drag-ex'));
+            const ey = this._numberIn(document.getElementById('edit-drag-ey'));
             body.coords = [[sx, sy], [ex, ey]];
-            body.drag_duration = parseFloat(document.getElementById('edit-drag-duration')?.value) || 0.5;
+            body.drag_duration = this._numberIn(document.getElementById('edit-drag-duration'), 0.5);
         } else if (type === 'multi' || type === 'record') {
-            // 화면녹화는 고칠 때마다 배열에 바로 썼다(줄마다 입력칸이 없다).
+            // 화면 녹화는 고칠 때마다 배열에 바로 썼다(줄마다 입력칸이 없다).
             if (type === 'multi') this._collectPointEdits(action);
             body.coords = action.coords;
             body.buttons = action.buttons;
@@ -12982,25 +14259,23 @@ class ApiClient {
             body.keys = action.keys;
             body.paths = action.paths;
             if (Array.isArray(action.click_snap_slots)) {
-                body.click_snap_slots = action.coords.map((_, i) => action.click_snap_slots[i] ?? null);
+                body.click_snap_slots = action.coords.map((_, i) => this._recClickPicture(i));
             }
             if (type === 'record') {
                 const R = window.RecordReview;
-                const incompleteKey = this._recEditNewIncompleteKey(action);
-                if (incompleteKey) {
-                    const reason = !incompleteKey.key && incompleteKey.type === 'key_tap'
-                        ? '키 이름을 입력하세요.'
-                        : '같은 키의 누름과 뗌을 차례로 지정하세요.';
-                    await this.notify(`${incompleteKey.i + 1}번 이벤트에 ${reason}`, '녹화 액션 저장');
-                    return;
-                }
-                if (Array.isArray(action.intervals)) {
-                    body.intervals = Array.from(action.intervals, value => R.recordedDelay(value, 1));
-                }
-                if (Array.isArray(action.durations)) {
-                    body.durations = Array.from(action.durations, value => R.recordedDelay(value, 100));
+                if (this._recEdit?.original && editSession.recordEditContext) body.original_slots = this._recEdit.original;
+                // 대기·누름에 적힌 ${변수} 글은 서버가 숫자만 받아 보낼 수 없다. 손대지 않았으면 빼고 보내 그대로 남긴다.
+                const opened = JSON.parse(this._recEdit?.baseline || '{}');
+                const hasText = values => values.some(v => typeof v === 'string' && v.trim() && !Number.isFinite(Number(v)));
+                for (const [field, fallback] of [['intervals', 1], ['durations', 100]]) {
+                    const values = action[field];
+                    if (!Array.isArray(values)
+                        || (hasText(values) && JSON.stringify(values) === JSON.stringify(opened[field]))) continue;
+                    body[field] = Array.from(values, value => R.recordedDelay(value, fallback));
                 }
                 body.playback_speed = R.recordedSpeed(document.getElementById('edit-playback-speed')?.value);
+                if (typeof action.ime_hangul === 'boolean' && this._recEdit?.original
+                    && R.hangulFlipped(opened, this._recEdit.original, action.buttons || [])) body.ime_hangul = !action.ime_hangul;
             } else {
                 body.intervals = action.intervals;
                 body.durations = action.durations;
@@ -13010,8 +14285,8 @@ class ApiClient {
             body.use_fixed_position = useFixed;
             body.scroll_amount = parseInt(document.getElementById('edit-scroll-amount')?.value) || 3;
             if (useFixed) {
-                const x = parseInt(document.getElementById('edit-scroll-x')?.value) || 0;
-                const y = parseInt(document.getElementById('edit-scroll-y')?.value) || 0;
+                const x = this._numberIn(document.getElementById('edit-scroll-x'));
+                const y = this._numberIn(document.getElementById('edit-scroll-y'));
                 body.coords = [[x, y]];
             }
         } else if (type === 'key_down') {
@@ -13034,18 +14309,19 @@ class ApiClient {
 
         editSession.savePending = true;
         try {
-            const res = await this.post('action/edit', body);
+            const res = await this._postActionEdit(editSession, body);
             if (!this._requestSucceeded(res, 'updated')) {
                 await this.reportRequestFailure(res, '액션 저장 실패', '액션을 저장하지 못했습니다.');
-                return;
+                return false;
             }
             // The user can close this editor and open another action while the request is in flight.
             // A late success belongs to the old object and must not close the new modal session.
             if (this._editingAction !== editSession) {
                 await this.getAppState();
-                return;
+                return true;
             }
             this.closeActionEditModal();
+            return true;
         } finally {
             editSession.savePending = false;
         }
@@ -13087,7 +14363,7 @@ class ApiClient {
                 .map(v => `<option value="${esc(v)}"></option>`).join('');
         }
         this.setVariableEditFields('varstep', step || { var_edit_operator: '+', var_edit_value: 1 });
-        document.getElementById('var-step-modal-title').textContent = step ? '🔢 변수 조작 수정' : '🔢 변수 조작 넣기';
+        document.getElementById('var-step-modal-title').textContent = step ? '🔢 변수 조작 수정' : '🔢 변수 조작 추가';
         document.getElementById('var-step-error').textContent = '';
         document.getElementById('var-step-modal').style.display = 'flex';
         setTimeout(() => document.getElementById('varstep-var-edit-name')?.focus(), 0);
@@ -13107,8 +14383,8 @@ class ApiClient {
             const raw = document.getElementById('varstep-var-edit-value').value.trim();
             // readVariableEditFields는 숫자가 아니면 0으로 바꾼다. 여기서는 "abc"를 0으로 조용히
             // 저장하지 않고 되묻는다 - 수식을 쓰려던 거라면 연산을 "수식"으로 바꾸면 된다.
-            if (raw === '' || !Number.isFinite(Number(raw))) {
-                errorEl.textContent = '값에는 숫자를 적어 주세요. ${변수}를 쓰려면 연산을 "수식"으로 고르세요.';
+            if (Number.isNaN(this.userNumber(raw))) {
+                errorEl.textContent = '값에는 숫자를 입력해 주세요. ${변수}를 사용하려면 연산을 "수식"으로 선택하세요.';
                 return;
             }
         }
@@ -13126,24 +14402,40 @@ class ApiClient {
         }
     }
 
+    /** 이 녹화의 편집이 최소화돼 있으면 알리고 true. 분할하면 그 편집을 저장해도 매크로에 반영되지 않는다. */
+    _recSplitBlockedByDraft(actionId) {
+        const editing = globalThis.RecordTimeline?.minimized?.() ? this._editingAction?.actionId : null;
+        if (!editing || editing !== actionId) return false;
+        globalThis.RecordTimeline.nudge('녹화 편집을 먼저 저장하거나 닫아 주세요.');
+        return true;
+    }
+
     async splitRecordingAction(cycleIdx, actionIdx) {
-        const data = await this.post('action/split_recording', { cycle_index: cycleIdx, step_index: actionIdx });
+        const step = this.appState?.cycles?.[cycleIdx]?.actions?.[actionIdx];
+        const actionId = typeof step === 'string' ? step : step?.action_id;
+        if (this._recSplitBlockedByDraft(actionId)) return;
+        const data = await this.post('action/split_recording', { cycle_index: cycleIdx, step_index: actionIdx,
+            action_id: actionId, opened_seq: this.appState?.opened_seq });
         if (data && data.status === 'split') {
             this.getAppState();
-            // 스텝에 걸어 둔 설정 중 옮길 자리가 없어 빠진 것을 알린다. 조용히 빠지면
-            // 쪼갠 것만으로 매크로가 다르게 도는데, 사용자는 그 원인을 이 버튼과 잇지 못한다.
-            const 빠진것 = (data.dropped || []);
-            if (빠진것.length) {
-                const 옮긴것 = (data.carried || []);
-                await this.notify(
-                    `${빠진것.join(', ')}은(는) 쪼갠 동작들에 옮길 자리가 없어 빠졌습니다.`
-                    + (옮긴것.length ? ` (${옮긴것.join(', ')}은(는) 그대로 옮겼습니다.)` : '')
-                    + ' 필요하면 액션 설정에서 다시 지정하세요.',
-                    '녹화 분할');
-            }
+            await this._notifySplitDropped(data);
         } else if (data) {
             await this.notify(data.message || '알 수 없는 오류', '분할 실패');
         }
+    }
+
+    // 스텝에 걸어 둔 설정 중 옮길 자리가 없어 빠진 것을 알린다. 조용히 빠지면
+    // 쪼갠 것만으로 매크로가 다르게 도는데, 사용자는 그 원인을 이 버튼과 잇지 못한다.
+    // 블록 모드의 분할(blocks.js)도 함께 쓴다.
+    async _notifySplitDropped(data) {
+        const 빠진것 = (data.dropped || []);
+        if (!빠진것.length) return;
+        const 이동한것 = (data.carried || []);
+        await this.notify(
+            `${빠진것.join(', ')}은(는) 분할한 동작에 적용할 수 없어 제외했습니다.`
+            + (이동한것.length ? ` (${이동한것.join(', ')}은(는) 그대로 이동했습니다.)` : '')
+            + ' 필요하면 액션 설정에서 다시 지정하세요.',
+            '녹화 분할');
     }
 
     openCycleStepModal(cycleIdx, stepIdx, isGlobal = false) {
@@ -13169,7 +14461,7 @@ class ApiClient {
             if (subtitle) {
                 subtitle.textContent = this._stepModalFromHome
                     ? `홈 목록의 ‘${info.name}’ 사이클. 이 사이클에만 적용됩니다.`
-                    : `‘${info.name}’ · 실행 순서 ${ordinal}번째 항목. 여기서 바꾼 반복·대기는 이 자리에만 적용됩니다.`;
+                    : `‘${info.name}’ · 실행 순서 ${ordinal}번째 항목. 여기서 변경한 반복·대기는 이 위치에만 적용됩니다.`;
                 subtitle.hidden = false;
             }
             this._stepReturnFocus = document.activeElement;
@@ -13193,7 +14485,7 @@ class ApiClient {
             // 나머지 종류는 내부 고유번호(UUID)가 그대로 보였다(2026-11-07 실제 앱 확인).
             document.getElementById('cycle-step-action-name').innerText = action
                 ? [action.name, this.describeAction(action).typeLabel].filter(Boolean).join(' · ')
-                : '(지워진 액션)';
+                : '(삭제된 액션)';
         }
 
         this._editingCycleStep = { cycleIdx, stepIdx, isGlobal };
@@ -13264,13 +14556,13 @@ class ApiClient {
         }
         const resetBtn = document.querySelector('#cycle-step-modal .step-props-foot .btn-ghost');
         if (resetBtn) resetBtn.title = isGlobal
-            ? '처음 추가했을 때와 같은 설정으로 되돌립니다(전체 실행 사이클: 1회 · 대기 없음). 저장해야 적용됩니다.'
-            : '처음 추가했을 때와 같은 설정으로 되돌립니다(액션: 고정 1초 대기 · 1회). 저장해야 적용됩니다.';
+            ? '처음 추가했을 때와 같은 설정으로 복원합니다(전체 실행 사이클: 1회 · 대기 없음). 저장해야 적용됩니다.'
+            : '처음 추가했을 때와 같은 설정으로 복원합니다(액션: 고정 1초 대기 · 1회). 저장해야 적용됩니다.';
 
         const when = document.getElementById('step-wait-when');
         if (when) when.textContent = isGlobal
-            ? '이 사이클을 한 번 실행할 때마다 끝난 뒤 이만큼 기다립니다. 마지막 실행 뒤에도 기다렸다가 다음 항목으로 넘어갑니다.'
-            : '액션을 한 번 실행할 때마다 끝난 뒤 이만큼 기다립니다. 마지막 실행 뒤에도 기다렸다가 다음 액션으로 넘어갑니다.';
+            ? '이 사이클을 한 번 실행할 때마다 끝난 뒤 이만큼 대기합니다. 마지막 실행 뒤에도 대기했다가 다음 항목을 실행합니다.'
+            : '액션을 한 번 실행할 때마다 끝난 뒤 이만큼 대기합니다. 마지막 실행 뒤에도 대기했다가 다음 액션을 실행합니다.';
         this._renderStepForEachHint(isGlobal ? step : null);
         this._bindStepTimingModal();
         this.onStepSequenceTypeChange();
@@ -13294,8 +14586,8 @@ class ApiClient {
         hint.hidden = !cycle;
         const text = document.getElementById('step-loop-foreach-text');
         if (text && cycle) text.textContent = cycle.loop_mode === 'for_each'
-            ? `이 사이클은 이미 ‘${cycle.for_each_var || '?'}’ 목록의 항목마다 돕니다(사이클 🔧 속성). 여기 반복과 곱해집니다.`
-            : '목록의 항목마다 되풀이하려면 세부 편집 → 사이클 관리의 🔧 속성에서 정합니다.';
+            ? `이 사이클은 이미 ‘${cycle.for_each_var || '?'}’ 목록의 항목마다 한 번씩 실행합니다(사이클 🔧 속성). 여기 반복과 곱해집니다.`
+            : '목록의 항목마다 반복하려면 세부 편집 → 사이클 관리의 🔧 속성에서 정합니다.';
     }
 
     async openForEachCycleSettingsFromStep() {
@@ -13323,7 +14615,7 @@ class ApiClient {
         return {
             var_edit_name: document.getElementById(`${prefix}-var-edit-name`).value.trim(),
             var_edit_operator: op,
-            var_edit_value: op === 'expr' ? 0 : (Number(raw) || 0),
+            var_edit_value: op === 'expr' ? 0 : (this.userNumber(raw) || 0),
             var_edit_expression: op === 'expr' ? raw : null,
         };
     }
@@ -13339,16 +14631,16 @@ class ApiClient {
     // ====================================================
     triggerDirectiveText(value, ctx) {
         const map = {
-            resume: ctx === 'cycle' ? '다음 액션으로 계속' : (ctx === 'bg' ? '하던 실행 계속' : '다음 항목으로 계속'),
+            resume: ctx === 'cycle' ? '다음 액션으로 계속' : (ctx === 'bg' ? '기존 실행 계속' : '다음 항목으로 계속'),
             skip: ctx === 'cycle' ? '건너뛰고 다음 액션으로' : '건너뛰고 다음 항목으로',
             stop: '매크로 즉시 정지',
             restart: '처음부터 다시 시작',
-            change_order: '사이클 실행 순서 바꾸기',
+            change_order: '사이클 실행 순서 변경',
             stop_after_action: ctx === 'cycle' ? '이 트리거를 마치고 정지' : '지금 액션을 마치고 정지',
-            stop_after_cycle: '지금 사이클을 마치고 정지',
-            break_cycle: '이 사이클 빠져나가기 (남은 반복도 건너뜀)',
+            stop_after_cycle: '현재 사이클을 마치고 정지',
+            break_cycle: '이 사이클 중단 (남은 반복도 건너뜀)',
             sequence: ctx === 'cycle' ? '액션 하나 실행' : '작업 목록 실행',
-            variable_edit: '변수 바꾸기',
+            variable_edit: '변수 변경',
         };
         return map[value] || `알 수 없는 동작(${value})`;
     }
@@ -13371,19 +14663,19 @@ class ApiClient {
         const cond = (Number.isInteger(ci) && ci >= 0 && ci < conds.length) ? conds[ci] : null;
         const issues = [];
         if (!cond) {
-            issues.push('감시할 조건을 찾을 수 없습니다(지워졌거나 번호가 잘못됨) — 실행할 때 이 트리거는 건너뜁니다');
+            issues.push('감시할 조건을 찾을 수 없습니다(삭제됐거나 번호가 잘못됨) — 실행할 때 이 트리거는 건너뜁니다');
             return { cond, ci, issues };
         }
         this.conditionIssues(cond, []).forEach(m => issues.push(`조건에 문제가 있습니다: ${m}`));
         if (ctx === 'bg' && cond.cond_type === 'agent') {
-            issues.push('AI 판단 조건은 백그라운드 감시에서 평가되지 않아, 실행할 때 이 감시는 시작하지 않습니다 — 수정 창에서 대기로 바꾸거나 다른 조건을 고르세요');
+            issues.push('AI 판단 조건은 백그라운드 감시에서 평가되지 않아, 실행할 때 이 감시는 시작하지 않습니다 — 수정 창에서 대기로 변경하거나 다른 조건을 선택하세요');
         }
         if (ctx === 'wait' && (item.after_trigger === 'break_cycle' || item.not_detected_action === 'break_cycle')) {
-            issues.push("'지금 사이클 빠져나가기'는 대기 트리거에서 쓸 수 없어 실행할 때 건너뜁니다 — 수정 창에서 다른 동작을 고르세요");
+            issues.push("'이 사이클 중단'은 대기 트리거에서 사용할 수 없어 실행할 때 건너뜁니다 — 수정 창에서 다른 동작을 선택하세요");
         }
         const known = ['resume', 'stop', 'restart', 'stop_after_action', 'stop_after_cycle', 'break_cycle', 'variable_edit', 'change_order', 'sequence'];
         if (item.after_trigger && !known.includes(item.after_trigger)) {
-            issues.push(`알 수 없는 감지 후 동작(${item.after_trigger})이라 실행할 때 그냥 계속 진행합니다`);
+            issues.push(`알 수 없는 감지 후 동작(${item.after_trigger})이라 실행할 때 무시하고 계속 진행합니다`);
         }
         return { cond, ci, issues };
     }
@@ -13402,7 +14694,7 @@ class ApiClient {
 
     /** 사이클 트리거가 놓인 자리 = 뒤에서 처음 나오는 스텝(구조 줄은 건너뜀). 설정 창의 "기다릴 자리"와 같은 규칙. */
     cycleTriggerPositionText(steps, idx, actions) {
-        const verb = steps[idx] && steps[idx].check_once ? '확인' : '기다림';   // 갈림길은 기다리지 않는다
+        const verb = steps[idx] && steps[idx].check_once ? '확인' : '대기';   // 조건 분기는 기다리지 않는다
         for (let j = idx + 1; j < steps.length; j++) {
             const st = steps[j];
             const aid = (typeof st === 'string') ? st : st?.action_id;
@@ -13415,7 +14707,7 @@ class ApiClient {
     /** 사이클 트리거의 '액션 하나 실행'을 무엇을 하고 그다음 어떻게 되는지까지("‘파일 없음 알림’ 실행 → 이 사이클 끝"). */
     _cycleSequenceText(tasks, after, s) {
         const t = (tasks || [])[0];
-        let name = '고른 액션 없음';
+        let name = '선택한 액션 없음';
         if (t && t.target_type === 'cycle') {
             const c = s?.cycles?.[t.target_id];
             name = c ? (c.name || `사이클 ${Number(t.target_id) + 1}`) : '없는 사이클';
@@ -13444,7 +14736,7 @@ class ApiClient {
 
     triggerWaitText(item, ctx) {
         const t = Number(item?.timeout ?? 0);
-        if (!(t > 0)) return '맞을 때까지 기다림';
+        if (!(t > 0)) return '맞을 때까지 대기';
         return `최대 ${t}${this.unitLabel(item.timeout_unit || 's')} · 시간이 지나면 ${this.triggerDirectiveText(item.not_detected_action || 'skip', ctx)}`;
     }
 
@@ -13461,12 +14753,12 @@ class ApiClient {
             const target = this.triggerTargetText(item, s);
             parts.push(`${when} → ${target ? `${target} → ` : ''}${dir}`);
         } else if (item.check_once) {
-            // 🔀 갈림길 - 기다리지 않고 한 번 확인
+            // 🔀 조건 분기 - 기다리지 않고 한 번 확인
             const nd = item.not_detected_action || 'skip';
-            const ndText = nd === 'skip' ? '그냥 다음으로'
+            const ndText = nd === 'skip' ? '다음으로 계속'
                 : nd === 'sequence' ? this._cycleSequenceText(item.nd_sequence_tasks, item.nd_after_sequence, s)
                 : this.triggerDirectiveText(nd, ctx);
-            parts.push(`🔀 한 번 확인: 맞으면 ${item.after_trigger === 'resume' || !item.after_trigger ? '그냥 다음으로' : dir} / 아니면 ${ndText}`);
+            parts.push(`🔀 한 번 확인: 맞으면 ${item.after_trigger === 'resume' || !item.after_trigger ? '다음으로 계속' : dir} / 아니면 ${ndText}`);
         } else {
             const when = mode === 'disappear' ? '사라지면' : '감지되면';
             const target = ctx === 'wait' ? this.triggerTargetText(item, s) : '';
@@ -13481,7 +14773,7 @@ class ApiClient {
                 parts.push(this.triggerWaitText(item, ctx));
             }
         }
-        if (item.remote_alert_on_trigger) parts.push('알림 보냄');
+        if (item.remote_alert_on_trigger) parts.push('알림 전송');
         return parts.join(' · ');
     }
 
@@ -13547,18 +14839,18 @@ class ApiClient {
         const cond = cur === null ? null : this.appState?.conditions?.[cur];
         if (btn) {
             btn.innerHTML = cur === null
-                ? '<span class="trig-pick-placeholder">조건을 고르세요</span><span class="trig-pick-caret" aria-hidden="true">▾</span>'
+                ? '<span class="trig-pick-placeholder">조건을 선택하세요</span><span class="trig-pick-caret" aria-hidden="true">▾</span>'
                 : `${this.triggerConditionHtml(cond, cur)}<span class="trig-pick-caret" aria-hidden="true">▾</span>`;
         }
         // 고른 조건 때문에 이 트리거가 못 도는 경우(없는 조건 · 백그라운드의 AI 판단 · 고장 난 조건)를 칸 아래에 말한다.
         const problem = document.getElementById(`${prefix}-cond-problem`);
         if (problem) {
             const msgs = [];
-            if (cur !== null && !cond) msgs.push('고른 조건을 찾을 수 없습니다. 다른 조건을 고르세요.');
+            if (cur !== null && !cond) msgs.push('선택한 조건을 찾을 수 없습니다. 다른 조건을 선택하세요.');
             if (cond) {
                 this.conditionIssues(cond, []).forEach(m => msgs.push(`조건에 문제가 있습니다: ${m}`));
                 if (this.conditionPickerContext(prefix) === 'bg' && cond.cond_type === 'agent') {
-                    msgs.push('AI 판단 조건은 백그라운드 감시에서 평가되지 않습니다 — 대기로 바꾸거나 다른 조건을 고르세요.');
+                    msgs.push('AI 판단 조건은 백그라운드 감시에서 평가되지 않습니다 — 대기로 변경하거나 다른 조건을 선택하세요.');
                 }
             }
             problem.hidden = !msgs.length;
@@ -13664,7 +14956,7 @@ class ApiClient {
             const nd = document.getElementById(prefix === 'trigger' ? 'trigger-not-detected' : 'trigger-block-not-detected');
             if (timeout) timeout.value = 0;
             if (nd) nd.value = 'skip';
-            this.showToast('⏰ 시간 조건은 그 시각까지 기다립니다 — 최대 대기를 0(끝없이)으로 맞췄습니다.');
+            this.showToast('⏰ 시간 조건은 지정한 시각까지 대기합니다 — 최대 대기를 0(제한 없음)으로 설정했습니다.');
         }
         document.getElementById(`${prefix}-cond-btn`)?.focus();
     }
@@ -13674,9 +14966,9 @@ class ApiClient {
     }
 
     /** + 새 조건: 조건 편집 창을 위에 띄우고, 만들고 나면 이 트리거 창으로 돌아와 그 조건을 고른다. */
-    createConditionForTrigger(prefix) {
+    createConditionForTrigger(prefix, type = null) {
         const opener = document.activeElement;
-        this.openConditionModal(null, true, null, opener);
+        this.openConditionModal(null, true, type, opener);
         // 연 **뒤에** 건다 - 조건 창은 열 때마다 지난번 것을 지운다(다른 곳에서 만든 조건이 트리거로 새지 않게).
         this._afterConditionCreated = (newIdx) => {
             this.renderConditionPicker(prefix);
@@ -13691,10 +14983,10 @@ class ApiClient {
         // 감시 방식을 바꾸면 onTriggerBlockKindChange가 다시 불러 따라 바뀐다. 저장 칸·동작은 그대로다.
         const kind = cycle ? '사이클 트리거'
             : (document.getElementById('trigger-block-kind-bg')?.checked ? '백그라운드 감시' : '대기 트리거');
-        // 홈 목록에서 연 사이클 트리거 창은 홈의 말로: '⏳ 기다리기 넣기' / '🔀 갈림길 고치기'(확인 방식을 바꾸면 따라 바뀐다).
+        // 홈 목록에서 연 사이클 트리거 창은 홈의 말로: '⏳ 조건 대기 추가' / '🔀 조건 분기 고치기'(확인 방식을 바꾸면 따라 바뀐다).
         const home = cycle && this._cycleTriggerFromHome;
         const once = home && document.getElementById('trigger-check-mode')?.value === 'once';
-        if (title) title.textContent = home ? `${once ? '🔀 갈림길' : '⏳ 기다리기'} ${create ? '넣기' : '고치기'}`
+        if (title) title.textContent = home ? `${once ? '🔀 조건 분기' : '⏳ 조건 대기'} ${create ? '추가' : '수정'}`
             : `${kind} ${create ? '추가' : '수정'}`;
         const save = document.getElementById(cycle ? 'cycle-trigger-save-btn' : 'trigger-block-save-btn');
         if (save) save.textContent = create ? '추가' : '저장';
@@ -13780,7 +15072,7 @@ class ApiClient {
 
         const seqSelect = document.getElementById('trigger-sequence-action');
         // 비워 두고 고르게 한다 - 맨 위 액션('계산기 열기')이 골라진 채라, 모르고 넘어가면 실패했을 때 계산기를 또 열었다(10차 a).
-        seqSelect.innerHTML = '<option value="">— 실행할 액션을 고르세요 —</option>';
+        seqSelect.innerHTML = '<option value="">— 실행할 액션을 선택하세요 —</option>';
         if (this.appState.actions) {
             Object.values(this.appState.actions).forEach(act => {
                 const opt = document.createElement('option');
@@ -13821,13 +15113,13 @@ class ApiClient {
         // 사이클 트리거는 조건 자체의 감지 기준을 쓴다(따로 고르는 칸이 없다). 기본은 "맞으면 바로".
         if (once) {
             help.textContent = mode === 'disappear'
-                ? '이 조건은 "사라질 때" 기준이라, 지금 안 보이면 맞은 것으로 칩니다.'
-                : '실행이 이 자리에 오면 조건을 지금 한 번 확인해 맞으면 / 아니면으로 갈라집니다.';
+                ? '이 조건은 "사라질 때" 기준이라, 지금 보이지 않으면 맞은 것으로 처리합니다.'
+                : '실행이 이 위치에 오면 조건을 지금 한 번 확인해 맞으면 / 아니면으로 나뉩니다.';
             return;
         }
         help.textContent = mode === 'disappear'
-            ? '이 조건은 "사라질 때" 기준이라, 맞았다가 안 맞게 될 때 넘어갑니다.'
-            : '실행이 이 트리거에 오면 조건을 확인하고, 맞으면 바로 넘어갑니다.';
+            ? '이 조건은 "사라질 때" 기준이라, 조건이 맞지 않게 되면 다음으로 진행합니다.'
+            : '이 트리거의 순서가 되면 조건을 확인하고, 맞으면 바로 다음으로 진행합니다.';
     }
 
     openCycleTriggerModal(cycleIdx, stepIdx, step) {
@@ -13854,7 +15146,7 @@ class ApiClient {
         const cycleIdx = parseInt(document.getElementById('cycle-select')?.value || 0);
         if (!this.appState?.cycles?.[cycleIdx]) return;
         this._cycleTriggerCreate = true;
-        this._cycleTriggerFromHome = this._openedFromHome();   // 홈의 '⏳ 기다리기 넣기'·'🔀 갈림길 넣기'에서 왔나
+        this._cycleTriggerFromHome = this._openedFromHome();   // 홈의 '⏳ 조건 대기 추가'·'🔀 조건 분기 추가'에서 왔나
         this._trigReturnFocus = document.activeElement || null;
         this._afterConditionCreated = null;
         document.getElementById('cycle-trigger-idx').value = `${cycleIdx},new`;
@@ -13891,8 +15183,8 @@ class ApiClient {
      *  (2026-11-08 처음 쓰는 사람 시험: '있으면 누르고 없으면 알림'을 만들려고 짧은 대기·시간 초과·트리거 두 개를 엮었다). */
     onTriggerCheckModeChange(userChanged = false) {
         const once = document.getElementById('trigger-check-mode')?.value === 'once';
-        // 기다리는 트리거의 새 기본(시간 초과 → 정지)은 갈림길에서는 '아니면 → 매크로 정지'가 돼 버린다 - 파일이 있는 날
-        // 멈출 뻔했다(2026-11-09 처음 쓰는 사람 시험 3차). 사람이 갈림길로 바꿀 때 정지였으면 '다음으로'로 바꾼다.
+        // 기다리는 트리거의 새 기본(시간 초과 → 정지)은 조건 분기에서는 '아니면 → 매크로 정지'가 돼 버린다 - 파일이 있는 날
+        // 멈출 뻔했다(2026-11-09 처음 쓰는 사람 시험 3차). 사람이 조건 분기로 바꿀 때 정지였으면 '다음으로'로 바꾼다.
         const nd = document.getElementById('trigger-not-detected');
         if (userChanged && once && nd && nd.value === 'stop') {
             nd.value = 'skip';
@@ -13903,26 +15195,26 @@ class ApiClient {
         text('cycle-trigger-miss-title', once ? '아니면' : '끝까지 감지되지 않으면');
         text('trigger-after-label', once ? '할 일' : '그다음');
         text('trigger-nd-label', once ? '할 일' : '시간이 지나면');
-        text('trigger-bind-label', once ? '확인할 자리' : '기다릴 자리');
+        text('trigger-bind-label', once ? '확인할 위치' : '대기할 위치');
         text('cycle-trigger-desc', once
-            ? '실행이 이 자리에 오면 조건을 지금 한 번만 확인해, 맞으면 / 아니면 할 일을 하고 이어 갑니다.'
-            : '실행이 이 자리에 오면 조건이 맞을 때까지 기다렸다가, 정한 대로 이어 갑니다.');
+            ? '실행이 이 위치에 오면 조건을 지금 한 번만 확인하고, 맞을 때와 아닐 때로 지정한 동작을 실행한 뒤 계속합니다.'
+            : '실행이 이 위치에 오면 조건이 맞을 때까지 대기했다가, 정한 대로 계속합니다.');
         // 홈 목록에서 연 창은 '스텝' 대신 홈의 말 '줄'로(열 때 정한 this._cycleTriggerFromHome). 저장 값은 같다.
         const home = !!this._cycleTriggerFromHome;
         const unit = home ? '줄' : '액션';
         const next = home ? '다음 줄로' : '다음 액션으로';
         text('trigger-bind-help', once
-            ? `고른 ${unit} 바로 앞에서 조건을 한 번 확인합니다. 맞든 아니든 기다리지 않고, 할 일을 한 뒤 그 ${unit}부터 이어서 실행합니다.`
-            : `고른 ${unit} 바로 앞에서 조건을 기다립니다. 감지되면(또는 시간이 지나 건너뛰면) 그 ${unit}부터 이어서 실행합니다.`);
+            ? `선택한 ${unit} 바로 앞에서 조건을 한 번 확인합니다. 결과와 관계없이 대기하지 않습니다. 지정한 동작을 실행한 뒤 다음 ${unit}부터 이어서 실행합니다.`
+            : `선택한 ${unit} 바로 앞에서 조건을 기다립니다. 감지되면(또는 시간이 지나 건너뛰면) 그 ${unit}부터 이어서 실행합니다.`);
         const row = document.getElementById('trigger-timeout-row');
         if (row) row.style.display = once ? 'none' : '';
         const skip = document.querySelector('#trigger-not-detected option[value="skip"]');
-        if (skip) skip.textContent = once ? `아무것도 안 하고 ${next}` : `건너뛰고 ${next}`;
+        if (skip) skip.textContent = once ? `추가 동작 없이 ${next}` : `건너뛰고 ${next}`;
         const optText = (sel, value) => [...(document.querySelectorAll?.(sel) || [])].forEach(o => { o.textContent = value; });
         optText('#trigger-after option[value="resume"], #trigger-sequence-after option[value="resume"], #trigger-nd-sequence-after option[value="resume"]',
             `${next} 계속`);
         optText('#trigger-after option[value="stop_after_action"], #trigger-not-detected option[value="stop_after_action"]',
-            home ? `이 ${once ? '갈림길을' : '기다리기를'} 마치고 정지` : '이 트리거를 마치고 정지');
+            home ? `이 ${once ? '조건 분기를' : '대기를'} 마치고 정지` : '이 트리거를 마치고 정지');
         if (home) this._setTriggerEditorHead('trigger', !!this._cycleTriggerCreate);
         this._updateCycleTriggerModeHelp();
     }
@@ -13945,9 +15237,9 @@ class ApiClient {
         if (Number(timeout) > 0 || !notDetected || notDetected === 'skip') return true;
         if (condIndex !== null && this._isTimeCondition(condIndex)) return true;   // 시각까지 끝없이 기다리는 것이 맞다
         return this.confirmDialog(
-            "최대 대기가 0이면 조건이 맞을 때까지 끝없이 기다려서, '시간이 지나면'에 고른 동작이 한 번도 일어나지 않습니다.\n"
-            + '예: 경고가 뜨지 않은 실행에서 그 자리에 계속 멈춥니다. 최대 대기를 몇 초로 정하는 것을 권합니다.',
-            { title: '최대 대기 확인', okText: '0 그대로 저장', cancelText: '고치기' });
+            "최대 대기가 0이면 조건이 맞을 때까지 끝없이 대기해서, '시간이 지나면'에 선택한 동작이 한 번도 일어나지 않습니다.\n"
+            + '예: 경고가 표시되지 않은 실행에서 계속 대기합니다. 최대 대기 시간을 설정하는 것을 권장합니다.',
+            { title: '최대 대기 확인', okText: '0 그대로 저장', cancelText: '수정' });
     }
 
     async saveCycleTriggerSettings() {
@@ -13961,6 +15253,8 @@ class ApiClient {
         const timeoutUnit = document.getElementById('trigger-timeout-unit').value;
         const notDetected = document.getElementById('trigger-not-detected').value;
         const checkOnce = document.getElementById('trigger-check-mode')?.value === 'once';
+        if (!this.numbersOk('cycle-trigger-modal', document.getElementById('trigger-change-order-mode').value === 'count' ? ['trigger-change-order-val'] : [])) return;
+        if (after === 'variable_edit' && !this.variableEditOk('trigger')) return;
         if (!checkOnce && !(await this.confirmEndlessWait(timeout, notDetected, this._pickerValue('trigger')))) return;
         const bindSelect = document.getElementById('trigger-bind-action');
         // 위치는 열 때와 다르게 골랐을 때만 보낸다(-1 = 그대로 둔다). 만들 때는 맨 끝이 그대로다.
@@ -13983,12 +15277,12 @@ class ApiClient {
         };
 
         if (after === 'sequence' && !document.getElementById('trigger-sequence-action').value) {
-            this.showToast("‘맞으면 → 액션 하나 실행’의 실행할 액션을 고르세요(없으면 옆의 ＋ 새 액션 만들기).");
+            this.showToast("‘맞으면 → 액션 하나 실행’의 실행할 액션을 선택하세요(없으면 옆의 ＋ 새 액션 만들기).");
             document.getElementById('trigger-sequence-action').focus?.();
             return;
         }
         if (notDetected === 'sequence' && !document.getElementById('trigger-nd-sequence-action')?.value) {
-            this.showToast("‘아니면 → 액션 하나 실행’의 실행할 액션을 고르세요(없으면 옆의 ＋ 새 액션 만들기).");
+            this.showToast("‘아니면 → 액션 하나 실행’의 실행할 액션을 선택하세요(없으면 옆의 ＋ 새 액션 만들기).");
             document.getElementById('trigger-nd-sequence-action')?.focus?.();
             return;
         }
@@ -14011,7 +15305,7 @@ class ApiClient {
         let expected;
         if (create) {
             if (condIndex === null) {
-                this.showToast('감시할 조건을 먼저 고르세요.');
+                this.showToast('감시할 조건을 먼저 선택하세요.');
                 this.toggleConditionPicker('trigger', true);
                 return;
             }
@@ -14050,17 +15344,18 @@ class ApiClient {
         // 웹훅 주소·봇 토큰은 서버가 돌려주지 않는다(있는지와 끝 네 글자만). 칸을 비워 두면 저장된 값을 그대로 쓴다.
         const url = document.getElementById('notify-discord-url');
         url.value = '';
-        url.placeholder = d.webhook_set ? `저장됨 (${d.webhook_hint}) — 바꾸려면 새 주소를 붙여넣으세요` : 'https://discord.com/api/webhooks/...';
+        url.placeholder = d.webhook_set ? `저장됨 (${d.webhook_hint}) — 변경하려면 새 주소를 붙여넣으세요` : 'https://discord.com/api/webhooks/...';
         document.getElementById('notify-telegram-enabled').value = t.enabled ? '1' : '0';
         const token = document.getElementById('notify-telegram-token');
         token.value = '';
-        token.placeholder = t.bot_token_set ? `저장됨 (${t.bot_token_hint}) — 바꾸려면 새 토큰을 넣으세요` : '봇 토큰 (예: 123456:ABC-DEF...)';
+        token.placeholder = t.bot_token_set ? `저장됨 (${t.bot_token_hint}) — 변경하려면 새 토큰을 입력하세요` : '봇 토큰 (예: 123456:ABC-DEF...)';
         document.getElementById('notify-telegram-chat').value = t.chat_id || '';
         const answer = document.getElementById('notify-telegram-answer');
         if (answer) answer.checked = !!t.answer_questions;
         document.getElementById('notify-stall-enabled').value = s.enabled ? '1' : '0';
         document.getElementById('notify-stall-var').value = s.var_name || '';
         document.getElementById('notify-stall-minutes').value = s.timeout_minutes ?? 30;
+        document.getElementById('notify-stall-direction').value = ['up', 'down'].includes(s.direction) ? s.direction : 'any';
         // 기본은 첨부 안 함(4차 점검 A7) - 값이 없으면 꺼진 쪽으로 보여 준다. 첨부하면 범위(찾던 곳·모든 모니터)를 고른다.
         document.getElementById('notify-screenshot').value = cfg.include_screenshot === true
             ? (cfg.screenshot_scope === 'all' ? 'all' : 'focus') : '0';
@@ -14083,7 +15378,7 @@ class ApiClient {
         const masks = this._notifyMasks || [];
         list.innerHTML = masks.length
             ? masks.map((r, i) => `<span class="cond-region"><span>영역 ${i + 1} · ${r[2] - r[0]} × ${r[3] - r[1]}</span>`
-                + `<button type="button" class="cond-chip-x" aria-label="영역 ${i + 1} 빼기" onclick="api.removeNotifyMask(${i})">×</button></span>`).join(' ')
+                + `<button type="button" class="cond-chip-x" aria-label="영역 ${i + 1} 제외" onclick="api.removeNotifyMask(${i})">×</button></span>`).join(' ')
             : '<span class="text-muted">없음</span>';
     }
 
@@ -14105,11 +15400,11 @@ class ApiClient {
         const data = await this.get('diagnostics/outbound-log?limit=100');
         const entries = data?.entries || [];
         const lines = entries.map(e => `${(e.at || '').replace('T', ' ')}  →  ${e.to} · ${e.kind}`
-            + (e.photo ? ` · 사진(${e.photo}${e.bytes ? `, ${Math.round(e.bytes / 1024)}KB` : ''})` : '')
+            + (e.photo ? ` · 스크린샷(${e.photo}${e.bytes ? `, ${Math.round(e.bytes / 1024)}KB` : ''})` : '')
             + (e.ok === false ? ' · 실패' : ''));
         await this.notify(lines.length
-            ? `최근 ${lines.length}건(새것부터). 알림 문구·사진 내용은 남기지 않습니다.\n\n${lines.join('\n')}`
-            : '아직 PC 밖으로 보낸 것이 없습니다.', '📤 밖으로 보낸 기록');
+            ? `최근 ${lines.length}건(새것부터). 알림 문구·스크린샷 내용은 저장하지 않습니다.\n\n${lines.join('\n')}`
+            : '아직 외부로 전송한 내용이 없습니다.', '📤 외부 전송 기록');
     }
 
     renderNotifyVarList() {
@@ -14127,6 +15422,9 @@ class ApiClient {
     }
 
     async saveNotifyConfig() {
+        const stallMinutes = Number(document.getElementById('notify-stall-minutes').value);
+        const stallVar = document.getElementById('notify-stall-var').value.trim();
+        const stallOn = document.getElementById('notify-stall-enabled').value === '1';
         const body = {
             discord: {
                 enabled: document.getElementById('notify-discord-enabled').value === '1',
@@ -14137,9 +15435,10 @@ class ApiClient {
                 answer_questions: !!document.getElementById('notify-telegram-answer')?.checked,
             },
             stall_watch: {
-                enabled: document.getElementById('notify-stall-enabled').value === '1',
-                var_name: document.getElementById('notify-stall-var').value.trim(),
-                timeout_minutes: parseFloat(document.getElementById('notify-stall-minutes').value) || 30,
+                enabled: stallOn,
+                var_name: stallVar,
+                timeout_minutes: stallMinutes || (stallOn ? 0 : 30),    // 켠 채 0·빈칸이면 서버가 까닭을 알린다
+                direction: document.getElementById('notify-stall-direction').value,
             },
             include_screenshot: document.getElementById('notify-screenshot').value !== '0',
             notify_on_failure: !!document.getElementById('notify-on-failure')?.checked,
@@ -14157,7 +15456,9 @@ class ApiClient {
         const res = await this.post('notify/config', body);
         if (res?.status === 'saved') {
             this._notifyBaseline = this._notifyFormSignature();   // 닫을 때 '저장 안 됨'을 묻지 않게
-            await this.notify('알림 설정을 저장했습니다.', '원격 알림');
+            const unknown = stallOn && !(stallVar in (this.appState?.variables || {}));
+            await this.notify('알림 설정을 저장했습니다.' + (unknown
+                ? `\n\n열려 있는 매크로에 변수 '${stallVar}'이(가) 없습니다. 이 이름의 변수가 있는 매크로에서만 알림을 전송합니다.` : ''), '원격 알림');
             return true;
         }
         // 서버가 웹훅 URL 형식이나 텔레그램 필수값을 거부한 경우 - 이유를 그대로 보여준다.
@@ -14170,7 +15471,7 @@ class ApiClient {
         const res = await this.get(`app/license/${name}`);
         const el = document.getElementById('license-text');
         if (res?.status !== 'ok' || !el) {
-            await this.notify(res?.message || '라이선스 글을 읽지 못했습니다.', '라이선스');
+            await this.notify(res?.message || '라이선스 내용을 불러오지 못했습니다.', '라이선스');
             return;
         }
         el.textContent = res.text;
@@ -14221,16 +15522,16 @@ class ApiClient {
         const pick = chats.find(c => c.private) || chats[0];
         const field = document.getElementById('notify-telegram-chat');
         if (field) field.value = pick.id;
-        const others = chats.length > 1 ? ` (다른 대화방 ${chats.length - 1}개도 있었습니다 - 1:1 대화를 골랐습니다)` : '';
-        const group = pick.private ? '' : ' — 단체방이라 📱 질문에 버튼으로 답하기는 쓸 수 없습니다. 봇과 1:1로 말을 건 뒤 다시 찾으세요.';
-        this.showToast(`🔎 chat id를 넣었습니다: ${pick.name || pick.id}${others}${group} 💾 저장을 눌러야 적용됩니다.`);
+        const others = chats.length > 1 ? ` (다른 대화방 ${chats.length - 1}개도 있었습니다 - 1:1 대화를 선택했습니다)` : '';
+        const group = pick.private ? '' : ' — 단체방이라 📱 질문에 버튼으로 답하기는 사용할 수 없습니다. 봇과 1:1로 말을 건 뒤 다시 찾으세요.';
+        this.showToast(`🔎 chat id를 입력했습니다: ${pick.name || pick.id}${others}${group} 💾 저장을 눌러야 적용됩니다.`);
     }
 
     async testNotifyAlert() {
         const res = await this.post('notify/test', {});
         if (!res) { await this.notify('테스트 요청이 실패했습니다.', '원격 알림'); return; }
         if (res.status === 'ok') {
-            await this.notify('테스트 알림을 보냈습니다. 채널에 도착했는지 확인하세요.', '원격 알림');
+            await this.notify('테스트 알림을 전송했습니다. 채널에 도착했는지 확인하세요.', '원격 알림');
             return;
         }
         // 채널별 실패 사유를 그대로 보여준다 - 이게 안 되면 테스트 버튼을 둘 이유가 없다.
@@ -14340,10 +15641,10 @@ class ApiClient {
             const opt = document.querySelector(`#${id} option[value="break_cycle"]`);
             if (!opt) return;
             opt.disabled = !isBg;
-            opt.textContent = isBg ? '이 사이클 빠져나가기 (남은 반복도 건너뜀)' : '이 사이클 빠져나가기 (대기 트리거에서는 쓸 수 없음)';
+            opt.textContent = isBg ? '이 사이클 중단 (남은 반복도 건너뜀)' : '이 사이클 중단 (대기 트리거에서는 사용할 수 없음)';
         });
         const resume = document.querySelector('#trigger-block-after option[value="resume"]');
-        if (resume) resume.textContent = isBg ? '하던 실행 계속' : '다음 항목으로 계속';
+        if (resume) resume.textContent = isBg ? '기존 실행 계속' : '다음 항목으로 계속';
         this.renderConditionPicker('trigger-block');
         this._updateTriggerBlockModeHelp(false);
     }
@@ -14367,14 +15668,14 @@ class ApiClient {
             appear: '안 맞다가 맞게 될 때마다 한 번씩 실행합니다.',
             disappear: '맞다가 안 맞게 될 때마다 한 번씩 실행합니다.',
         } : {
-            always: '조건이 맞으면 바로 넘어갑니다.',
-            appear: '처음 확인할 때 이미 맞아 있으면 바로 넘어갑니다(대기에서는 "조건이 맞는 동안"과 같습니다).',
-            disappear: '조건이 맞았다가 안 맞게 될 때 넘어갑니다.',
+            always: '조건이 맞으면 바로 다음으로 진행합니다.',
+            appear: '처음 확인할 때 이미 맞으면 바로 다음으로 진행합니다(대기에서는 "조건이 맞는 동안"과 같습니다).',
+            disappear: '조건이 맞지 않게 되면 다음으로 진행합니다.',
         };
         // ⏰ 시간 조건은 '정한 시각이 됐다'가 맞는 것이다 - '조건이 맞는 동안'이 무슨 뜻인지 몰라 도움말을 찾았다(r10a).
         const picked = this.appState?.conditions?.[this._pickerValue('trigger-block')];
         if (!isBg && sel.value === 'always' && picked?.cond_type === 'time') {
-            help.textContent = '⏰ 시간 조건은 정한 시각이 되면 맞습니다 — 그 시각까지 기다렸다가 넘어갑니다(그대로 두면 됩니다).';
+            help.textContent = '⏰ 시간 조건은 지정한 시각이 되면 감지됩니다 — 지정한 시각까지 대기한 뒤 다음 항목을 실행합니다.';
             return;
         }
         help.textContent = texts[sel.value] || '';
@@ -14468,7 +15769,12 @@ class ApiClient {
             valInput.className = 'input-field';
             valInput.style.width = '55px';
             valInput.value = task.loop_val ?? 1;
-            valInput.onchange = () => { task.loop_val = parseFloat(valInput.value) || 1; };
+            valInput.onchange = () => {
+                const value = Number(valInput.value);
+                // 쓸 수 없는 값은 칸도 1로 고쳐 보여 준다 - 적은 값과 저장되는 값이 달라 보이지 않게.
+                task.loop_val = !(value > 0) ? 1 : (task.loop_mode || 'count') === 'count' ? Math.max(1, Math.floor(value)) : value;
+                valInput.value = task.loop_val;
+            };
 
             const unitSelect = document.createElement('select');
             unitSelect.className = 'input-field';
@@ -14516,7 +15822,7 @@ class ApiClient {
         const condRaw = document.getElementById('trigger-block-cond-select')?.value ?? '';
         if (condRaw === '' || condRaw === null) {
             if (create) {
-                this.showToast('감시할 조건을 먼저 고르세요.');
+                this.showToast('감시할 조건을 먼저 선택하세요.');
                 this.toggleConditionPicker('trigger-block', true);
                 return;
             }
@@ -14533,6 +15839,8 @@ class ApiClient {
             item.trigger_mode = mode;
         }
         item.after_trigger = document.getElementById('trigger-block-after').value;
+        if (!this.numbersOk('trigger-setup-modal', document.getElementById('trigger-block-change-order-mode').value === 'count' ? ['trigger-block-change-order-val'] : [])) return;
+        if (item.after_trigger === 'variable_edit' && !this.variableEditOk('trigger-block')) return;
 
         item.target_type = document.getElementById('trigger-block-target-type').value;
         if (item.target_type === 'cycle') {
@@ -14588,8 +15896,8 @@ class ApiClient {
         await this.getAppState();
         this._refocusTriggerEdit(refocus);
         if (moved) this.showToast(item.is_background
-            ? '백그라운드 감시 목록으로 옮겼습니다.'
-            : '실행 순서로 옮겼습니다. 끌어서 자리를 바꿀 수 있습니다.');
+            ? '백그라운드 감시 목록으로 이동했습니다.'
+            : '실행 순서로 이동했습니다. 드래그해 위치를 변경할 수 있습니다.');
     }
 
     closeCycleStepModal() {
@@ -14615,6 +15923,8 @@ class ApiClient {
         if (document.getElementById('step-interval-mode')?.value === 'expr') await this._fetchStepExprPreview();
         const check = this.renderStepTiming();
         if (check && !check.canSave) return;
+        if (!this.numbersOk('cycle-step-modal')) return;
+        if (this._editingCycleStep.isGlobal && document.getElementById('step-var-edit-name').value.trim() && !this.variableEditOk('step')) return;
         const body = {
             interval: parseFloat(document.getElementById('step-interval-value').value) || 0,
             interval_unit: document.getElementById('step-interval-unit').value,
@@ -14638,9 +15948,9 @@ class ApiClient {
         // 지금 고른 모드의 값만 보낸다. 예전에는 나머지를 loop_count=1 / loop_duration=60으로
         // 함께 보냈고, 그래서 "시간 30초"로 둔 단계를 "한 번만"으로 바꿨다 되돌리면 30초가
         // 아니라 60초였다 - 저장했다 여는 것도 아니고, 모달을 닫았다 열기만 해도 그랬다.
-        const loopVal = parseFloat(document.getElementById('step-loop-value').value) || 1;
-        if (body.loop_mode === 'count') body.loop_count = Math.max(1, parseInt(loopVal));
-        if (body.loop_mode === 'duration') body.loop_duration = Math.max(0.1, loopVal);
+        const loopVal = this._numberIn(document.getElementById('step-loop-value'), 1);
+        if (body.loop_mode === 'count') body.loop_count = Math.max(1, Math.trunc(loopVal));
+        if (body.loop_mode === 'duration') body.loop_duration = loopVal;
         this._stepLoopValues = this._stepLoopValues || {};
         if (body.loop_mode === 'count') this._stepLoopValues.count = body.loop_count;
         if (body.loop_mode === 'duration') this._stepLoopValues.duration = body.loop_duration;
@@ -14772,6 +16082,7 @@ class ApiClient {
                 unit.style.display = 'none';
                 if (suffix) suffix.style.display = '';
                 if (loopValue) { loopValue.step = '1'; loopValue.min = '1'; }
+                this.wholeForCount('step-loop-value', mode);
             } else {
                 label.innerText = '반복 시간';
                 unit.style.display = '';
@@ -14881,28 +16192,28 @@ class ApiClient {
         const mode = cfg.intervalMode;
         if (mode === 'fixed' || mode === 'expr') {
             if (!(fixed >= 0)) waitErrors.push(mode === 'expr'
-                ? '"계산 실패 시" 대기에 0 이상의 숫자를 넣으세요.' : '대기 시간에 0 이상의 숫자를 넣으세요.');
+                ? '"계산 실패 시" 대기에 0 이상의 숫자를 입력하세요.' : '대기 시간에 0 이상의 숫자를 입력하세요.');
         }
         if (mode === 'fixed') {
             waitText = F === 0
-                ? `실행이 끝나면 기다리지 않고 바로 넘어갑니다.`
-                : `${G ? '이 사이클을' : '액션을'} 한 번 실행할 때마다 끝난 뒤 ${asTyped(cfg.interval, cfg.intervalUnit)} 기다립니다.`;
+                ? `실행이 끝나면 대기하지 않고 바로 진행합니다.`
+                : `${G ? '이 사이클을' : '액션을'} 한 번 실행할 때마다 끝난 뒤 ${asTyped(cfg.interval, cfg.intervalUnit)} 대기합니다.`;
         } else if (mode === 'random') {
             const lo = num(cfg.min) * this._unitSeconds(cfg.minUnit);
             const hi = num(cfg.max) * this._unitSeconds(cfg.maxUnit);
-            if (!(lo >= 0)) waitErrors.push('최소에 0 이상의 숫자를 넣으세요.');
-            if (!(hi >= 0)) waitErrors.push('최대에 0 이상의 숫자를 넣으세요.');
+            if (!(lo >= 0)) waitErrors.push('최소에 0 이상의 숫자를 입력하세요.');
+            if (!(hi >= 0)) waitErrors.push('최대에 0 이상의 숫자를 입력하세요.');
             if (lo >= 0 && hi >= 0 && lo > hi) waitErrors.push('최소가 최대보다 큽니다.');
             waitAt = () => ({ lo, hi });
             waitText = G
-                ? `이 항목에 들어올 때 ${asTyped(cfg.min, cfg.minUnit)}~${asTyped(cfg.max, cfg.maxUnit)} 사이에서 한 번 골라, 이 항목을 반복하는 동안 같은 값으로 기다립니다.`
-                : `매번 실행이 끝난 뒤 ${asTyped(cfg.min, cfg.minUnit)}~${asTyped(cfg.max, cfg.maxUnit)} 사이에서 무작위로 골라 기다립니다(회차마다 새로 뽑습니다).`;
+                ? `이 항목에 들어올 때 ${asTyped(cfg.min, cfg.minUnit)}~${asTyped(cfg.max, cfg.maxUnit)} 사이에서 한 번 선택해, 이 항목을 반복하는 동안 같은 값으로 대기합니다.`
+                : `매번 실행이 끝난 뒤 ${asTyped(cfg.min, cfg.minUnit)}~${asTyped(cfg.max, cfg.maxUnit)} 사이에서 무작위로 선택해 대기합니다(회차마다 새로 추출합니다).`;
         } else if (mode === 'sequence') {
             let raw = () => NaN;
             if (cfg.seqType === 'custom') {
                 const parts = String(cfg.seqCustom || '').split(',').map(x => x.trim()).filter(Boolean);
                 const vals = parts.map(Number);
-                if (!parts.length) waitErrors.push('값 목록에 숫자를 하나 이상 넣으세요.');
+                if (!parts.length) waitErrors.push('값 목록에 숫자를 하나 이상 입력하세요.');
                 parts.forEach((x, i) => {
                     if (!Number.isFinite(vals[i])) waitErrors.push(`'${x}'${this._josaEunNeun(x)} 숫자가 아닙니다.`);
                     else if (vals[i] < 0) waitErrors.push(`값 목록에 0보다 작은 수(${x})가 있습니다.`);
@@ -14911,12 +16222,12 @@ class ApiClient {
             } else {
                 const start = num(cfg.seqStart) * mult;
                 const stepN = num(cfg.seqStep);
-                if (!(start >= 0)) waitErrors.push('첫 대기에 0 이상의 숫자를 넣으세요.');
+                if (!(start >= 0)) waitErrors.push('첫 대기에 0 이상의 숫자를 입력하세요.');
                 if (cfg.seqType === 'geometric') {
-                    if (!(stepN >= 0)) waitErrors.push('배율에 0 이상의 숫자를 넣으세요.');
+                    if (!(stepN >= 0)) waitErrors.push('배율에 0 이상의 숫자를 입력하세요.');
                     raw = k => start * (stepN ** k);
                 } else {
-                    if (!Number.isFinite(stepN)) waitErrors.push('증가값에 숫자를 넣으세요.');
+                    if (!Number.isFinite(stepN)) waitErrors.push('증가값에 숫자를 입력하세요.');
                     raw = k => start + stepN * mult * k;
                 }
             }
@@ -14929,10 +16240,10 @@ class ApiClient {
             if (!waitErrors.length) {
                 const shown = [0, 1, 2, 3].map(k => fmt(raw(k))).join(' → ');
                 const tail = cfg.seqType === 'custom'
-                    ? (G ? ' 순서로 쓰고, 목록이 끝나면 마지막 값을 계속 씁니다.' : ' 순서로 쓰고, 목록이 끝나면 처음 값부터 다시 씁니다.')
-                    : ' … 순서로 바뀝니다.';
+                    ? (G ? ' 순서로 사용하고, 목록이 끝나면 마지막 값을 계속 사용합니다.' : ' 순서로 사용하고, 목록이 끝나면 처음 값부터 다시 사용합니다.')
+                    : ' 순서로 변경됩니다.';
                 waitText = G
-                    ? `전체 실행이 한 바퀴 돌 때마다 ${shown}${tail} 이 항목을 여러 번 반복하는 동안에는 같은 값입니다.`
+                    ? `전체 실행이 한 회차를 실행할 때마다 ${shown}${tail} 이 항목을 여러 번 반복하는 동안에는 같은 값입니다.`
                     : `실행할 때마다 ${shown}${tail}`;
             }
         } else if (mode === 'expr') {
@@ -14940,7 +16251,7 @@ class ApiClient {
             if (!cfg.expr) {
                 waitErrors.push('fx 수식을 입력하세요.');
             } else if (!pv || pv.status === 'pending') {
-                exprStatus = { tone: 'pending', text: '수식을 확인하는 중…' };
+                exprStatus = { tone: 'pending', text: '수식을 확인하는 중' };
             } else if (pv.status === 'error') {
                 exprBlocked = true;
                 exprStatus = { tone: 'error', text: `⚠ ${pv.message || '수식을 확인하지 못했습니다.'}` };
@@ -14957,8 +16268,8 @@ class ApiClient {
                 };
             }
             waitText = exprBlocked ? '' : G
-                ? `이 항목에 들어올 때 수식을 한 번 계산해, 이 항목을 반복하는 동안 같은 값으로 기다립니다(반복횟수 = 전체 실행 바퀴 수, 0부터).`
-                : `매번 실행이 끝난 뒤 수식을 계산해 기다릴 시간을 정합니다. 계산할 수 없는 회차는 ${fmt(F)}(계산 실패 시)로 대신합니다.`;
+                ? `이 항목에 들어올 때 수식을 한 번 계산해, 이 항목을 반복하는 동안 같은 값으로 대기합니다(반복횟수 = 전체 실행 회차 수, 0부터).`
+                : `매번 실행이 끝난 뒤 수식을 계산해 대기 시간을 정합니다. 계산할 수 없는 회차는 ${fmt(F)}(계산 실패 시)로 대신합니다.`;
         }
 
         // ── 반복 ──
@@ -14968,18 +16279,18 @@ class ApiClient {
         const lv = num(cfg.loopValue);
         let runs = 1, duration = 0;
         if (cfg.loopMode === 'count') {
-            if (!(Number.isInteger(lv) && lv >= 1)) loopErrors.push('반복 횟수는 1 이상의 정수로 넣으세요.');
+            if (!(Number.isInteger(lv) && lv >= 1)) loopErrors.push('반복 횟수는 1 이상의 정수로 입력하세요.');
             else runs = lv;
             loopText = `${subj} 총 ${Number.isInteger(lv) && lv >= 1 ? lv : '?'}회 실행합니다.`;
         } else if (cfg.loopMode === 'duration') {
             duration = lv * this._unitSeconds(cfg.loopUnit);
-            if (!(duration > 0)) loopErrors.push('반복 시간에 0보다 큰 숫자를 넣으세요.');
+            if (!(duration > 0)) loopErrors.push('반복 시간에 0보다 큰 숫자를 입력하세요.');
             loopText = `${G ? '이 항목이' : '이 액션이'} 시작된 때부터 ${asTyped(cfg.loopValue, cfg.loopUnit)} 동안 실행을 반복합니다.`;
             loopNotes.push(
                 '실행 시간과 대기 시간을 모두 포함한 경과 시간입니다.',
                 '일시정지한 동안은 세지 않습니다.',
                 '새 회차를 시작하기 직전에 남은 시간을 확인합니다.',
-                `이미 시작한 회차는 실행과 그 뒤 대기까지 끝까지 마친 뒤 ${next}으로 넘어갑니다.`,
+                `이미 시작한 회차는 실행과 대기를 모두 마친 뒤 ${next}을 실행합니다.`,
                 '그래서 설정한 시간보다 조금 길어질 수 있습니다.');
             const w0 = waitAt(0);
             if (duration > 0 && mode === 'fixed' && F > 0) {
@@ -15006,11 +16317,11 @@ class ApiClient {
             const row = k => `${k + 1}회차: ${what} → ${label(waitAt(k))}`;
             if (cfg.loopMode === 'duration') {
                 [0, 1, 2].forEach(k => flow.push(row(k)));
-                flow.push(`… ${asTyped(cfg.loopValue, cfg.loopUnit)} 동안 반복 (새 회차는 시간이 남았을 때만 시작)`);
+                flow.push(`${asTyped(cfg.loopValue, cfg.loopUnit)} 동안 반복 (새 회차는 시간이 남았을 때만 시작)`);
                 flow.push(`진행 중인 회차를 마치면 → ${next}`);
             } else {
                 if (runs <= 5) for (let k = 0; k < runs; k++) flow.push(row(k));
-                else { [0, 1, 2].forEach(k => flow.push(row(k))); flow.push('…'); flow.push(row(runs - 1)); }
+                else { [0, 1, 2].forEach(k => flow.push(row(k))); flow.push('(중간 회차 생략)'); flow.push(row(runs - 1)); }
                 let total = '';
                 if (mode === 'random') {
                     const w = waitAt(0);
@@ -15028,8 +16339,8 @@ class ApiClient {
         // ── 알아 둘 것 ──
         if (mode === 'sequence' || mode === 'expr') {
             notes.push(G
-                ? '수열·반복횟수는 전체 실행이 한 바퀴 돌 때마다 다음 값으로 넘어갑니다. 재시작하면 처음부터 다시 셉니다.'
-                : '수열·반복횟수는 이 액션이 시작될 때마다 처음부터 셉니다(사이클이 다시 돌 때, 전체 실행이 반복될 때, 재시작할 때). 일시정지했다 재개하면 이어서 갑니다.');
+                ? '수열·반복횟수는 전체 실행이 한 회차를 실행할 때마다 다음 값으로 변경됩니다. 재시작하면 횟수가 초기화됩니다.'
+                : '수열·반복횟수는 이 액션이 시작될 때마다 초기화됩니다(사이클이 다시 실행될 때, 전체 실행이 반복될 때, 재시작할 때). 재개하면 일시정지한 위치부터 계속합니다.');
         }
         if (ctx.retry) {
             notes.push("이 액션은 '실패하면 다시 시도'가 켜져 있습니다. 확인에 실패하면 이 반복 전체(대기 포함)를 처음부터 다시 하고, 시간 지정도 그때 새로 잽니다.");
@@ -15037,7 +16348,7 @@ class ApiClient {
         if (ctx.antiban && !G) {
             notes.push("'사람처럼' 설정이 켜져 있어 대기마다 0~0.2초가 무작위로 더해집니다.");
         }
-        notes.push('일시정지한 동안은 대기 시간에서 빠지고, 재개하면 남은 만큼 이어서 기다립니다.');
+        notes.push('일시정지한 동안은 대기 시간에서 빠지고, 재개하면 남은 시간만큼 대기합니다.');
 
         return {
             waitText, waitErrors, exprStatus, loopText, loopNotes, loopErrors, flow, notes,
@@ -15076,7 +16387,7 @@ class ApiClient {
         const list = document.getElementById('step-flow-list');
         if (list) list.innerHTML = d.flow.length
             ? d.flow.map(x => `<li>${esc(x)}</li>`).join('')
-            : '<li class="sp-flow-empty">위의 입력을 고치면 실행 순서가 여기 나옵니다.</li>';
+            : '<li class="sp-flow-empty">위에서 입력을 수정하면 실행 순서가 여기에 표시됩니다.</li>';
         const notes = document.getElementById('step-flow-notes');
         if (notes) notes.innerHTML = d.notes.map(x => `<li>${esc(x)}</li>`).join('');
         const dirty = this._stepModalDirty();
@@ -15085,7 +16396,7 @@ class ApiClient {
         const save = document.getElementById('step-save-btn');
         if (save) {
             save.disabled = !dirty || !d.canSave;
-            save.title = !d.canSave ? '위의 빨간 안내를 먼저 고치세요.' : (!dirty ? '바꾼 것이 없습니다.' : '');
+            save.title = !d.canSave ? '위의 빨간 안내를 먼저 수정하세요.' : (!dirty ? '변경한 내용이 없습니다.' : '');
         }
         return d;
     }
@@ -15166,7 +16477,8 @@ class ApiClient {
             modalList.innerHTML = '<div class="empty-state text-muted text-center mt-4 mb-4">조건에 맞는 액션이 없습니다.</div>';
             return;
         }
-        modalList.innerHTML = rows.map(r => {
+        modalList.innerHTML = `<div class="lib-row lib-headrow lib-pick-row" role="row"><span role="columnheader">유형</span><span role="columnheader">이름</span>
+            <span role="columnheader">내용</span><span role="columnheader" title="액션을 한 번 실행하는 시간. 액션 뒤의 대기 시간은 사이클마다 달라 포함하지 않습니다.">소요 시간</span><span role="columnheader">사용하는 사이클</span><span></span></div>` + rows.map(r => {
             const here = r.uses.find(u => u.cycleIdx === ci);
             const others = r.uses.filter(u => u.cycleIdx !== ci).length;
             const note = [here ? `이 사이클에 이미 ${here.count}번` : '', others ? `다른 사이클 ${others}곳` : ''].filter(Boolean).join(' · ') || '미사용';
@@ -15174,6 +16486,7 @@ class ApiClient {
                 <span class="lib-type" title="${esc(r.d.typeLabel)}">${esc(r.d.typeLabel)}</span>
                 <span class="lib-name" title="${esc(r.name)}">${esc(r.name)}</span>
                 <span class="lib-summary" title="${esc(r.d.details)}">${esc(r.d.details)}</span>
+                <span class="lib-time">${this.actionTimeHtml('bare', r.action, s, false)}</span>
                 <span class="lib-usage-text${here ? ' is-here' : ''}">${esc(note)}</span>
                 <button type="button" class="btn btn-secondary btn-sm" onclick="api.sendActionToCurrentCycle(${jsq(r.aid)})"
                         title="이 사이클 끝에 연결합니다">추가</button>
@@ -15215,6 +16528,8 @@ class ApiClient {
     }
 
     openConditionModal(context = null, inline = false, type = null, returnFocus = null, { allowHidden = false } = {}) {
+        // never inherit an earlier timeline destination.
+        this._recordWaitDraft = null;
         this.refreshOcrKoreanHints();
         this._condReturnFocus = returnFocus || document.activeElement || null;
         // ⏰ '그 시각에 저절로 하려면' 안내 - 간단 모드에는 '실행 흐름·전체 실행 관리'가 없다(처음 쓰는 사람 시험 3차).
@@ -15222,7 +16537,7 @@ class ApiClient {
         if (timeHelp) {
             timeHelp.dataset.advanced = timeHelp.dataset.advanced || timeHelp.innerHTML;
             timeHelp.innerHTML = this.uiMode === 'simple'
-                ? '<b>그 시각에 저절로 하려면</b> 그때 RUNNIVE가 켜져 있고 간단 모드의 <b>▶ 실행</b>(F9)을 미리 눌러 두어야 합니다 — 그 시각까지 기다렸다가 동작을 시작합니다. 매일 하려면 실행 순서의 <b>반복</b>을 <b>멈출 때까지</b>로, PC를 켤 때 RUNNIVE도 켜지게 하려면 ⚙️ 설정의 <b>🔁 로그인하면 RUNNIVE 켜기</b>를 켜세요.'
+                ? '<b>지정한 시각에 자동으로 실행하려면</b> RUNNIVE를 켜고 간단 모드의 <b>▶ 실행</b>(F9)을 미리 눌러 두어야 합니다 — 지정한 시각까지 대기한 뒤 실행합니다. 매일 하려면 실행 순서의 <b>반복</b>을 <b>정지할 때까지</b>로, PC를 켤 때 RUNNIVE도 켜지게 하려면 ⚙️ 설정의 <b>🔁 로그인하면 RUNNIVE 켜기</b>를 켜세요.'
                 : timeHelp.dataset.advanced;
         }
         let defaultType = type || document.getElementById('cond-lib-type')?.value || 'text';
@@ -15344,6 +16659,7 @@ class ApiClient {
     }
 
     closeConditionModal() {
+        this._recordWaitDraft = null;
         document.getElementById('condition-modal').style.display = 'none';
         this._simpleAttachNewCondition = false;
         this._restoreConditionFocus();
@@ -15407,11 +16723,11 @@ class ApiClient {
             const sel = document.getElementById('cond-search-window-list');
             if (!sel) return;
             const res = await this.get('window/list');
-            sel.innerHTML = '<option value="">▾ 열린 창에서 고르기</option>';
+            sel.innerHTML = '<option value="">▾ 열린 창에서 선택</option>';
             (res?.windows || []).forEach(w => {
                 const opt = document.createElement('option');
                 opt.value = JSON.stringify({ t: w.title, p: w.process_name });
-                const shortTitle = w.title.length > 40 ? w.title.slice(0, 40) + '…' : w.title;
+                const shortTitle = w.title;
                 opt.text = `${shortTitle}  (${w.process_name || '?'})`;
                 sel.appendChild(opt);
             });
@@ -15472,7 +16788,7 @@ class ApiClient {
         const agent = (this.appState?.conditions || []).filter(c => c?.cond_type === 'agent');
         const targets = agent.filter(c => (c.agent_executors || []).join(',') !== 'human');
         if (!targets.length) {
-            this.notify('바꿀 AI 판단이 없습니다. 사람에게만 묻는 판단은 바꾸지 않습니다.', 'AI 판단');
+            this.notify('변경할 AI 판단이 없습니다. 사용자에게만 질문하는 판단은 변경하지 않습니다.', 'AI 판단');
             return;
         }
         const from = document.getElementById('cond-agent-executors');
@@ -15480,8 +16796,8 @@ class ApiClient {
         sel.innerHTML = [...from.options].filter(o => o.value !== 'human')
             .map(o => `<option value="${this.escapeHtml(o.value)}">${this.escapeHtml(o.textContent)}</option>`).join('');
         const skipped = agent.length - targets.length;
-        document.getElementById('judge-bulk-count').textContent = `이 매크로의 AI 판단 ${targets.length}개를 바꿉니다.`
-            + (skipped ? ` 사람에게만 묻는 ${skipped}개는 그대로 둡니다.` : '');
+        document.getElementById('judge-bulk-count').textContent = `이 매크로의 AI 판단 ${targets.length}개를 변경합니다.`
+            + (skipped ? ` 사용자에게만 질문하는 ${skipped}개는 그대로 둡니다.` : '');
         document.getElementById('judge-bulk-modal').style.display = 'flex';
     }
 
@@ -15493,12 +16809,12 @@ class ApiClient {
         const executors = document.getElementById('judge-bulk-executors').value.split(',');
         const res = await this.post('condition/agent-executors', { executors });
         if (res?.status !== 'updated') {
-            await this.reportRequestFailure(res, 'AI 판단 바꾸기 실패', '바꾸지 못했습니다.');
+            await this.reportRequestFailure(res, 'AI 판단 변경 실패', '변경하지 못했습니다.');
             return;
         }
         this.closeJudgeBulkModal();
         await this.getAppState();
-        await this.notify(`AI 판단 ${res.changed}개를 바꿨습니다. 되돌리기로 돌릴 수 있습니다.`, 'AI 판단');
+        await this.notify(`AI 판단 ${res.changed}개를 변경했습니다. 실행 취소로 되돌릴 수 있습니다.`, 'AI 판단');
     }
 
     /** 새 조건을 열 때만 부른다 - 이미 저장한 판단의 물을 곳은 사용자 몰래 바꾸지 않는다. */
@@ -15565,11 +16881,11 @@ class ApiClient {
         const into = (document.getElementById('cond-agent-into')?.value || '').trim();
         const output = { type };
         if (into) output.into = into;
-        if (type !== 'boolean' && !into) return { error: '답을 담을 변수 이름을 적어 주세요.' };
+        if (type !== 'boolean' && !into) return { error: '답을 저장할 변수 이름을 입력해 주세요.' };
         if (type === 'choice') {
             const options = (document.getElementById('cond-agent-options')?.value || '')
                 .split('\n').map(v => v.trim()).filter(Boolean);
-            if (options.length < 2) return { error: '후보를 두 개 이상 적어 주세요.' };
+            if (options.length < 2) return { error: '후보를 두 개 이상 입력해 주세요.' };
             if (new Set(options).size !== options.length) return { error: '같은 후보가 두 번 있습니다.' };
             output.options = options;
         } else if (type === 'number') {
@@ -15606,9 +16922,9 @@ class ApiClient {
         show('cond-search-window-row', type === 'image' || type === 'text');
         show('cond-search-window-help', type === 'image' || type === 'text', 'block');
         const searchTitle = document.getElementById('cond-sec-search-title');
-        if (searchTitle) searchTitle.textContent = type === 'agent' ? 'AI에게 보여 줄 영역' : '찾는 방식과 범위';
+        if (searchTitle) searchTitle.textContent = type === 'agent' ? 'AI에게 표시할 영역' : '찾는 방식과 범위';
         const regionLabel = document.getElementById('cond-region-label');
-        if (regionLabel) regionLabel.textContent = type === 'agent' ? '보여 줄 영역' : '검색 영역';
+        if (regionLabel) regionLabel.textContent = type === 'agent' ? '표시할 영역' : '검색 영역';
         // 서버 시간 동기화는 시간 조건의 고급 설정이다.
         show('cond-time-sync-row', type === 'time');
         if (type === 'time') this.onCondTimeModeChange();
@@ -15650,18 +16966,18 @@ class ApiClient {
         // 주소(포트)는 켤 때마다 바뀔 수 있다(8000이 막혀 있으면 다른 포트로 켜진다) - 명령을 먼저 안내한다.
         // `Ornel.exe --agent signal`은 지금 포트를 스스로 찾는다.
         const url = `${location.origin}/api/signal`;
-        let p = `내 프로그램이 작업을 마치면 아래 명령을 한 번 실행하도록 고쳐줘.\n\n`
+        let p = `내 프로그램이 작업을 마치면 아래 명령을 한 번 실행하도록 수정해줘.\n\n`
               + `  Ornel.exe --agent signal "${name}" --status ok\n\n`
-              + `명령을 실행할 수 없는 프로그램이면 대신 이 요청을 보내도 돼(주소의 포트는 바뀔 수 있어):\n`
+              + `명령을 실행할 수 없는 프로그램이면 대신 이 요청을 전송해도 돼(주소의 포트는 변경될 수 있어):\n`
               + `  POST ${url}\n`
               + `  Content-Type: application/json\n`
               + `  {"name": "${name}", "status": "ok"}\n\n`;
         if (expect === 'ok') {
-            p += `성공했을 때만 보내면 돼. 실패했을 때는 status를 "error"로 바꿔서 보내주고,\n`
+            p += `성공했을 때만 전송하면 돼. 실패했을 때는 status를 "error"로 변경해서 보내주고,\n`
                + `왜 실패했는지 짧게 "message"에 넣어줘.`;
         } else if (expect === 'error') {
-            p += `실패했을 때 status를 "error"로 보내는 것이 중요해. 왜 실패했는지 짧게\n`
-               + `"message"에 넣어줘. 성공했을 때는 status를 "ok"로 보내면 돼.`;
+            p += `실패했을 때 status를 "error"로 전송하는 것이 중요해. 왜 실패했는지 짧게\n`
+               + `"message"에 넣어줘. 성공했을 때는 status를 "ok"로 전송하면 돼.`;
         } else {
             p += `성공하면 "ok", 실패하면 "error"로 보내줘. 실패 이유는 짧게 "message"에 넣어줘.`;
         }
@@ -15679,7 +16995,7 @@ class ApiClient {
             this.showToast('📋 명령을 복사했습니다.');
         } catch (e) {
             box.select();
-            this.showToast('📋 복사가 막혀 있습니다 — 선택해 두었으니 Ctrl+C를 누르세요.');
+            this.showToast('📋 복사가 차단돼 있습니다 — 선택해 두었으니 Ctrl+C를 누르세요.');
         }
     }
 
@@ -15691,23 +17007,23 @@ class ApiClient {
         if (!cond) return;
         const name = cond.name || '조건';
         if (this.appState.is_running) {
-            await this.notify('매크로가 도는 동안에는 찾아볼 수 없습니다. 멈춘 뒤 눌러 주세요.', '🔍 지금 화면에서 찾아보기');
+            await this.notify('매크로가 실행되는 동안에는 찾아볼 수 없습니다. 정지한 뒤 눌러 주세요.', '🔍 현재 화면에서 찾기');
             return;
         }
-        this.showToast('RUNNIVE 창을 잠깐 내리고 지금 화면에서 찾아봅니다…');
+        this.showToast('RUNNIVE 창을 잠시 최소화하고 현재 화면에서 찾습니다.');
         const res = await this.post('condition/try', { condition_index: idx });
         if (res && res.status === 'ok') {
             if (res.detected) {
-                this.showToast(`✅ 지금 화면에서 '${name}'을(를) 찾았습니다 (${res.elapsed_seconds}초).`);
+                this.showToast(`✅ 현재 화면에서 '${name}'을(를) 찾았습니다 (${res.elapsed_seconds}초).`);
             } else {
-                const looks = (res.look_hints || []).length ? `\n\n🎨 ${res.look_hints.join(', ')} - 모양이 달라 못 찾을 수 있습니다. 그 설정을 맞추거나 지금 화면에서 그림을 다시 잡으세요.` : '';
-                await this.notify(`지금 화면에서는 '${name}'을(를) 찾지 못했습니다. 찾을 화면을 띄워 둔 뒤 다시 눌러 보세요. `
-                    + (cond.cond_type === 'image' ? '그래도 못 찾으면 유사도를 낮추거나 그림을 다시 잡으세요.'
-                                                  : '그래도 못 찾으면 찾을 글자·검색 영역을 확인하세요.') + looks,
-                    '🔍 지금 화면에서 찾아보기');
+                const looks = (res.look_hints || []).length ? `\n\n🎨 ${res.look_hints.join(', ')} - 모양이 달라 찾지 못할 수 있습니다. 그 설정을 맞추거나 현재 화면에서 이미지를 다시 캡처하세요.` : '';
+                await this.notify(`현재 화면에서는 '${name}'을(를) 찾지 못했습니다. 찾을 화면을 열어 둔 뒤 다시 눌러 보세요. `
+                    + (cond.cond_type === 'image' ? '그래도 찾지 못하면 유사도를 낮추거나 이미지를 다시 캡처하세요.'
+                                                  : '그래도 찾지 못하면 찾을 텍스트·검색 영역을 확인하세요.') + looks,
+                    '🔍 현재 화면에서 찾기');
             }
         } else if (res) {
-            await this.notify(res.message || '찾아보지 못했습니다.', '🔍 지금 화면에서 찾아보기');
+            await this.notify(res.message || '찾아보지 못했습니다.', '🔍 현재 화면에서 찾기');
         }
     }
 
@@ -15715,14 +17031,14 @@ class ApiClient {
         const cond = this.appState?.conditions?.[idx];
         if (!cond || cond.cond_type !== 'signal') return;
         if (!this.appState.is_running) {
-            await this.notify('매크로가 도는 중에만 보낼 수 있습니다. 시작할 때 지난 신호는 지워지기 때문입니다.', '📨 신호 보내기');
+            await this.notify('매크로 실행 중에만 전송할 수 있습니다. 시작할 때 지난 신호는 삭제되기 때문입니다.', '📨 신호 전송');
             return;
         }
         const res = await this.post('signal', { name: cond.signal_name, status: 'ok' });
         if (res && res.status === 'received') {
-            this.showToast(`📨 '${cond.signal_name}' 신호를 보냈습니다. 기다리던 트리거가 있으면 다음으로 넘어갑니다.`);
+            this.showToast(`📨 '${cond.signal_name}' 신호를 전송했습니다. 대기하던 트리거가 있으면 다음으로 진행합니다.`);
         } else if (res) {
-            await this.notify(res.message || '신호를 보내지 못했습니다.', '📨 신호 보내기');
+            await this.notify(res.message || '신호를 전송하지 못했습니다.', '📨 신호 전송');
         }
     }
 
@@ -15791,7 +17107,7 @@ class ApiClient {
         const out = document.getElementById('cond-time-days-summary');
         if (!out) return;
         const days = this.readCondTimeDays();
-        out.textContent = days.length ? ApiClient.weekdayLabel(days) : '요일을 고르세요';
+        out.textContent = days.length ? ApiClient.weekdayLabel(days) : '요일을 선택하세요';
     }
 
     onCondAfterChange() {
@@ -15937,7 +17253,7 @@ class ApiClient {
         (this._conditionTexts || []).forEach((text, idx) => {
             const chip = document.createElement('span');
             chip.className = 'cond-text-chip';
-            chip.innerHTML = `<span>${esc(text)}</span><button type="button" class="cond-chip-x" title="빼기" aria-label="‘${esc(text)}’ 빼기" onclick="api.removeConditionText(${idx})">×</button>`;
+            chip.innerHTML = `<span>${esc(text)}</span><button type="button" class="cond-chip-x" title="제외" aria-label="‘${esc(text)}’ 제외" onclick="api.removeConditionText(${idx})">×</button>`;
             list.appendChild(chip);
         });
         this._syncConditionListSignature?.();
@@ -15948,6 +17264,7 @@ class ApiClient {
         // 글자 칸에 적어 두고 ➕ 추가를 안 누른 채 만들기를 누르면 "찾을 글자가 필요합니다"로 실패했다 - 칸에 300이
         // 보이는데도(2026-11-22 처음 쓰는 사람 시험 11차 b). 남아 있는 글자는 저장 전에 목록에 넣는다.
         if (type === 'text') this.addConditionText();
+        if (!this.numbersOk('condition-modal')) return;
         const body = {
             cond_type: type,
             threshold: parseFloat(document.getElementById('cond-threshold') ? document.getElementById('cond-threshold').value : 0.8) || 0.8
@@ -15982,8 +17299,16 @@ class ApiClient {
             // 같은 값으로 보인다.
             const rawVarValue = document.getElementById('cond-var-value').value ?? '';
             const trimmed = String(rawVarValue).trim();
-            const asNumber = Number(trimmed);
+            const sizing = ['>=', '<=', '>', '<'].includes(body.var_operator);
+            const asNumber = sizing ? this.userNumber(trimmed) : Number(trimmed);
             body.var_value = (trimmed !== '' && Number.isFinite(asNumber)) ? asNumber : rawVarValue;
+            const missing = !body.var_name ? ['cond-var-name', '변수 이름을 입력하세요.']
+                : sizing && Number.isNaN(asNumber) && !trimmed.includes('${') ? ['cond-var-value', '크기를 비교할 값에 숫자를 입력하세요.'] : null;
+            if (missing) {
+                this.showToast(missing[1]);
+                document.getElementById(missing[0]).focus?.();
+                return;
+            }
             if (body.var_operator === 'empty' || body.var_operator === 'not_empty') body.var_value = '';
         } else if (type === 'signal') {
             body.signal_name = document.getElementById('cond-signal-name').value.trim();
@@ -15999,7 +17324,7 @@ class ApiClient {
                 document.getElementById('cond-agent-choice-no').value.trim(),
             ];
             if (!body.agent_prompt) {
-                this.showToast('AI에게 물을 질문을 적어 주세요.');
+                this.showToast('AI에게 할 질문을 입력해 주세요.');
                 return;
             }
             const outputFields = this.readAgentOutputFields();
@@ -16013,7 +17338,7 @@ class ApiClient {
             if (body.agent_output.type !== 'boolean') {
                 body.agent_choices = ['예', '아니오'];
             } else if (!body.agent_choices[0] || !body.agent_choices[1] || body.agent_choices[0] === body.agent_choices[1]) {
-                this.showToast('답 두 가지를 서로 다르게 적어 주세요.');
+                this.showToast('답 두 가지를 서로 다르게 입력해 주세요.');
                 return;
             }
         } else if (type === 'time') {
@@ -16030,7 +17355,7 @@ class ApiClient {
             // 요일: 일곱 개 다 = 매일(빈 목록으로 보낸다 - 옛 조건과 같은 모양). 하나도 안 고르면 '매일'로 몰래 바꾸지 않고 막는다.
             const days = body.time_mode === 'daily' ? this.readCondTimeDays() : [];
             if (body.time_mode === 'daily' && !days.length) {
-                this.showToast("요일을 하나 이상 고르세요 — 매일 하려면 '매일'을 누르세요.");
+                this.showToast("요일을 하나 이상 선택하세요 — 매일 하려면 '매일'을 누르세요.");
                 return;
             }
             body.weekdays = days.length === 7 ? [] : days;
@@ -16061,7 +17386,41 @@ class ApiClient {
         let res;
         let expectedStatus;
         if (this._editingConditionIndex === null) {
-            res = await this.post('condition/add', body);
+            // wait until the fresh image is validated.
+            const draft = this._recordWaitDraft;
+            if (draft) {
+                if (draft.pending || type !== 'image') return;
+                const { edit, cycle_index, step_index, action_id, at } = draft;
+                if ((!draft.savedContext && this._editingAction !== edit) || !edit.recordEditContext) return;
+                draft.pending = true;
+                try {
+                    const refusal = draft.savedContext ? ''
+                        : this._recSplitRefusal({ cycleIndex: cycle_index, stepIndex: step_index }, at);
+                    if (refusal) { await this.notify(refusal, '조건 저장 실패'); return; }
+                    let context = draft.savedContext || edit.recordEditContext;
+                    const modal = document.getElementById('action-edit-modal');
+                    if (!draft.savedContext && (this._recEditDirty() ||
+                        (typeof _modalIsDirty === 'function' && _modalIsDirty(modal)))) {
+                        if (!await this.saveActionEdit()) return;
+                        const state = await this.getAppState();
+                        if (this._recordWaitDraft !== draft) return;
+                        if (!state || state.opened_seq !== context.opened_seq || !state.macro_fingerprint) {
+                            this.showToast('녹화가 변경됐습니다. 편집 창을 다시 열어 주세요.');
+                            return;
+                        }
+                        context = {opened_seq:state.opened_seq, macro_fingerprint:state.macro_fingerprint};
+                        draft.savedContext = context;
+                    }
+                    body.record_wait = {...context, cycle_index, step_index, action_id, at};
+                    res = await this.post('condition/add', body);
+                    if (this._recordWaitDraft !== draft) return;
+                    if (res?.status === 'added' && this._editingAction === edit) this.closeActionEditModal();
+                } finally {
+                    draft.pending = false;
+                }
+            } else {
+                res = await this.post('condition/add', body);
+            }
             expectedStatus = 'added';
         } else {
             body.index = this._editingConditionIndex;
@@ -16102,8 +17461,8 @@ class ApiClient {
             if (res.removed_triggers) 정리.push(`트리거 ${res.removed_triggers}개`);
             if (res.disabled_retries) 정리.push(`액션 재시도 ${res.disabled_retries}개`);
             // 되돌리기는 이 탭의 실행 취소 기록(save_snapshot)을 그대로 쓴다 - 새 기록을 만들지 않는다.
-            this.showToast(`‘${name}’ 조건을 삭제했습니다.${정리.length ? ` 이 조건을 쓰던 ${정리.join(', ')}도 함께 정리했습니다.` : ''}`,
-                { actionLabel: '되돌리기', onAction: () => this.undo('condition') });
+            this.showToast(`‘${name}’ 조건을 삭제했습니다.${정리.length ? ` 이 조건을 사용하던 ${정리.join(', ')}도 함께 정리했습니다.` : ''}`,
+                { actionLabel: '실행 취소', onAction: () => this.undo('condition') });
             this._condReturnIdx = null;
             this.getAppState();
             document.getElementById('cond-create-btn')?.focus?.();
@@ -16118,7 +17477,7 @@ class ApiClient {
     }
 
     // ── ⌘ 명령 팔레트 (Ctrl+K) ───────────────────────────────────────────────
-    // 오늘만 해도 값 담기·창 닫기·대상 탐색기가 홈 탭에 쌓였다. 기능이 늘수록 "어느 탭
+    // 오늘만 해도 변수에 값 저장·창 닫기·대상 탐색기가 홈 탭에 쌓였다. 기능이 늘수록 "어느 탭
     // 어느 버튼이었지"가 늘어나는데, 그때 사용자가 아는 것은 **하려는 일**이지 버튼
     // 이름이 아니다. 그래서 정확한 이름을 몰라도 찾히도록 keywords를 함께 둔다.
 
@@ -16132,7 +17491,7 @@ class ApiClient {
               run: () => this.startCapture('WAITING_SINGLE') },
             { label: '👆 우클릭 추가', keywords: '우클릭 right 오른쪽 액션',
               run: () => this.startCapture('WAITING_RIGHT_CLICK') },
-            { label: '🖱 휠 클릭 추가', keywords: '휠클릭 휠 가운데 middle 새 탭 링크',
+            { label: '🖱 휠 클릭 추가', keywords: '휠 클릭 휠 가운데 middle 새 탭 링크',
               run: () => this.startCapture('WAITING_MIDDLE_CLICK') },
             { label: '👆 다중 클릭 추가', keywords: '다중 여러 multi 연속 클릭',
               run: () => this.startCapture('WAITING_MULTI') },
@@ -16142,12 +17501,12 @@ class ApiClient {
               run: () => this.startCapture('WAITING_SCROLL') },
             { label: '⌨️ 키보드', keywords: '키보드 키 key 타이핑 입력 단축키 ctrl+s enter',
               run: () => this.openKeyEntryModal() },
-            { label: '🔍 찾아 클릭 (이미지·텍스트)', keywords: '찾아 이미지 텍스트 글자 image ocr 클릭',
+            { label: '🔍 화면 인식 클릭 (이미지·텍스트)', keywords: '찾아 이미지 텍스트 글자 image ocr 클릭',
               run: () => this.openFindClickModal() },
-            { label: '📥 값을 변수에 담기',
+            { label: '📥 변수에 값 저장',
               keywords: '값 변수 클립보드 복사 붙여넣기 paste ocr 글자 qr 바코드 시각 날짜 담기 읽기',
               run: () => this.openCaptureValueModal() },
-            { label: '✂️ 글자 손질',
+            { label: '✂️ 텍스트 가공',
               keywords: '글자 문자열 텍스트 자르기 바꾸기 치환 정규식 regex 숫자 뽑기 나누기 split 가공 손질 추출',
               run: () => this.openTextEditModal() },
             { label: '▶️ 프로그램 실행', keywords: '프로그램 실행 열기 launch exe 파일 폴더 문서 켜기 시작',
@@ -16160,16 +17519,17 @@ class ApiClient {
               run: () => this.openFileOpModal() },
             { label: '📸 화면 저장', keywords: '화면 저장 스크린샷 screenshot 캡처 그림 png 증거 기록',
               run: () => this.openScreenshotModal() },
-            { label: '🔔 알림 보내기',
+            { label: '🔔 알림 전송',
               keywords: '알림 통보 notify discord telegram 디스코드 텔레그램 소리 완료 끝나면 알려줘',
               run: () => this.openNotifyModal() },
-            { label: '🪟 창 크기·위치 조절 (최소화·최대화·맨 앞으로·옮기기)',
+            { label: '⏰ 예약 실행', keywords: '예약 시각 매일 평일 요일 시간 schedule 자동 실행', run: () => this.openQuickScheduleModal() },
+            { label: '🪟 창 크기·위치 조절 (최소화·최대화·맨 앞으로·이동)',
               keywords: '창 최소화 최대화 복원 포커스 맨앞 앞으로 위치 크기 옮기기 window minimize maximize focus',
               run: () => this.openWindowCtlModal() },
-            { label: '⏳ 창이 뜰 때까지 기다리기',
+            { label: '⏳ 창 표시 대기',
               keywords: '창 뜰때까지 뜨면 열리면 나타날때까지 기다리기 대기 wait window 로딩',
               run: () => this.openWindowCtlModal(null, 'wait') },
-            { label: '⏳ N초 기다리기 (마지막 줄 뒤 기다리는 시간 정하기)',
+            { label: '⏳ 대기 시간 설정 (마지막 줄 뒤 대기하는 시간 정하기)',
               keywords: '초 기다리기 대기 쉬기 멈추기 딜레이 delay sleep wait 잠깐',
               run: () => this.addSecondsWait() },
             { label: '⚙️ 프로그램 확인·종료 (실행 중인지·끝날 때까지 대기·강제 종료)',
@@ -16180,10 +17540,10 @@ class ApiClient {
               run: () => this.openBrowserModal() },
             { label: '🪟 창 닫기', keywords: '창 닫기 종료 window close',
               run: () => this.openCloseWindowModal() },
-            { label: '🧩 앱 요소 누르기 (종류·이름으로 버튼 누르기·값 넣기)',
+            { label: '🧩 앱 요소 조작 (종류·이름으로 버튼 누르기·값 입력)',
               keywords: '요소 버튼 단추 입력칸 접근성 이름 element uia automation 누르기 값넣기',
               run: () => this.openUiElementModal() },
-            { label: '📋 글자 붙여넣기',
+            { label: '📋 텍스트 붙여넣기',
               keywords: '붙여넣기 paste 글자 텍스트 입력 타이핑 한글 클립보드 파일 내용 쓰기',
               run: () => this.openPasteModal() },
             { label: '🔎 대상 탐색기', keywords: '탐색 검사 조사 inspect 무엇 어디 창 픽셀 색',
@@ -16215,14 +17575,16 @@ class ApiClient {
               run: () => this.saveMacroAs() },
             { label: '📂 매크로 불러오기', keywords: '불러오기 열기 load open 최근 파일',
               run: () => this.openRecentFilesModal() },
-            { label: '↩ 실행 취소 (지금 탭에서 한 일)', keywords: '되돌리기 취소 undo 실수 이전',
+            { label: '↩ 실행 취소 (현재 탭에서 한 일)', keywords: '되돌리기 취소 undo 실수 이전',
               run: () => this.undo() },
-            { label: '↪ 다시 실행 (지금 탭에서 한 일)', keywords: '다시 redo 앞으로', run: () => this.redo() },
-            { label: '🗑 지금 탭 전체 삭제', keywords: '전체삭제 비우기 초기화 clear 새로',
+            // 스크립트 편집에서는 뺀다 - 이 검색란에 글자를 치는 순간 브라우저의 다시 실행 기록이 지워진다(Ctrl+Y는 된다).
+            ...(this._ownUndoEditor?.() === 'script' ? []
+                : [{ label: '↪ 다시 실행 (현재 탭에서 한 일)', keywords: '다시 redo 앞으로', run: () => this.redo() }]),
+            { label: '🗑 현재 탭 전체 삭제', keywords: '전체삭제 비우기 초기화 clear 새로',
               run: () => {
                   const scope = this.currentUndoScope();
                   if (scope && scope !== 'simple') return this.clearScope(scope);
-                  this.showToast('전체 삭제는 왼쪽 ‘세부 편집’의 액션·사이클·조건·전체 실행 관리 탭에서 합니다.');
+                  this.showToast('전체 삭제는 왼쪽 ‘세부 편집’의 액션·사이클·조건·전체 실행 관리 탭에 있습니다.');
               } },
         ];
     }
@@ -16374,13 +17736,13 @@ class ApiClient {
         const button = document.getElementById('inspector-toggle');
         if (!label || !button) return;
         if (!this._inspectorTimer) {
-            label.innerText = '멈춤';
+            label.innerText = '정지';
             button.innerText = '▶ 탐색 시작';
         } else if (this._inspectorFrozen) {
             label.innerText = '❄ 고정됨 (F7로 해제)';
             button.innerText = '⏹ 탐색 중지';
         } else {
-            label.innerText = '탐색 중… (F7로 고정)';
+            label.innerText = '탐색 중 (F7로 고정)';
             button.innerText = '⏹ 탐색 중지';
         }
     }
@@ -16416,14 +17778,14 @@ class ApiClient {
             ${row('클래스', w.class_name)}
             ${row('HWND', w.hwnd)}
 
-            <div class="inspector-group">그 자리의 컨트롤</div>
+            <div class="inspector-group">마우스 위치의 컨트롤</div>
             ${row('클래스', c.class_name)}
             ${row('텍스트', c.text)}
             ${row('HWND', c.hwnd)}
 
             <div class="inspector-group">화면</div>
             ${px.hex ? `<div class="inspector-row"><span>픽셀 색</span><b>${swatch}</b></div>` : ''}
-            ${row('주변 글자(OCR)', ocr.text)}
+            ${row('주변 텍스트(OCR)', ocr.text)}
         `;
     }
 
@@ -16443,7 +17805,7 @@ class ApiClient {
             `컨트롤 클래스: ${c.class_name || ''}`,
             `컨트롤 텍스트: ${c.text || ''}`,
             data.pixel ? `픽셀 색: ${data.pixel.hex}` : '',
-            data.ocr && data.ocr.text ? `주변 글자: ${data.ocr.text}` : '',
+            data.ocr && data.ocr.text ? `주변 텍스트: ${data.ocr.text}` : '',
         ].filter(Boolean).join('\n');
         try {
             await navigator.clipboard.writeText(lines);
@@ -16484,7 +17846,7 @@ class ApiClient {
         const title = (document.getElementById('close-title').value || '').trim();
         const process = (document.getElementById('close-process').value || '').trim();
         if (target === 'match' && !title && !process) {
-            await this.notify('닫을 창의 제목이나 프로그램 이름 중 하나는 적어주세요.', '창 닫기');
+            await this.notify('닫을 창의 제목이나 프로그램 이름 중 하나는 입력해 주세요.', '창 닫기');
             return;
         }
         const name = (document.getElementById('close-action-name').value || '').trim();
@@ -16541,7 +17903,7 @@ class ApiClient {
         set('ui-element-not-found', action && action.not_found_action === 'skip' ? 'skip' : 'stop');
         set('ui-element-action-name', action ? (action.name || '') : '');
         this.onUiElementOpChange();
-        this._setModalMode('ui-element-modal', !!action, '🧩 앱 요소 누르기');
+        this._setModalMode('ui-element-modal', !!action, '🧩 앱 요소 조작');
         document.getElementById('ui-element-modal').style.display = 'flex';
     }
 
@@ -16567,7 +17929,7 @@ class ApiClient {
             name: get('ui-element-action-name') || null,
         };
         if (!body.element_role || (!body.element_name && !body.element_id)) {
-            await this.notify('요소 종류와 이름을 적어 주세요. 이름이 없는 요소만 ID로 찾을 수 있습니다.', '앱 요소');
+            await this.notify('요소 종류와 이름을 입력해 주세요. 이름이 없는 요소만 ID로 찾을 수 있습니다.', '앱 요소');
             return;
         }
         const editing = this._uiElementEditingId;
@@ -16585,7 +17947,7 @@ class ApiClient {
         this.getAppState();
     }
 
-    // ── 📋 글자 붙여넣기 ────────────────────────────────────────────────────
+    // ── 📋 텍스트 붙여넣기 ────────────────────────────────────────────────────
     // 키보드 액션과 따로 둔 이유: 키보드 액션은 키 하나를 누르는 것이지 글자를 치는
     // 것이 아니다. 특히 한글은 입력기(IME)를 거쳐야 해서 자모를 순서대로 눌러도
     // 대상 프로그램에 글자가 안 들어간다. 클립보드에 넣고 Ctrl+V가 확실한 길이다.
@@ -16604,7 +17966,7 @@ class ApiClient {
         document.getElementById('paste-action-name').value = action ? (action.name || '') : '';
         this._renderForEachItemHint('paste-foreach-hint', 'paste-foreach-chip', action ? aid : null);
         this.onPasteSourceChange();
-        this._setModalMode('paste-modal', !!action, '📋 글자 붙여넣기');
+        this._setModalMode('paste-modal', !!action, '📋 텍스트 붙여넣기');
         document.getElementById('paste-modal').style.display = 'flex';
     }
 
@@ -16612,7 +17974,7 @@ class ApiClient {
         document.getElementById('paste-modal').style.display = 'none';
     }
 
-    /** 새 액션이 들어갈 사이클(고치는 중이면 그 액션이 든 사이클)이 '목록의 항목마다' 돌면 항목 변수 이름, 아니면 null.
+    /** 새 액션을 추가할 사이클(고치는 중이면 그 액션이 든 사이클)이 '목록의 항목마다' 돌면 항목 변수 이름, 아니면 null.
      *  ${항목}을 도움말을 보고서야 알았다(처음 쓰는 사람 시험 9차) - 붙여넣기 창에서 눌러 넣게 한다. */
     _forEachItemVarFor(aid = null) {
         const cycles = (this.appState && this.appState.cycles) || [];
@@ -16665,11 +18027,11 @@ class ApiClient {
         const path = (document.getElementById('paste-path').value || '').trim();
         const encoding = document.getElementById('paste-encoding').value;
         if (source === 'text' && !text) {
-            await this.notify('붙여넣을 글자를 적어주세요.', '글자 붙여넣기');
+            await this.notify('붙여넣을 텍스트를 입력해 주세요.', '텍스트 붙여넣기');
             return;
         }
         if (source === 'file' && !path) {
-            await this.notify('붙여넣을 파일 경로를 적어주세요.', '글자 붙여넣기');
+            await this.notify('붙여넣을 파일 경로를 입력해 주세요.', '텍스트 붙여넣기');
             return;
         }
         const name = (document.getElementById('paste-action-name').value || '').trim();
@@ -16709,7 +18071,7 @@ class ApiClient {
         this.getAppState();
     }
 
-    // ── 📥 값을 변수에 담기 ──────────────────────────────────────────────────
+    // ── 📥 변수에 값 저장 ──────────────────────────────────────────────────
     // 출처(클립보드/화면 글자/시각/직접 입력)를 액션 종류로 쪼개지 않고 하나의 액션에서
     // 고르게 한다. 이유는 macro_core._capture_value 주석에 적어 두었다.
 
@@ -16728,10 +18090,10 @@ class ApiClient {
         if (formatBox && action && action.format) formatBox.value = action.format;
         const multipleBox = document.getElementById('capture-multiple');
         if (multipleBox) multipleBox.value = (action && action.on_multiple) || 'first';
-        // 새 값 담기는 '정지', 칸이 없는 옛 값 담기는 예전처럼 '계속'으로 보여 준다(열어 저장해도 그대로).
+        // 새 변수에 값 저장은 '정지', 칸이 없는 옛 변수에 값 저장은 예전처럼 '계속'으로 보여 준다(열어 저장해도 그대로).
         const onErrorBox = document.getElementById('capture-on-error');
         if (onErrorBox) onErrorBox.value = action ? (action.on_error || 'continue') : 'stop';
-        // 새 값 담기는 '줄마다', 칸이 없는 옛 값 담기는 예전처럼 '한 줄로'(4차 점검 D2).
+        // 새 변수에 값 저장은 '줄마다', 칸이 없는 옛 변수에 값 저장은 예전처럼 '한 줄로'(4차 점검 D2).
         const layoutBox = document.getElementById('capture-layout');
         if (layoutBox) layoutBox.value = action ? (action.ocr_layout || 'joined') : 'lines';
         const label = document.getElementById('capture-region-label');
@@ -16740,7 +18102,7 @@ class ApiClient {
                 ? `지정한 영역: ${this._captureRegions.length}개` : '지정한 영역: 없음 (화면 전체)';
         }
         this.onCaptureSourceChange();
-        this._setModalMode('capture-value-modal', !!action, '📥 값을 변수에 담기');
+        this._setModalMode('capture-value-modal', !!action, '📥 변수에 값 저장');
         document.getElementById('capture-value-modal').style.display = 'flex';
     }
 
@@ -16758,20 +18120,20 @@ class ApiClient {
     /** 만들기 창의 '추가' 단추 이름. 간단 모드 화면은 '사이클' 대신 '실행 순서'라는 말을 쓴다 - 간단 모드에서 '+ 붙여넣기'를
      *  누르면 '현재 사이클에 추가'가 떠 고급 모드 용어가 드러났다(2026-11-07 실제 화면).
      *  '새 액션을 사이클에 넣기'를 꺼 두었으면 만들기만 한다고 말한다(간단 모드로 가면 다시 켜진다 - setUiMode).
-     *  홈에서 연 창은 홈 목록의 말(사이클·줄)로 '목록에 넣기', 사이클이 여럿이면 어느 사이클 끝인지까지 말한다 - 예전 낱말들(사이클·스텝 등)이
+     *  홈에서 연 창은 홈 목록의 말(사이클·줄)로 '목록에 넣기', 사이클이 여러 개면 어느 사이클 끝인지까지 말한다 - 예전 낱말들(사이클·스텝 등)이
      *  섞여 헷갈렸다(처음 쓰는 사람 시험). 세부 편집 탭(Ctrl+K 등)에서 연 창은 예전 이름 그대로. 열 때 정해진다. */
     _addToFlowLabel() {
         if (this.uiMode === 'simple') return '실행 순서에 추가';
         const s = this.appState;
-        if (s && s.place_new_actions === false) return '액션 만들기 (사이클에 넣지 않음)';   // 만들기만 하고 사이클에는 넣지 않는다
+        if (s && s.place_new_actions === false) return '액션 만들기 (사이클에 추가하지 않음)';   // 만들기만 하고 사이클에는 넣지 않는다
         if (this._openedFromHome()) {
             const cycles = (s && s.cycles) || [];
             const ci = s ? s.current_cycle_idx : -1;
             if (cycles.length > 1 && cycles[ci]) {
                 const name = String(cycles[ci].name || `사이클 ${ci + 1}`);
-                return `‘${name.length > 16 ? `${name.slice(0, 15)}…` : name}’ 끝에 넣기`;
+                return `‘${name}’ 끝에 추가`;
             }
-            return '목록에 넣기';
+            return '목록에 추가';
         }
         return '현재 사이클에 추가';
     }
@@ -16818,7 +18180,7 @@ class ApiClient {
         const map = { Y: d.getFullYear(), m: p2(d.getMonth() + 1), d: p2(d.getDate()), H: p2(d.getHours()), M: p2(d.getMinutes()),
             S: p2(d.getSeconds()), '#m': d.getMonth() + 1, '#d': d.getDate(), '#H': d.getHours(), '%': '%' };
         const shown = fmt.replace(/%(#?[A-Za-z%])/g, (all, k) => (k in map ? String(map[k]) : all));
-        el.textContent = fmt ? `지금 담으면: ${shown}.` : '';
+        el.textContent = fmt ? `지금 저장하면: ${shown}.` : '';
     }
 
     onCaptureSourceChange() {
@@ -16856,7 +18218,7 @@ class ApiClient {
     renderOcrKoreanHints() {
         const message = this._ocrKoreanMessage;
         document.querySelectorAll('.ocr-korean-hint').forEach(el => {
-            // 값 담기 창은 '화면의 글자'를 골랐을 때만 해당한다. 클립보드에서 가져오는 사람에게는 상관없다.
+            // 변수에 값 저장 창은 '화면의 글자'를 골랐을 때만 해당한다. 클립보드에서 가져오는 사람에게는 상관없다.
             const only = el.dataset.onlySource;
             const relevant = !only || document.getElementById('capture-source')?.value === only;
             el.textContent = message ? `⚠️ ${message}` : '';
@@ -16879,7 +18241,7 @@ class ApiClient {
     async saveCaptureValue() {
         const varName = (document.getElementById('capture-var-name').value || '').trim();
         if (!varName) {
-            await this.notify('값을 담을 변수 이름을 적어주세요.', '값 담기');
+            await this.notify('값을 저장할 변수 이름을 입력해 주세요.', '변수에 값 저장');
             return;
         }
         const source = document.getElementById('capture-source').value;
@@ -16919,7 +18281,7 @@ class ApiClient {
                 return;
             }
             this.closeCaptureValueModal();
-            this.showToast('📥 값 담기 액션을 수정했습니다.');
+            this.showToast('📥 변수에 값 저장 액션을 수정했습니다.');
             this.getAppState();
             return;
         }
@@ -16930,7 +18292,7 @@ class ApiClient {
             return;
         }
         this.closeCaptureValueModal();
-        this.showToast(`📥 "${varName}"에 담는 액션을 추가했습니다.`);
+        this.showToast(`📥 "${varName}"에 저장하는 액션을 추가했습니다.`);
         this.getAppState();
     }
 
@@ -16964,7 +18326,7 @@ class ApiClient {
         const loginOut = document.getElementById('br-login-result');
         if (loginOut) loginOut.textContent = '';
         const pickOut = document.getElementById('br-pick-result');
-        if (pickOut && !this._webPicking) pickOut.textContent = '브라우저 창이 열리면 고를 곳을 누르세요. 아래 칸이 저절로 채워집니다.';
+        if (pickOut && !this._webPicking) pickOut.textContent = '브라우저 창이 열리면 선택할 곳을 누르세요. 아래 항목이 자동으로 채워집니다.';
         set('br-target-kind', action ? (action.target_kind || 'role') : 'role');
         const role = action ? (action.target_role || 'button') : 'button';
         const roleSelect = document.getElementById('br-target-role');
@@ -17016,10 +18378,10 @@ class ApiClient {
         const backend = document.getElementById('br-backend')?.value;
         const out = document.getElementById('br-pick-result');
         const url = this._webPickUrl(backend);
-        if (out) out.textContent = backend === 'app' ? 'RUNNIVE 창 안 브라우저를 여는 중…' : 'Edge 창을 여는 중…';
+        if (out) out.textContent = backend === 'app' ? 'RUNNIVE 창 안 브라우저를 여는 중' : 'Edge 창을 여는 중';
         const res = await this.post('browser/pick', { backend, url });
         if (!res || res.status !== 'ok') {
-            if (out) out.textContent = res?.message || '고르기를 시작하지 못했습니다.';
+            if (out) out.textContent = res?.message || '선택을 시작하지 못했습니다.';
             return;
         }
         this._webPicking = true;
@@ -17031,11 +18393,11 @@ class ApiClient {
             this._webPickDockWasOpen = !!dock && !dock.hidden;
             document.getElementById('browser-modal').style.display = 'none';
             window.OrnelAppBrowser?.toggleDock(true);
-            this.showToast('🎯 오른쪽 브라우저에서 고를 곳을 누르세요(취소: Esc)');
+            this.showToast('🎯 오른쪽 브라우저에서 선택할 곳을 누르세요(취소: Esc)');
         }
         if (out) out.textContent = url
-            ? '열린 브라우저에서 고를 곳을 누르세요(실제로 누르지는 않습니다). 취소는 Esc.'
-            : '열린 브라우저의 주소 칸에 사이트 주소를 넣어 이동한 뒤, 고를 곳을 누르세요. 취소는 Esc.';
+            ? '열린 브라우저에서 선택할 곳을 누르세요(실제로 누르지는 않습니다). 취소는 Esc.'
+            : '열린 브라우저의 주소 입력란에 사이트 주소를 입력해 이동한 뒤, 선택할 곳을 누르세요. 취소는 Esc.';
     }
 
     async cancelWebPick() {
@@ -17055,7 +18417,7 @@ class ApiClient {
         const out = document.getElementById('br-pick-result');
         const r = data && data.result;
         if (!r) {
-            if (out) out.textContent = data?.error || '고르기를 그만두었습니다.';
+            if (out) out.textContent = data?.error || '선택을 그만두었습니다.';
             return;
         }
         const set = (id, value) => { const el = document.getElementById(id); if (el) el.value = value; };
@@ -17070,8 +18432,8 @@ class ApiClient {
         set('br-target-value', r.target_value);
         this.onBrowserOpChange();
         if (out) out.textContent = r.unique
-            ? `✅ 골랐습니다: ${r.label} — 이 페이지에서 하나뿐이라 실행 때 그대로 찾습니다.`
-            : `⚠ 골랐지만 이 페이지에 같은 것이 여러 개라 실행 때 실패할 수 있습니다: ${r.label}`;
+            ? `✅ 선택했습니다: ${r.label} — 이 페이지에서 하나뿐이라 실행 때 그대로 찾습니다.`
+            : `⚠ 이 페이지에 같은 대상이 여러 개라 실행할 때 실패할 수 있습니다: ${r.label}`;
     }
 
     /** 🧭 Edge 창에 미리 로그인해 두기 - ⚙️ 설정 깊숙이에만 있던 것을 웹페이지 조작 창에서 바로 연다.
@@ -17080,13 +18442,13 @@ class ApiClient {
         const out = document.getElementById('br-login-result');
         const op = document.getElementById('br-op')?.value;
         const url = op === 'goto' ? (document.getElementById('br-url')?.value || '').trim() : '';
-        if (out) out.textContent = 'Edge 창을 여는 중…';
+        if (out) out.textContent = 'Edge 창을 여는 중';
         const res = await this.post('settings/managed-browser/login', { url });
         if (!res || res.status === 'error') {
             if (out) out.textContent = res?.message || '창을 열지 못했습니다.';
             return;
         }
-        if (out) out.textContent = '열린 Edge 창에서 로그인한 뒤 그 창을 닫으세요(열려 있는 동안은 매크로를 시작할 수 없습니다).';
+        if (out) out.textContent = '열린 Edge 창에서 로그인한 뒤 Edge 창을 닫으세요(열려 있는 동안은 매크로를 시작할 수 없습니다).';
         this.refreshLoginBrowserState();
     }
 
@@ -17135,9 +18497,9 @@ class ApiClient {
         if (note) {
             const standIn = backend !== 'app' && op !== 'eval' && this.appSettings?.rehearsal_web_in_app !== false;
             note.innerHTML = backend === 'app'
-                ? '🔍 리허설에서는 <b>⚙️ 설정 → 실행</b>에서 고른 만큼 실제로 합니다 — 기본은 <b>조회·이동만 실제로</b>(클릭·입력은 누를 자리만 표시)입니다.'
+                ? '🔍 리허설에서는 <b>⚙️ 설정 → 실행</b>에서 선택한 만큼 실제로 합니다 — 기본은 <b>조회·이동만 실제로</b>(클릭·입력은 누를 위치만 표시)입니다.'
                 : standIn
-                    ? '🔍 리허설에서는 이 브라우저 대신 <b>🌐 RUNNIVE 브라우저</b>에서 해 봅니다 — 기본은 <b>조회·이동만 실제로</b>(클릭·입력은 누를 자리만 표시)입니다. 로그인 상태나 열린 페이지는 실제 실행 때와 다를 수 있습니다. <b>⚙️ 설정 → 실행</b>에서 끌 수 있습니다.'
+                    ? '🔍 리허설에서는 이 브라우저 대신 <b>🌐 RUNNIVE 브라우저</b>에서 실행합니다 — 기본은 <b>조회·이동만 실제로</b>(클릭·입력은 누를 위치만 표시)입니다. 로그인 상태나 열린 페이지는 실제 실행 때와 다를 수 있습니다. <b>⚙️ 설정 → 실행</b>에서 끌 수 있습니다.'
                     : '🔍 리허설에서는 <b>실행하지 않습니다.</b> 브라우저는 글을 올리거나 결제를 누를 수도 있기 때문입니다.';
         }
         const kind = document.getElementById('br-target-kind')?.value;
@@ -17145,7 +18507,7 @@ class ApiClient {
         if (roleRow) roleRow.style.display = kind === 'role' ? '' : 'none';
         const valueLabel = document.getElementById('br-target-value-label');
         if (valueLabel) {
-            valueLabel.textContent = { role: '이름:', text: '보이는 글자:', label: '이름표 글자:',
+            valueLabel.textContent = { role: '이름:', text: '보이는 텍스트:', label: '이름표 텍스트:',
                 placeholder: '안내 글:', test_id: 'test-id:', css: 'CSS 선택자:' }[kind] || '이름:';
         }
         // 칸 안의 예시도 찾는 방법을 따라간다 - 예전엔 CSS를 골라도 '예: 검색'이 남아 무엇을 적을지 몰랐다.
@@ -17190,7 +18552,7 @@ class ApiClient {
         } catch (e) {
             // 클립보드 권한이 막힌 환경에서도 최소한 사용자가 직접 긁어갈 수 있게 한다.
             box.select();
-            this.showToast('📋 복사가 막혀 있습니다 — 선택해 두었으니 Ctrl+C를 누르세요.');
+            this.showToast('📋 복사가 차단돼 있습니다 — 선택해 두었으니 Ctrl+C를 누르세요.');
         }
     }
 
@@ -17207,6 +18569,7 @@ class ApiClient {
             name: value('br-action-name').trim() || null,
         };
         if (!managed) {
+            if (!this.numbersOk('browser-modal')) return;
             body.port = parseInt(value('br-port'), 10) || 9222;
             body.url_filter = value('br-tab').trim();
         }
@@ -17218,11 +18581,11 @@ class ApiClient {
             // 종류로 읽기·있는지 확인·기다리기는 이름을 비우면 그 종류의 첫 번째 것이다(managed_browser.name_optional).
             const nameOptional = body.target_kind === 'role' && ['read', 'exists', 'wait_for'].includes(op);
             if (!body.target_value && !nameOptional) {
-                await this.notify('찾을 대상(버튼 이름·글자 등)을 적어주세요. 🎯 페이지에서 눌러 고르기로 채울 수도 있습니다.', '웹페이지 조작');
+                await this.notify('찾을 대상(버튼 이름·텍스트 등)을 입력해 주세요. 🎯 페이지에서 눌러 선택으로 채울 수도 있습니다.', '웹페이지 조작');
                 return;
             }
             if (body.target_kind === 'role' && !body.target_role) {
-                await this.notify('무엇인지(버튼·링크·입력칸 등)를 골라주세요.', '웹페이지 조작');
+                await this.notify('무엇인지(버튼·링크·입력란 등)를 선택해주세요.', '웹페이지 조작');
                 return;
             }
         }
@@ -17241,19 +18604,19 @@ class ApiClient {
         }
 
         if (rows.has('br-selector-row') && !body.selector) {
-            await this.notify('다룰 대상의 CSS 선택자를 적어주세요.', '웹페이지 조작');
+            await this.notify('다룰 대상의 CSS 선택자를 입력해 주세요.', '웹페이지 조작');
             return;
         }
         if (op === 'goto' && !body.url) {
-            await this.notify('이동할 주소를 적어주세요.', '웹페이지 조작');
+            await this.notify('이동할 주소를 입력해 주세요.', '웹페이지 조작');
             return;
         }
         if (op === 'eval' && !body.script.trim()) {
-            await this.notify('실행할 자바스크립트를 적어주세요.', '웹페이지 조작');
+            await this.notify('실행할 자바스크립트를 입력해 주세요.', '웹페이지 조작');
             return;
         }
         if (['read', 'exists', 'eval'].includes(op) && !body.var_name) {
-            await this.notify('결과를 담을 변수 이름을 적어주세요.', '웹페이지 조작');
+            await this.notify('결과를 저장할 변수 이름을 입력해 주세요.', '웹페이지 조작');
             return;
         }
 
@@ -17287,7 +18650,7 @@ class ApiClient {
 
     // ===== 🪟 창 크기·위치 조절 (window_ctl) 모달 =====
 
-    /** presetOp='wait'면 ⏳ 창이 뜰 때까지 기다리기로 연다(홈의 그 단추·명령 팔레트). 같은 창이 동작에 따라 칸을 바꾼다. */
+    /** presetOp='wait'면 ⏳ 창 표시 대기로 연다(홈의 그 단추·명령 팔레트). 같은 창이 동작에 따라 칸을 바꾼다. */
     openWindowCtlModal(aid = null, presetOp = null) {
         const action = (aid && this.appState && this.appState.actions)
             ? this.appState.actions[aid] : null;
@@ -17333,7 +18696,7 @@ class ApiClient {
         show('wc-missing-hint', !wait);
         this.onWindowCtlTargetChange();
         if (!wait) this._setModalMode('window-ctl-modal', !!this._windowCtlEditingId, '🪟 창 크기·위치 조절');
-        else this._setModalMode('window-ctl-modal', !!this._windowCtlEditingId, '⏳ 창이 뜰 때까지 기다리기');
+        else this._setModalMode('window-ctl-modal', !!this._windowCtlEditingId, '⏳ 창 표시 대기');
     }
 
     onWindowCtlTargetChange() {
@@ -17352,16 +18715,16 @@ class ApiClient {
             process_name: value('wc-process').trim(),
             name: value('wc-action-name').trim() || null,
         };
-        const what = op === 'wait' ? '⏳ 창이 뜰 때까지 기다리기' : '🪟 창 크기·위치 조절';
+        const what = op === 'wait' ? '⏳ 창 표시 대기' : '🪟 창 크기·위치 조절';
         if (target === 'match' && !body.title_pattern && !body.process_name) {
-            await this.notify(op === 'wait' ? '기다릴 창의 제목이나 프로그램 이름을 적어주세요.'
-                : '다룰 창의 제목이나 프로그램 이름을 적어주세요.', what);
+            await this.notify(op === 'wait' ? '기다릴 창의 제목이나 프로그램 이름을 입력해 주세요.'
+                : '다룰 창의 제목이나 프로그램 이름을 입력해 주세요.', what);
             return;
         }
         if (op === 'wait') {
             const seconds = Number(value('wc-timeout'));
             if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 600) {
-                await this.notify('최대 기다릴 시간은 0보다 크고 600초 이하로 적어 주세요.', what);
+                await this.notify('최대 대기 시간은 0보다 크고 600초 이하로 입력해 주세요.', what);
                 return;
             }
             body.target = 'match';
@@ -17369,10 +18732,11 @@ class ApiClient {
             body.on_error = value('wc-on-error') || 'stop';
         }
         if (op === 'move') {
-            body.x = parseInt(value('wc-x'), 10) || 0;
-            body.y = parseInt(value('wc-y'), 10) || 0;
-            body.width = parseInt(value('wc-width'), 10) || 1280;
-            body.height = parseInt(value('wc-height'), 10) || 720;
+            if (!this.numbersOk('window-ctl-modal')) return;
+            body.x = parseInt(value('wc-x'), 10);
+            body.y = parseInt(value('wc-y'), 10);
+            body.width = parseInt(value('wc-width'), 10);
+            body.height = parseInt(value('wc-height'), 10);
         }
         if (this._windowCtlEditingId) {
             const updated = await this.post('action/edit', {
@@ -17449,12 +18813,12 @@ class ApiClient {
             name: value('pc-action-name').trim() || null,
         };
         if (!body.process_name) {
-            await this.notify('프로그램 이름을 적어주세요 (예: notepad.exe).', '프로그램 확인·종료');
+            await this.notify('프로그램 이름을 입력해 주세요 (예: notepad.exe).', '프로그램 확인·종료');
             return;
         }
         if (op !== 'kill') body.var_name = value('pc-var-name').trim();
         if (op === 'running' && !body.var_name) {
-            await this.notify('결과를 담을 변수 이름을 적어주세요.', '프로그램 확인·종료');
+            await this.notify('결과를 저장할 변수 이름을 입력해 주세요.', '프로그램 확인·종료');
             return;
         }
         if (op === 'wait_exit') {
@@ -17471,7 +18835,7 @@ class ApiClient {
             // 강제 종료는 저장하지 않은 내용을 날린다. 드롭다운 한 번으로 넘어가게 두면
             // 무슨 뜻인지 모르고 고른 채 매크로를 돌리게 된다.
             const ok = await this.confirmDialog(
-                '강제 종료는 프로그램에게 묻지 않고 끝냅니다. 저장하지 않은 내용은 사라집니다.\n\n'
+                '강제 종료는 프로그램에게 질문하지 않고 종료합니다. 저장하지 않은 내용은 사라집니다.\n\n'
                 + `대상: ${body.process_name} (같은 이름이 여러 개면 전부)\n\n계속할까요?`,
                 { title: '강제 종료', okText: '강제 종료로 만들기', danger: true });
             if (!ok) return;
@@ -17556,7 +18920,7 @@ class ApiClient {
         const area = document.getElementById('ss-area').value;
         const path = (document.getElementById('ss-path').value || '').trim();
         if (!path) {
-            await this.notify('저장할 파일 경로를 적어주세요.', '화면 저장');
+            await this.notify('저장할 파일 경로를 입력해 주세요.', '화면 저장');
             return;
         }
         if (area === 'region' && !(this._screenshotRegions || []).length) {
@@ -17598,7 +18962,7 @@ class ApiClient {
         this.getAppState();
     }
 
-    // ===== 🔔 알림 보내기 (notify) 모달 =====
+    // ===== 🔔 알림 전송 (notify) 모달 =====
 
     openNotifyModal(aid = null) {
         const action = (aid && this.appState && this.appState.actions)
@@ -17623,7 +18987,7 @@ class ApiClient {
         check('nt-sound', action && action.sound);
         // 💻 새로 만들 때는 켜 둔다 - 연결 없이 바로 보이는 유일한 길이다. 예전 액션은 저장된 값 그대로(없으면 꺼짐).
         check('nt-desktop', action ? action.desktop === true : true);
-        this._setModalMode('notify-modal', !!action, '🔔 알림 보내기');
+        this._setModalMode('notify-modal', !!action, '🔔 알림 전송');
         document.getElementById('notify-modal').style.display = 'flex';
         this._refreshNotifyRemoteStatus();
     }
@@ -17673,7 +19037,7 @@ class ApiClient {
         document.getElementById('notify-modal').style.display = 'none';
     }
 
-    // ===== ⏰ 정해진 시각마다 실행 =====
+    // ===== ⏰ 예약 실행 =====
     // '평일 9시마다'를 한 번에: 서버(/api/schedule/quick)가 매일(요일) 시간 조건 + 실행 흐름 맨 앞 기다리기 + 전체 반복 무한을
     // 맞춘다. 예전엔 설정 켜기 → 전체 실행 관리 대기 트리거 → 무한 반복 → ▶ 시작 네 군데를 알아야 했다(r9a·r10a).
 
@@ -17721,7 +19085,7 @@ class ApiClient {
             if (other) {
                 other.hidden = !armed || resume.checked;
                 other.textContent = armed && !resume.checked
-                    ? `지금은 ‘${armed.replace(/\.(json|ams)$/i, '')}’을(를) 다시 켜 둡니다 — 켜면 이 매크로로 바뀝니다.` : '';
+                    ? `지금은 ‘${armed.replace(/\.(json|ams)$/i, '')}’을(를) 다시 켜 둡니다 — 켜면 이 매크로로 변경됩니다.` : '';
             }
         }
     }
@@ -17756,7 +19120,7 @@ class ApiClient {
         }
         const saved = await this.saveMacro();
         if (!saved || !this.currentFilename) {
-            await this.notify('매크로를 저장하지 않아 ‘재부팅돼도 이어서’는 켜지 않았습니다. 저장한 뒤 이 창에서 다시 켜세요.', '⏰ 정해진 시각마다 실행');
+            await this.notify('매크로를 저장하지 않아 ‘재부팅돼도 이어서’는 켜지 않았습니다. 저장한 뒤 이 창에서 다시 켜세요.', '⏰ 예약 실행');
             return false;
         }
         const res = await this.post('settings/schedule-resume', { macro: this.currentFilename, enabled: true });
@@ -17794,7 +19158,7 @@ class ApiClient {
         if (!out) return;
         const days = this.readQuickScheduleDays();
         const time = document.getElementById('qs-time')?.value || '';
-        out.textContent = days.length ? `${ApiClient.weekdayLabel(days)} ${time}마다 돕니다.` : '요일을 하나 이상 고르세요.';
+        out.textContent = days.length ? `${ApiClient.weekdayLabel(days)} ${time}마다 실행됩니다.` : '요일을 하나 이상 선택하세요.';
     }
 
     async saveQuickSchedule() {
@@ -17805,7 +19169,7 @@ class ApiClient {
             return;
         }
         if (!days.length) {
-            this.showToast('요일을 하나 이상 고르세요.');
+            this.showToast('요일을 하나 이상 선택하세요.');
             return;
         }
         // 시간 조건 종류가 꺼져 있으면 켠다 - 나중에 그 조건을 고칠 때 조건 창에 '시간'이 보이게.
@@ -17818,7 +19182,7 @@ class ApiClient {
         }
         const res = await this.post('schedule/quick', { time, weekdays: days.length === 7 ? [] : days });
         if (!res || (res.status !== 'added' && res.status !== 'updated')) {
-            await this.reportRequestFailure(res, '예약 실패', '정해진 시각마다 실행을 맞추지 못했습니다.');
+            await this.reportRequestFailure(res, '예약 실패', '예약 실행을 맞추지 못했습니다.');
             return;
         }
         const signin = document.getElementById('qs-signin');
@@ -17828,24 +19192,24 @@ class ApiClient {
         const resumeOn = await this._applyQuickScheduleResume();
         // 맞추기만 하고 끝내면 '저장하면 알아서 돈다'고 여겼다(2026-11-22 처음 쓰는 사람 시험 11차 a·b) - 켜 두기를 바로 묻는다.
         // 이미 돌고 있으면 묻지 않는다. 켜는 길은 ▶ 매크로 시작과 같다(startEngine - 확인·검사도 그대로).
-        const lines = `⏰ ${res.label}마다 돌도록 맞췄습니다${res.status === 'updated' ? '(맨 앞 시각 기다리기의 시각을 바꿨습니다)' : ''}.\n`
-            + (resumeOn ? '🔁 저장했고, 재부팅돼도 로그인하면 1분 알린 뒤 이 예약을 저절로 다시 켜 둡니다.\n' : '') + '\n';
+        const lines = `⏰ ${res.label}마다 돌도록 맞췄습니다${res.status === 'updated' ? '(맨 앞 시각 대기의 시각을 변경했습니다)' : ''}.\n`
+            + (resumeOn ? '🔁 저장했고, 재부팅돼도 로그인하면 1분 알린 뒤 이 예약을 자동으로 다시 켜 둡니다.\n' : '') + '\n';
         if (this.appState?.is_running) {
-            await this.notify(lines + '• 지금 도는 실행에는 다음에 ▶ 시작할 때부터 반영됩니다. 멈출 때는 F10.', '⏰ 정해진 시각마다 실행');
+            await this.notify(lines + '• 지금 진행 중인 실행에는 다음에 ▶ 시작할 때부터 반영됩니다. 정지할 때는 F10.', '⏰ 예약 실행');
             return;
         }
         const startNow = await this.confirmDialog(lines
-            + '아직 꺼져 있습니다 — 저장만으로는 돌지 않습니다. 지금 켜 둘까요?\n\n'
-            + '• 켜 두면 그 시각까지 기다렸다 돌고, 다시 다음 시각을 기다립니다. 그동안 RUNNIVE를 켜 두세요. 멈출 때는 F10.\n'
-            + '• 나중에 켜려면 ▶ 매크로 시작. 시각·요일을 바꾸려면 이 단추를 다시 누르세요.',
-            { title: '⏰ 정해진 시각마다 실행', okText: '▶ 지금 켜 두기', cancelText: '나중에' });
+            + '예약이 아직 OFF 상태입니다. 저장만으로는 실행되지 않습니다. 지금 ON으로 변경할까요?\n\n'
+            + '• 켜 두면 지정한 시각에 실행하고, 다음 예약 시각까지 다시 대기합니다. 그동안 RUNNIVE를 켜 두세요. 정지할 때는 F10.\n'
+            + '• 나중에 켜려면 ▶ 매크로 시작. 시각·요일을 변경하려면 이 버튼을 다시 누르세요.',
+            { title: '⏰ 예약 실행', okText: '▶ 지금 켜 두기', cancelText: '나중에' });
         if (startNow) await this.startEngine();
     }
 
     async saveNotify() {
         const message = (document.getElementById('nt-message').value || '').trim();
         if (!message) {
-            await this.notify('보낼 문구를 적어주세요.', '알림 보내기');
+            await this.notify('전송할 문구를 입력해 주세요.', '알림 전송');
             return;
         }
         const body = {
@@ -17899,14 +19263,15 @@ class ApiClient {
         write: ['fo-content-row', 'fo-encoding-row', 'fo-overwrite-row', 'fo-overwrite-hint'],
         append: ['fo-content-row', 'fo-encoding-row'],
         append_row: ['fo-content-row', 'fo-header-row', 'fo-row-hint'],
+        replace: ['fo-find-row', 'fo-content-row', 'fo-replace-all-row', 'fo-replace-hint'],
         delete: ['fo-permanent-row', 'fo-delete-hint'],
         mkdir: [],
     };
     /** "대상 경로"가 파일인지 폴더인지에 따라 이름표가 달라야 무엇을 적을지 안다. */
     static FILE_OP_PATH_LABEL = {
         list: '폴더 경로:', mkdir: '만들 폴더 경로:', read: '읽을 파일:',
-        write: '쓸 파일:', append: '이어 쓸 파일:', append_row: '표 파일(CSV):', copy: '원본 경로:',
-        move: '옮길 원본:', delete: '지울 경로:', exists: '확인할 경로:',
+        write: '저장할 파일:', append: '이어 저장할 파일:', append_row: '표 파일(CSV):', replace: '수정할 파일:', copy: '원본 경로:',
+        move: '이동할 원본:', delete: '삭제할 경로:', exists: '확인할 경로:',
         size: '파일 경로:',
     };
 
@@ -17927,6 +19292,8 @@ class ApiClient {
         set('fo-dest', action ? (action.dest || '') : '');
         set('fo-content', action ? (action.content || '') : '');
         set('fo-header', action ? (action.csv_header || '') : '');
+        set('fo-find', action ? (action.find || '') : '');
+        check('fo-replace-all', action && action.replace_all);
         set('fo-encoding', action ? (action.encoding || 'utf-8-sig') : 'utf-8-sig');
         set('fo-pattern', action ? (action.name_pattern || '') : '');
         set('fo-list-kind', action ? (action.list_kind || 'files') : 'files');
@@ -17958,7 +19325,8 @@ class ApiClient {
         const label = document.getElementById('fo-path-label');
         if (label) label.innerText = ApiClient.FILE_OP_PATH_LABEL[op] || '대상 경로:';
         const contentLabel = document.getElementById('fo-content-label');
-        if (contentLabel) contentLabel.innerText = op === 'append_row' ? '칸 (한 줄에 한 칸):' : '쓸 내용:';
+        if (contentLabel) contentLabel.innerText = op === 'append_row' ? '열 (한 줄에 한 열):'
+            : op === 'replace' ? '새 텍스트 (비우면 삭제함):' : '저장할 내용:';
         // '가장 최근 파일 하나'는 늘 전체 경로라 '이름 대신 전체 경로로'가 뜻이 없다 - 감춘다.
         const fullRow = document.getElementById('fo-full-path-row');
         if (fullRow) fullRow.style.display = document.getElementById('fo-list-kind')?.value === 'newest' ? 'none' : '';
@@ -17973,8 +19341,8 @@ class ApiClient {
         if (varHint) {
             varHint.hidden = !(op === 'read' || op === 'list');
             varHint.textContent = op === 'list'
-                ? '한 줄에 하나씩 담깁니다 — 사이클 속성의 🔁 목록의 항목마다 반복에서 이 변수를 고르면 항목마다 되풀이합니다.'
-                : '여러 줄이면 사이클 속성의 🔁 목록의 항목마다 반복에서 이 변수를 골라 줄마다 되풀이할 수 있습니다(리허설에서도 실제로 읽어 몇 줄인지 보여 줍니다).';
+                ? '한 줄에 하나씩 저장됩니다 — 사이클 속성의 🔁 목록의 항목마다 반복에서 이 변수를 선택하면 항목마다 반복합니다.'
+                : '여러 줄이면 사이클 속성의 🔁 목록의 항목마다 반복에서 이 변수를 선택해 줄마다 반복할 수 있습니다(리허설에서도 실제로 읽어 몇 줄인지 표시합니다).';
         }
     }
 
@@ -17994,6 +19362,10 @@ class ApiClient {
         if (rows.has('fo-dest-row')) body.dest = value('fo-dest').trim();
         if (rows.has('fo-content-row')) body.content = value('fo-content');
         if (rows.has('fo-header-row')) body.csv_header = value('fo-header');
+        if (rows.has('fo-find-row')) {
+            body.find = value('fo-find');
+            body.replace_all = checked('fo-replace-all');
+        }
         if (rows.has('fo-encoding-row')) body.encoding = value('fo-encoding');
         if (rows.has('fo-var-row')) body.var_name = value('fo-var-name').trim();
         if (rows.has('fo-overwrite-row')) body.overwrite = checked('fo-overwrite');
@@ -18010,22 +19382,26 @@ class ApiClient {
     async saveFileOp() {
         const body = this._fileOpBody();
         if (!body.path) {
-            await this.notify('대상 경로를 적어주세요.', '파일·폴더 작업');
+            await this.notify('대상 경로를 입력해 주세요.', '파일·폴더 작업');
             return;
         }
         if ((body.op === 'copy' || body.op === 'move') && !body.dest) {
-            await this.notify('목적지 경로를 적어주세요.', '파일·폴더 작업');
+            await this.notify('목적지 경로를 입력해 주세요.', '파일·폴더 작업');
+            return;
+        }
+        if (body.op === 'replace' && !body.find) {
+            await this.notify('찾을 텍스트를 입력해 주세요.', '파일·폴더 작업');
             return;
         }
         if (['exists', 'read', 'list', 'size'].includes(body.op) && !body.var_name) {
-            await this.notify('결과를 담을 변수 이름을 적어주세요.', '파일·폴더 작업');
+            await this.notify('결과를 저장할 변수 이름을 입력해 주세요.', '파일·폴더 작업');
             return;
         }
         if (body.permanent) {
             // 영구 삭제는 되돌릴 방법이 없다. 체크박스 하나로 넘어가게 두면, 무슨 뜻인지
             // 모르고 켜둔 채 매크로를 돌리게 된다.
             const ok = await this.confirmDialog(
-                '휴지통을 거치지 않고 영구 삭제합니다. 잘못 지워도 되돌릴 수 없습니다.\n\n'
+                '휴지통을 거치지 않고 영구 삭제합니다. 잘못 삭제해도 되돌릴 수 없습니다.\n\n'
                 + `대상: ${body.path}\n\n계속할까요?`,
                 { title: '영구 삭제', okText: '영구 삭제로 만들기', danger: true });
             if (!ok) return;
@@ -18069,7 +19445,7 @@ class ApiClient {
         document.getElementById('launch-path').value = action ? (action.path || '') : '';
         document.getElementById('launch-args').value = action ? (action.args || '') : '';
         document.getElementById('launch-action-name').value = action ? (action.name || '') : '';
-        // 🪟 창이 뜰 때까지 기다리기 - 새로 만드는 실행은 켜진 채(10초, 안 뜨면 정지). 옛 실행을 열면 저장된 대로(칸이 없으면 꺼짐).
+        // 🪟 창 표시 대기 - 새로 만드는 실행은 켜진 채(10초, 안 뜨면 정지). 옛 실행을 열면 저장된 대로(칸이 없으면 꺼짐).
         const waitSeconds = action ? Number(action.wait_window || 0) : 10;
         document.getElementById('launch-wait-on').checked = waitSeconds > 0;
         document.getElementById('launch-wait-seconds').value = waitSeconds > 0 ? waitSeconds : 10;
@@ -18111,21 +19487,21 @@ class ApiClient {
             input.value = res.path;
             input.dispatchEvent(new Event('input', { bubbles: true }));
         } else if (res && res.status === 'error') {
-            await this.notify(res.message || '파일을 고르지 못했습니다.', '찾아보기');
+            await this.notify(res.message || '파일을 선택하지 못했습니다.', '찾아보기');
         }
     }
 
     async saveLaunch() {
         const path = (document.getElementById('launch-path').value || '').trim();
         if (!path) {
-            await this.notify('열 프로그램이나 파일의 경로를 적어주세요.', '프로그램 실행');
+            await this.notify('열 프로그램이나 파일의 경로를 입력해 주세요.', '프로그램 실행');
             return;
         }
         const args = document.getElementById('launch-args').value || '';
         const name = (document.getElementById('launch-action-name').value || '').trim();
         const waitBody = this._launchWaitBody();
         if (!waitBody) {
-            await this.notify('창을 기다릴 시간은 1~600초로 적어 주세요.', '프로그램 실행');
+            await this.notify('창을 기다릴 시간은 1~600초로 입력해 주세요.', '프로그램 실행');
             return;
         }
         if (this._launchEditingId) {
@@ -18200,7 +19576,7 @@ class ApiClient {
     async saveRunCommand() {
         const command = (document.getElementById('rc-command').value || '').trim();
         if (!command) {
-            await this.notify('실행할 명령을 적어주세요.', '명령 실행');
+            await this.notify('실행할 명령을 입력해 주세요.', '명령 실행');
             return;
         }
         const wait = !!document.getElementById('rc-wait').checked;
@@ -18251,8 +19627,52 @@ class ApiClient {
         this.getAppState();
     }
 
-    // ===== ✂️ 글자 손질 (text_edit) 모달 =====
-    // 값 담기(📥)와 나란한 짝이라 흐름도 같다. 연산마다 필요한 칸이 달라서, 고른 연산에
+    // ===== 🤖 AI에게 일 시키기 (ai_task) - 고치기만. 만드는 곳은 AI 기록 검토의 '다시 시키기…' =====
+
+    openAiTaskModal(aid) {
+        const action = this.appState?.actions?.[aid];
+        if (!action) return;
+        this._aiTaskEditingId = aid;
+        const set = (id, value) => { const el = document.getElementById(id); if (el) el.value = value; };
+        set('at-provider', action.provider === 'codex_cli' ? 'codex_cli' : 'claude_cli');
+        set('at-prompt', action.prompt || '');
+        set('at-working-dir', action.working_dir || '');
+        set('at-output-var', action.output_var || '');
+        const seconds = Number(action.timeout ?? 1800) * ({ ms: 0.001, s: 1, m: 60, h: 3600 }[action.timeout_unit || 's'] || 1);
+        set('at-timeout', Math.round(seconds / 60 * 1000) / 1000);     // 1분 30초를 2분으로 바꾸지 않게
+        set('at-action-name', action.name || '');
+        document.getElementById('at-allow-edits').checked = action.allow_edits === true;
+        this._setModalMode('ai-task-modal', true, '🤖 AI에게 작업 요청');
+        document.getElementById('ai-task-modal').style.display = 'flex';
+    }
+
+    closeAiTaskModal() {
+        document.getElementById('ai-task-modal').style.display = 'none';
+    }
+
+    async saveAiTask() {
+        const prompt = (document.getElementById('at-prompt').value || '').trim();
+        const folder = (document.getElementById('at-working-dir').value || '').trim();
+        const minutes = parseFloat(document.getElementById('at-timeout').value);
+        if (!prompt || !folder) { await this.notify('요청 내용과 작업 폴더를 입력해 주세요.', 'AI에게 작업 요청'); return; }
+        if (!Number.isFinite(minutes) || minutes <= 0) { await this.notify('제한 시간은 0보다 큰 숫자여야 합니다.', 'AI에게 작업 요청'); return; }
+        const updated = await this.post('action/edit', {
+            action_id: this._aiTaskEditingId, provider: document.getElementById('at-provider').value, prompt,
+            working_dir: folder, allow_edits: document.getElementById('at-allow-edits').checked,
+            output_var: (document.getElementById('at-output-var').value || '').trim(), timeout: minutes * 60, timeout_unit: 's',
+            name: (document.getElementById('at-action-name').value || '').trim(),
+        });
+        if (!this._requestSucceeded(updated, 'updated')) {
+            await this.reportRequestFailure(updated, '수정 실패', '액션을 수정하지 못했습니다.');
+            return;
+        }
+        this.closeAiTaskModal();
+        this.showToast('🤖 AI에게 작업 요청 액션을 수정했습니다.');
+        this.getAppState();
+    }
+
+    // ===== ✂️ 텍스트 가공 (text_edit) 모달 =====
+    // 변수에 값 저장(📥)과 나란한 짝이라 흐름도 같다. 연산마다 필요한 칸이 달라서, 고른 연산에
     // 해당하는 줄만 남기고 나머지는 감춘다 - 전부 보이면 무엇을 채워야 할지 알 수 없다.
 
     /** 어떤 연산에 어떤 줄이 필요한가. 화면과 서버(TEXT_EDIT_OPS)와 엔진(_TEXT_OPS)이
@@ -18302,7 +19722,7 @@ class ApiClient {
         check('te-extract-all', action && action.extract_all);
         this.onTextEditOpChange();
         this.updateSplitPreview();
-        this._setModalMode('text-edit-modal', !!action, '✂️ 글자 손질');
+        this._setModalMode('text-edit-modal', !!action, '✂️ 텍스트 가공');
         document.getElementById('text-edit-modal').style.display = 'flex';
     }
 
@@ -18324,9 +19744,9 @@ class ApiClient {
             let i = parseInt(wanted, 10);
             if (Number.isNaN(i)) i = 0;
             if (i < 0) i = parts.length + i;
-            picked = (i >= 0 && i < parts.length) ? `'${parts[i]}'` : '없음(범위 밖 - 못 찾으면 처리로 갑니다)';
+            picked = (i >= 0 && i < parts.length) ? `'${parts[i]}'` : '없음(범위 밖 — ‘찾지 못하면’에서 선택한 동작을 실행합니다)';
         }
-        out.textContent = `조각: ${parts.map((p, n) => `${n}: ${p}`).join(' · ')} → 고른 조각: ${picked}`;
+        out.textContent = `조각: ${parts.map((p, n) => `${n}: ${p}`).join(' · ')} → 선택한 조각: ${picked}`;
     }
 
     closeTextEditModal() {
@@ -18393,22 +19813,23 @@ class ApiClient {
     }
 
     async saveTextEdit() {
+        if (!this.numbersOk('text-edit-modal')) return;
         const body = this._textEditBody();
         if (!body.var_name) {
-            await this.notify('결과를 담을 변수 이름을 적어주세요.', '글자 손질');
+            await this.notify('결과를 저장할 변수 이름을 입력해 주세요.', '텍스트 가공');
             return;
         }
         if ((body.op === 'replace' || body.op === 'count') && !body.find) {
-            await this.notify('찾을 글자를 적어주세요.', '글자 손질');
+            await this.notify('찾을 텍스트를 입력해 주세요.', '텍스트 가공');
             return;
         }
         if (body.op === 'extract' && !body.pattern) {
-            await this.notify('뽑아낼 정규식을 적어주세요.', '글자 손질');
+            await this.notify('추출할 정규식을 입력해 주세요.', '텍스트 가공');
             return;
         }
         if (body.op === 'split' && body.index.toLowerCase() !== 'all'
             && !Number.isInteger(Number(body.index))) {
-            await this.notify("몇 번째 조각인지는 숫자이거나 all이어야 합니다.", '글자 손질');
+            await this.notify("몇 번째 조각인지는 숫자이거나 all이어야 합니다.", '텍스트 가공');
             return;
         }
         if (this._textEditingId) {
@@ -18425,7 +19846,7 @@ class ApiClient {
                 return;
             }
             this.closeTextEditModal();
-            this.showToast('✂️ 글자 손질 액션을 수정했습니다.');
+            this.showToast('✂️ 텍스트 가공 액션을 수정했습니다.');
             this.getAppState();
             return;
         }
@@ -18437,7 +19858,7 @@ class ApiClient {
             return;
         }
         this.closeTextEditModal();
-        this.showToast(`✂️ "${body.var_name}"에 담는 글자 손질을 추가했습니다.`);
+        this.showToast(`✂️ "${body.var_name}"에 저장하는 텍스트 가공을 추가했습니다.`);
         this.getAppState();
     }
 
@@ -18463,7 +19884,7 @@ class ApiClient {
             // 찾을 창을 정했으면 '전체 화면'이 아니라 그 창 전체다 - 단추가 눌린 채 "전체 화면을 검색합니다"라 어긋나 보였다(10차 a).
             const win = !agent && this._condSearchWindowTitle ? this._condSearchWindowTitle() : '';
             if (resetBtn) { if (win) resetBtn.classList.remove('btn-active-capture'); else resetBtn.classList.add('btn-active-capture'); }
-            list.innerHTML = `<span class="text-muted text-sm">${agent ? '전체 화면을 보여 줍니다.'
+            list.innerHTML = `<span class="text-muted text-sm">${agent ? '전체 화면을 표시합니다.'
                 : win ? `찾을 창 ‘${esc(win)}’ 안 전체를 검색합니다.` : '전체 화면을 검색합니다.'}</span>`;
             this.updateCondCostHint();   // 범위가 없어졌으니 전체 OCR 경고가 다시 필요할 수 있다
             return;
@@ -18478,7 +19899,7 @@ class ApiClient {
             const coords = this.conditionRegionCoords(region);
             div.innerHTML = `
                 <span title="${esc(coords)}">${esc(this.conditionRegionLabel(region, idx))}</span>
-                <button type="button" class="cond-chip-x" title="이 영역 빼기" aria-label="영역 ${idx + 1} 빼기" onclick="api.removeSearchRegion(${idx})">×</button>
+                <button type="button" class="cond-chip-x" title="이 영역 제외" aria-label="영역 ${idx + 1} 제외" onclick="api.removeSearchRegion(${idx})">×</button>
             `;
             list.appendChild(div);
         });
@@ -18491,7 +19912,7 @@ class ApiClient {
         }
     }
 
-    // ===== 🔍 찾아 클릭 (find_click) 모달 =====
+    // ===== 🔍 화면 인식 클릭 (find_click) 모달 =====
     // 조건 모달의 이미지/텍스트/검색범위 캡처 흐름을 그대로 본떴지만, 조건 모달의 상태
     // (_conditionImages/search_regions)와 겹치지 않도록 별도 배열(_fcImages/_fcTexts/_fcRegions)을
     // 쓴다. aid를 주면 기존 액션 수정 모드, 안 주면 새로 만들기 모드.
@@ -18506,7 +19927,7 @@ class ApiClient {
             action = this.appState.actions[aid];
         }
         const isEdit = !!action;
-        document.getElementById('find-click-modal-title').innerText = isEdit ? '🔍 찾아 클릭 수정' : '🔍 찾아 클릭 액션 추가';
+        document.getElementById('find-click-modal-title').innerText = isEdit ? '🔍 화면 인식 클릭 수정' : '🔍 화면 인식 클릭 액션 추가';
         // 다른 액션 추가 창('현재 사이클에 추가')·편집 창('저장')과 같은 이름
         document.getElementById('fc-save-btn').innerText = isEdit ? '저장' : this._addToFlowLabel();
         document.getElementById('fc-name').value = isEdit ? (action.name || '') : '';
@@ -18673,6 +20094,7 @@ class ApiClient {
             this.showToast('찾을 텍스트를 하나 이상 추가하세요.');
             return;
         }
+        if (!this.numbersOk('find-click-modal')) return;
         const name = (document.getElementById('fc-name').value || '').trim();
         const threshold = parseFloat(document.getElementById('fc-threshold').value) || 0.8;
         const clickMode = document.getElementById('fc-click-mode').value;
@@ -18736,8 +20158,8 @@ class ApiClient {
                 // 조건까지 만들어졌다는 사실을 분명히 밝힌다 - 안 그러면 나중에 조건 관리
                 // 탭에서 "내가 안 만든 조건"을 발견하게 된다.
                 this.showToast(res.cond_index != null
-                    ? `찾아 클릭 액션을 추가했습니다. 조건 ${res.cond_index + 1}번과 등장 대기 트리거도 함께 만들었습니다.`
-                    : '찾아 클릭 액션이 추가되었습니다.');
+                    ? `화면 인식 클릭 액션을 추가했습니다. 조건 ${res.cond_index + 1}번과 등장 대기 트리거도 함께 만들었습니다.`
+                    : '화면 인식 클릭 액션이 추가되었습니다.');
             } else {
                 this.showToast('추가에 실패했습니다: ' + (res && res.message ? res.message : ''));
             }
@@ -18780,8 +20202,8 @@ class ApiClient {
                 // 다시 켜 둘 예약이면 고친 내용으로 이어진다고 함께 말한다 - 글만 고쳐도 끊길까 걱정했다(2026-11-22 12차 a).
                 const resumes = res.filename && String(this.appSettings?.schedule_resume || "") === res.filename;
                 // 묻지 않고 덮어써 원본이 사라진 줄 놀랐다(2026-11-23 19차 b) - 직전 모습이 어디 남는지 함께 말한다.
-                this.showToast(`저장 완료: ${res.filename} — 덮어쓰기 전 모습은 최근 작업의 🕘 버전에 남습니다`
-                    + (resumes ? " · 재부팅 뒤 다시 켜는 예약도 고친 내용으로 이어집니다" : ""));
+                this.showToast(`저장 완료: ${res.filename} — 덮어쓰기 전 내용은 최근 작업의 🕘 버전에 저장됩니다`
+                    + (resumes ? " · 재부팅 뒤 다시 켜는 예약도 수정한 내용으로 이어집니다" : ""));
                 return true;
             }
             this.showToast(res?.message || '저장에 실패했습니다.');
@@ -18796,8 +20218,9 @@ class ApiClient {
             title: '매크로 저장',
             label: '파일 이름',
             value: suggested,
-            placeholder: '예: 아침 출근 체크 (한글·띄어쓰기 그대로 써도 됩니다)',
+            placeholder: '예: 아침 출근 체크 (한글·띄어쓰기 그대로 사용해도 됩니다)',
             okText: '💾 저장',
+            required: '파일 이름을 입력하세요.',
             onChange: async (name) => {
                 if (!name) return '';
                 const res = await this.get(`engine/save_exists?filename=${encodeURIComponent(name)}`);
@@ -18835,13 +20258,22 @@ class ApiClient {
     async confirmAppClose() {
         const modal = document.getElementById('close-confirm-modal');
         if (!modal) return;
-        if (_modalIsOpen(modal)) {
+        if (_modalIsOpen(modal) || this._closeAsking) {
             // 이미 떠 있다(X를 또 눌렀다). 서버에 "보고 있다"고만 알린다 - 안 알리면 서버가 화면이
             // 멈춘 줄 알고 다음 X에 기본 확인창을 띄운다.
             await this.get('app/closing_state');
             return;
         }
-        const st = await this.get('app/closing_state');
+        this._closeAsking = true;
+        let st;
+        try {
+            await globalThis.OrnelBlocks?.flush?.();
+            st = await this.get('app/closing_state');
+            // saving the macro does not include an editor draft.
+            if (globalThis.RecordTimeline?.dirty?.() && !await this.confirmDialog(
+                '저장하지 않은 녹화 편집은 사라집니다. 종료를 계속할까요?',
+                { title: '녹화 편집 중', okText: '종료 계속', cancelText: '계속 편집', danger: true })) return;
+        } finally { this._closeAsking = false; }
         // 실행 중·녹화 중·녹화 검토 중도 묻는다(2026-11-26 디버깅) - 예전엔 저장·예약만 봐서, 서버가 '실행 중'이라
         // 물으라고 해도 이 화면이 그냥 닫았고, 녹화는 말없이 사라졌다.
         if (!st || (!st.dirty && !st.relays && !st.running && !st.recording && !st.pending_record && !st.ai_running)) {
@@ -18850,9 +20282,9 @@ class ApiClient {
         }
         const $ = id => document.getElementById(id);
         const busy = [];
-        if (st.running) busy.push('매크로가 실행 중입니다. 닫으면 실행을 멈추고, 누르고 있던 키·마우스 버튼을 놓은 뒤 닫습니다.');
-        if (st.recording) busy.push('녹화 중입니다. 닫으면 지금까지 녹화한 동작은 매크로에 넣지 않고 버립니다.');
-        if (st.pending_record) busy.push(`녹화한 동작 ${st.pending_record}개를 아직 매크로에 넣지 않았습니다(녹화 검토 중). 닫으면 이 녹화는 버립니다.`);
+        if (st.running) busy.push('매크로가 실행 중입니다. 닫으면 실행을 정지하고, 누르고 있던 키·마우스 버튼을 놓은 뒤 닫습니다.');
+        if (st.recording) busy.push('녹화 중입니다. 닫으면 지금까지 녹화한 동작은 매크로에 추가하지 않고 버립니다.');
+        if (st.pending_record) busy.push(`녹화한 동작 ${st.pending_record}개를 아직 매크로에 추가하지 않았습니다(녹화 검토 중). 닫으면 이 녹화는 버립니다.`);
         const busyEl = $('close-confirm-busy');
         if (busyEl) {
             busyEl.hidden = !busy.length;
@@ -18861,13 +20293,13 @@ class ApiClient {
         $('close-confirm-title').textContent = st.dirty ? '저장하지 않은 변경사항이 있습니다'
             : st.running ? '매크로가 실행 중입니다'
             : st.recording ? '녹화 중입니다'
-            : st.pending_record ? '녹화한 동작을 아직 넣지 않았습니다'
-            : st.ai_running ? 'AI 일이 도는 중입니다'
+            : st.pending_record ? '녹화한 동작을 아직 추가하지 않았습니다'
+            : st.ai_running ? 'AI 작업이 실행 중입니다'
             : 'AI 이어가기 일정이 있습니다';
         $('close-confirm-body').hidden = !st.dirty;
         const relay = $('close-confirm-relay');
         relay.hidden = !st.relays && !st.ai_running;
-        relay.textContent = (st.ai_running ? `터미널로 보낸 AI 일이 ${st.ai_running}개 도는 중입니다. 닫으면 그 일도 멈춥니다. ` : '')
+        relay.textContent = (st.ai_running ? `터미널로 전송한 AI 작업이 ${st.ai_running}개 실행 중입니다. 닫으면 그 일도 정지합니다. ` : '')
             + (st.relays ? `AI 이어가기 일정이 ${st.relays}개 있습니다. 일정은 그대로 남지만, RUNNIVE가 꺼져 있으면 작동하지 않습니다.` : '');
         $('close-confirm-save').hidden = !st.dirty;
         $('close-confirm-discard').textContent = st.dirty ? '저장하지 않고 닫기' : '닫기';
@@ -18919,8 +20351,28 @@ class ApiClient {
         return hasActions || hasConditions || hasVariables || hasCycleSteps;
     }
 
+    /** 최소화해 둔 녹화 편집에 저장하지 않은 것이 있으면 묻는다. 계속해도 되면 true. */
+    async _confirmLeaveDraft(message, opts) {
+        const timeline = globalThis.RecordTimeline;
+        if (!timeline?.minimized?.() || !timeline.dirty()) return true;
+        return this.confirmDialog(message, { title: '녹화 편집 중', cancelText: '계속 편집', ...opts });
+    }
+
+    /** 매크로를 통째로 바꾸는 요청은 모두 여기로 보낸다(실행 취소·다시 실행만 _undoOrRedo가 따로 묻는다 - 되돌아올 수 있어 닫지 않는다).
+     *  최소화해 둔 녹화 편집은 매크로가 바뀌면 이어서 열 수 없으므로, 고친 것이 있으면 먼저 묻고 바뀐 뒤에는 그 편집을 닫는다.
+     *  그만두면 {status: 'cancelled'}. 길 목록은 tests/test_macro_change_routes.js가 지킨다. */
+    async _postOpenMacro(path, body, message = '저장하지 않은 녹화 편집은 사라집니다. 다른 매크로를 열까요?', okText = '버리고 열기') {
+        const draft = globalThis.RecordTimeline?.minimized?.() ? this._editingAction : null;
+        if (!await this._confirmLeaveDraft(message, { okText, danger: true })) return { status: 'cancelled' };
+        const res = await this.post(path, body);
+        if (draft && this._editingAction === draft
+            && ['new', 'loaded', 'restored', 'recovered', 'applied', 'imported'].includes(res?.status)) this.closeActionEditModal();
+        return res;
+    }
+
     /** 📄 새 매크로. 저장하지 않은 변경이 있으면 불러오기와 같은 확인창으로 먼저 묻는다(테스터 점검 H1). */
     async newMacro() {
+        await globalThis.OrnelBlocks?.flush?.();
         if (this.hasUnsavedWork()) {
             this._pendingLoadFilename = null;
             this._pendingNewMacro = true;
@@ -18935,7 +20387,8 @@ class ApiClient {
     }
 
     async _doNewMacro() {
-        const res = await this.post('engine/new', {});
+        const res = await this._postOpenMacro('engine/new', {});
+        if (res?.status === 'cancelled') return;
         if (res && res.status === 'new') {
             this.currentFilename = null;     // 저장할 때 이름을 묻는다
             this._resetRehearsalPanel();     // 저장 안 한 매크로끼리는 열린 파일 이름으로 가를 수 없다
@@ -18946,6 +20399,7 @@ class ApiClient {
     }
 
     async loadMacro(filename) {
+        await globalThis.OrnelBlocks?.flush?.();
         if (!this.hasUnsavedWork()) {
             await this._doLoadMacro(filename);
             return;
@@ -18960,7 +20414,8 @@ class ApiClient {
     }
 
     async _doLoadMacro(filename) {
-        const res = await this.post('engine/load', { filename });
+        const res = await this._postOpenMacro('engine/load', { filename });
+        if (res?.status === 'cancelled') return;
         if (res && res.status === 'loaded') {
             // 이제 이 파일이 "현재 파일" - 이후 💾 저장은 이 파일에 바로 덮어쓴다.
             this.currentFilename = res.filename || filename;
@@ -19046,9 +20501,9 @@ class ApiClient {
                 li.innerHTML = `<button type="button" class="recent-name">${esc(file.replace(/\.(json|ams)$/i, ''))}</button>`
                     + (isScript ? '<span class="text-muted text-sm recent-ai" title="AI가 읽고 쓰는 글 형식(.ams)">🤖</span>' : '')
                     + (verified ? `<span style="margin-left:6px;">${this._verifyBadgeHtml(verified)}</span>` : '')
-                    + (hotkeyOf(file) ? `<span class="text-muted text-sm recent-ai" title="단축키 ${esc(hotkeyOf(file))} - 어느 프로그램에서든 눌러 바로 돌립니다(바꾸기: 전체 보기의 🎹)">🎹</span>` : '');
+                    + (hotkeyOf(file) ? `<span class="text-muted text-sm recent-ai" title="단축키 ${esc(hotkeyOf(file))} - 어느 프로그램에서든 눌러 바로 실행합니다(변경: 전체 보기의 🎹)">🎹</span>` : '');
                 li.title = isScript
-                    ? `${file} — AI가 읽고 쓰는 글 형식입니다. 열어서 평소처럼 고칠 수 있습니다.`
+                    ? `${file} — AI가 읽고 쓰는 글 형식입니다. 열어서 평소처럼 수정할 수 있습니다.`
                     : file;
                 li.onclick = () => this.loadMacro(file);
                 // 되돌리기는 목록에서 바로 닿아야 한다. 파일을 열어야만 이전 버전을
@@ -19056,7 +20511,7 @@ class ApiClient {
                 const history = document.createElement('button');
                 history.className = 'btn-icon text-muted recent-version-btn';
                 history.textContent = '🕘 버전';
-                history.title = '이 매크로의 이전 버전으로 되돌리기';
+                history.title = '이 매크로의 이전 버전으로 복원';
                 history.onclick = (e) => { e.stopPropagation(); this.openVersionModal(file); };
                 li.appendChild(history);
                 list.appendChild(li);
@@ -19073,24 +20528,24 @@ class ApiClient {
         const res = await this._saveServerFile('bundle/export', {}, 'bundle.ornel');
         if (res.status === 'cancelled') return;
         if (res.status === 'error') {
-            await this.notify(res.message || '꾸러미를 만들지 못했습니다.', '📦 내보내기');
+            await this.notify(res.message || '패키지를 만들지 못했습니다.', '📦 내보내기');
             return;
         }
         const where = res.status === 'saved' ? `${res.path}에 저장했습니다` : `${res.filename}을(를) 내려받았습니다`;
-        await this.notify(`${where}. 비밀 값·알림 설정·기록은 들어 있지 않습니다.`
-            + (res.masked ? ' 글에 적혀 있던 비밀 값과 같은 글자는 가렸습니다 - 받는 쪽에서 🔐 비밀 값으로 바꿔 쓰세요.' : ''), '📦 내보내기');
+        await this.notify(`${where}. 저장한 보안 키·알림 설정·기록은 포함되지 않습니다.`
+            + (res.masked ? ' 글에 적혀 있던 저장한 보안 키와 같은 텍스트는 가렸습니다 - 받는 PC에서 🔐 보안 키 보관함에 보안 키를 저장하고, 가린 위치에 ${비밀:이름}을 입력하세요.' : ''), '📦 내보내기');
     }
 
     async inspectBundle(input) {
         const file = input?.files?.[0];
         if (input) input.value = '';            // 같은 파일을 다시 골라도 onchange가 오게
         if (!file) return;
-        if (file.size > 40 * 1024 * 1024) { await this.notify('꾸러미가 너무 큽니다(40MB까지).', '📥 가져오기'); return; }
+        if (file.size > 40 * 1024 * 1024) { await this.notify('패키지가 너무 큽니다(40MB까지).', '📥 가져오기'); return; }
         const bytes = new Uint8Array(await file.arrayBuffer());
         let binary = '';
         for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
         const res = await this.post('bundle/inspect', { data_b64: btoa(binary) });
-        if (!res || res.status !== 'ok') { await this.notify(res?.message || '꾸러미를 열지 못했습니다.', '📥 가져오기'); return; }
+        if (!res || res.status !== 'ok') { await this.notify(res?.message || '패키지를 열지 못했습니다.', '📥 가져오기'); return; }
         this._bundleToken = res.token;
         document.getElementById('bundle-import-body').innerHTML = this._bundleSummaryHtml(res);
         const name = document.getElementById('bundle-import-name');
@@ -19120,24 +20575,24 @@ class ApiClient {
     _bundleSameQuestion(same) {
         const have = Number(same?.have) || 0;
         const incoming = Number(same?.new) || 0;
-        const keep = '지금 것은 🕘 버전에 남고, 📍 PC마다 다른 값으로 표시한 변수는 이 PC의 값을 그대로 지킵니다.';
+        const keep = '지금 것은 🕘 버전에 남고, 📍 PC마다 다른 값으로 표시한 변수는 이 PC의 값을 그대로 유지합니다.';
         const file = same?.filename || '';
         if (have && incoming && incoming < have) {
-            return { title: '📦 같은 작업의 예전 판',
-                message: `이 꾸러미는 '${file}'의 예전 판(${incoming}판)입니다. 지금 것(${have}판)이 더 새것입니다.\n\n`
-                    + `예전 판으로 되돌릴까요? ${keep}`,
-                okText: '예전 판으로 되돌리기' };
+            return { title: '📦 같은 작업의 이전 버전',
+                message: `이 패키지는 저장된 '${file}'의 이전 버전입니다(패키지: 버전 ${incoming}, 저장된 매크로: 버전 ${have}).\n\n`
+                    + `이전 버전으로 복원할까요? ${keep}`,
+                okText: '이전 버전으로 복원' };
         }
         if (have && incoming && incoming === have) {
-            return { title: '📦 이미 받은 판',
-                message: `이 꾸러미는 이미 받아 둔 '${file}'와 같은 판(${incoming}판)입니다.\n\n`
-                    + `받은 뒤 이 PC에서 고친 것을 버리고 다시 받을까요? ${keep}`,
-                okText: '다시 받아 바꾸기' };
+            return { title: '📦 이미 받은 버전',
+                message: `이 패키지는 이미 저장된 '${file}'와 같은 버전입니다(버전 ${incoming}).\n\n`
+                    + `받은 뒤 이 PC에서 수정한 내용을 삭제하고 다시 받을까요? ${keep}`,
+                okText: '다시 받아 변경' };
         }
-        return { title: '📦 같은 작업의 새 판',
-            message: `이 꾸러미는 이미 받아 둔 '${file}'의 ${incoming ? `${incoming}판` : '새 판'}입니다`
-                + `${have ? `(지금 것은 ${have}판)` : ''}.\n\n새 판으로 바꿀까요? ${keep}`,
-            okText: '새 판으로 바꾸기' };
+        return { title: '📦 같은 작업의 새 버전',
+            message: `이 패키지는 이미 저장된 '${file}'의 ${incoming ? `버전 ${incoming}` : '새 버전'}입니다`
+                + `${have ? `(저장된 매크로: 버전 ${have})` : ''}.\n\n새 버전으로 변경할까요? ${keep}`,
+            okText: '새 버전으로 변경' };
     }
 
     _bundleSummaryHtml(res) {
@@ -19148,19 +20603,19 @@ class ApiClient {
         const risky = (s.commands || []).length + (s.file_ops || []).length + (s.scripts || []).length + (s.kills || []).length + outside.length;
         return `<p style="margin-top:0;"><b>${esc(res.name)}</b> — 사이클 ${s.cycle_count || 0}개 · 액션 ${s.action_count || 0}개 · 조건 ${s.condition_count || 0}개${s.has_keyboard ? ' · ⌨️ 키보드 입력 있음' : ''}</p>
             <p class="text-sm ${risky ? '' : 'text-muted'}" style="margin:0;">${risky
-                ? '⚠ 되돌리기 어렵거나 밖으로 나가는 동작이 있습니다. 아래를 읽고, 모르는 사람이 준 꾸러미라면 저장하지 마세요.'
-                : '되돌리기 어려운 동작(명령·파일 지우기·강제 종료)은 없습니다. 그래도 저장한 뒤 🔍 리허설부터 돌려 보세요.'}</p>
+                ? '⚠ 되돌리기 어렵거나 외부로 전송하는 동작이 있습니다. 아래를 읽고, 모르는 사람이 준 패키지라면 저장하지 마세요.'
+                : '되돌리기 어려운 동작(명령·파일 삭제·강제 종료)은 없습니다. 그래도 저장한 뒤 🔍 리허설부터 실행해 보세요.'}</p>
             ${list('🖥 실행하는 명령', s.commands, 'error')}
-            ${list('📁 파일 지우기·옮기기·덮어쓰기', s.file_ops, 'error')}
+            ${list('📁 파일 삭제·이동·덮어쓰기', s.file_ops, 'error')}
             ${list('🌐 웹 스크립트 실행', s.scripts, 'error')}
             ${list('⛔ 강제 종료하는 프로그램', s.kills, 'error')}
-            ${list('🤖 화면을 AI 회사로 보내는 AI 판단', outside.map(j => `${j.name} (${j.executors.join(' → ')})`), 'paused')}
-            ${list('🌐 웹에서 하는 일', (s.browser_steps || []).concat((s.browser_step_count || 0) > (s.browser_steps || []).length ? [`외 ${(s.browser_step_count) - (s.browser_steps || []).length}개`] : []))}
+            ${list('🤖 화면을 AI 회사로 전송하는 AI 판단', outside.map(j => `${j.name} (${j.executors.join(' → ')})`), 'paused')}
+            ${list('🌐 웹에서 하는 일', s.browser_steps)}
             ${list('▶️ 실행하는 프로그램', s.launch_paths)}
-            ${list('🔔 밖으로 보내는 알림', s.notifications)}
-            ${list('🔐 필요한 비밀 값(이 PC에 없음)', s.missing_credentials, 'paused')}
-            ${s.record_snaps ? list('📷 녹화 클릭 자리 그림', [`${s.record_snaps}장 - 누른 자리 둘레의 작은 화면 조각이라 이름·번호가 찍혀 있을 수 있습니다`], 'paused') : ''}
-            ${list('🤖 그 밖의 AI 판단', (s.ai_judgments || []).filter(j => !j.screen_leaves_pc).map(j => `${j.name} (${j.fixed ? '📌 굳힌 답' : j.executors.join(' → ')})`))}`;
+            ${list('🔔 외부로 전송하는 알림', s.notifications)}
+            ${list('🔐 등록이 필요한 보안 키(이 PC에 없음)', s.missing_credentials, 'paused')}
+            ${s.record_snaps ? list('📷 녹화 클릭 위치 이미지', [`${s.record_snaps}장 - 클릭한 위치 주변의 화면 이미지이며, 이름이나 번호가 포함될 수 있습니다`], 'paused') : ''}
+            ${list('🤖 기타 AI 판단', (s.ai_judgments || []).filter(j => !j.screen_leaves_pc).map(j => `${j.name} (${j.fixed ? '📌 고정한 답' : j.executors.join(' → ')})`))}`;
     }
 
     closeBundleImport() {
@@ -19171,16 +20626,16 @@ class ApiClient {
     async confirmBundleImport() {
         const name = document.getElementById('bundle-import-name').value.trim();
         const error = document.getElementById('bundle-import-error');
-        if (!name) { error.textContent = '저장할 이름을 적어 주세요.'; return; }
+        if (!name) { error.textContent = '저장할 이름을 입력해 주세요.'; return; }
         const res = await this.post('bundle/import', { token: this._bundleToken, name, replace: !!this._bundleReplace });
         if (!res || res.status !== 'imported') { error.textContent = res?.message || '저장하지 못했습니다.'; return; }
         this.closeBundleImport();
         if (res.replaced) {
             this.refreshRecentFiles();
-            const kept = (res.kept_per_pc || []).length ? `\n📍 이 PC 값을 지킨 변수: ${res.kept_per_pc.join(', ')}` : '';
-            const version = res.version ? `${res.version}판` : '꾸러미의 판';
-            const reopen = await this.confirmDialog(`'${res.filename}'을(를) ${version}으로 바꿨습니다(이전 것은 🕘 버전에).${kept}\n\n지금 열어 볼까요?`,
-                { title: '📦 바꿈', okText: '열기', cancelText: '나중에' });
+            const kept = (res.kept_per_pc || []).length ? `\n📍 이 PC 값을 유지한 변수: ${res.kept_per_pc.join(', ')}` : '';
+            const version = res.version ? `패키지의 버전 ${res.version}` : '패키지의 버전';
+            const reopen = await this.confirmDialog(`'${res.filename}'을(를) ${version}(으)로 변경했습니다. 변경 전 매크로는 🕘 버전에서 복원할 수 있습니다.${kept}\n\n지금 열어 볼까요?`,
+                { title: '📦 변경함', okText: '열기', cancelText: '나중에' });
             if (reopen) await this.loadMacro(res.filename);
             return;
         }
@@ -19237,7 +20692,7 @@ class ApiClient {
             empty.className = 'recent-browser-empty text-muted text-sm';
             // 비어 있을 때도 여기가 무엇을 하는 곳인지 알린다 - 🎹 단축키를 어디서 정하는지 몰랐다(16차).
             empty.textContent = query ? '이름이 일치하는 작업이 없습니다.'
-                : '저장된 작업이 없습니다. 매크로를 💾 저장하면 여기서 열고, 🕘 버전으로 되돌리고, 🎹 단축키를 정할 수 있습니다.';
+                : '저장된 작업이 없습니다. 매크로를 💾 저장하면 여기서 열고, 🕘 버전으로 복원하고, 🎹 단축키를 정할 수 있습니다.';
             root.appendChild(empty);
             return;
         }
@@ -19248,7 +20703,7 @@ class ApiClient {
             if (group !== lastGroup) {
                 const heading = document.createElement('div');
                 heading.className = 'recent-browser-group';
-                heading.textContent = entry.isRecent ? '최근에 연 작업' : '그 밖의 매크로';
+                heading.textContent = entry.isRecent ? '최근에 연 작업' : '기타 매크로';
                 root.appendChild(heading);
                 lastGroup = group;
             }
@@ -19276,7 +20731,7 @@ class ApiClient {
             history.type = 'button';
             history.className = 'btn-icon text-muted recent-version-btn';
             history.textContent = '🕘 버전';
-            history.title = '이 매크로의 이전 버전으로 되돌리기';
+            history.title = '이 매크로의 이전 버전으로 복원';
             history.onclick = () => this.openVersionModal(entry.file);
             row.appendChild(history);
 
@@ -19300,7 +20755,7 @@ class ApiClient {
             key.type = 'button';
             key.className = 'btn-icon text-muted recent-version-btn recent-hotkey-btn';
             key.textContent = mine ? `🎹 ${mine}` : '🎹 단축키';
-            key.title = mine ? `단축키 ${mine} - 눌러서 바꾸거나 지우기` : '이 매크로에 단축키 정하기';
+            key.title = mine ? `단축키 ${mine} - 눌러서 변경하거나 삭제` : '이 매크로에 단축키 지정';
             key.onclick = () => this.editMacroHotkey(entry.file, mine || '');
             row.appendChild(key);
             root.appendChild(row);
@@ -19319,17 +20774,25 @@ class ApiClient {
         return extra ? `Pause · ${extra}` : 'Pause';
     }
 
+    /** ctrl+alt처럼 글자나 기능 키가 없는 단축키(예전에 받아 둔 것). 지금은 서버가 받지 않는다. */
+    _modifiersOnly(combo) {
+        const keys = String(combo || '').toLowerCase().split('+').map(k => k.trim()).filter(Boolean);
+        return keys.length > 0 && keys.every(k => /^((left |right )?(ctrl|alt|shift|windows)|win)$/.test(k));
+    }
+
     async editMacroHotkey(file, current) {
         // 16차 시험: 앱을 켜 둬야 먹는지·잘못 눌렀을 때 멈추는 법이 없었고, '비우고 확인하면 지웁니다'인데 단추는 [저장]뿐이라
         // 지우는 길을 몰랐다. 회색 'ctrl+alt+1'은 이미 정해진 값처럼 보였다.
         const combo = await this.promptInput({
             title: '🎹 매크로 단축키',
-            message: `'${file}'을(를) 이 키로 바로 돌립니다(어느 프로그램에서 눌러도 됩니다).\n`
+            message: `'${file}'을(를) 이 키로 바로 실행합니다(어느 프로그램에서 눌러도 됩니다).\n`
                 + 'ctrl·alt·shift를 섞은 조합(예: ctrl+alt+1)이나 F11·F12 같은 기능 키로 정하세요. 키는 다른 프로그램에도 그대로 전달됩니다.\n\n'
-                + '• RUNNIVE가 켜져 있어야 먹습니다 - 창을 최소화해 두는 것은 괜찮지만, 창의 X로 닫으면 RUNNIVE가 꺼져 단축키도 쉽니다.\n'
-                + `• 잘못 눌러 돌기 시작하면 바로 멈추는 키: ${this._stopKeysText()}`,
-            label: '단축키', value: current, placeholder: '예: ctrl+alt+1', okText: current ? '바꾸기' : '정하기',
-            extraText: current ? '🗑 단축키 지우기' : '', extraValue: '',
+                + '• 단축키는 RUNNIVE가 켜져 있을 때만 작동합니다. 창을 최소화해도 작동하지만, 창을 닫으면 작동하지 않습니다.\n'
+                + `• 잘못 눌러 돌기 시작하면 바로 정지 키: ${this._stopKeysText()}`
+                + (this._modifiersOnly(current) ? '\n\n글자나 기능 키가 없어 ctrl·alt만 눌러도 작동합니다. 다시 정하세요(예: ctrl+alt+q).' : ''),
+            label: '단축키', value: current, placeholder: '예: ctrl+alt+1', okText: current ? '변경' : '정하기',
+            extraText: current ? '🗑 단축키 삭제' : '', extraValue: '',
+            required: current ? '' : '단축키를 입력하세요.',
         });
         if (combo === null) return;
         const res = await this.post('settings/macro-hotkeys', { macro: file, combo: combo.trim() });
@@ -19338,7 +20801,7 @@ class ApiClient {
             return;
         }
         this._macroHotkeys = res.hotkeys || {};
-        this.showToast((res.combo ? `🎹 ${res.combo} → ${file}` : `🎹 '${file}'의 단축키를 지웠습니다.`)
+        this.showToast((res.combo ? `🎹 ${res.combo} → ${file}` : `🎹 '${file}'의 단축키를 삭제했습니다.`)
             + (res.message ? ` — ${res.message}` : ''));   // 🛟 안전 모드: 저장만 하고 걸지 않는다(라운드 10)
         this._renderRecentFilesModal();
         this.refreshRecentFiles?.();   // 사이드바의 🎹 표시도 맞춘다
@@ -19350,9 +20813,9 @@ class ApiClient {
         try {
             await navigator.clipboard.writeText(text);
             await this.notify(
-                `복사했습니다:\n${text}\n\nWindows 작업 스케줄러의 "프로그램 시작"이나 배치 파일에 넣으면 이 매크로를 실행합니다. `
-                + 'RUNNIVE가 켜져 있지 않으면 먼저 켭니다. 처음 한 번은 RUNNIVE 화면에서 허락해야 시작하니, 걸기 전에 직접 한 번 돌려 허락해 두세요(내용이 그대로면 다시 묻지 않습니다). '
-                + '실행하는 동안에는 마우스·키보드가 움직이니 PC를 쓰지 않는 시간에 거세요.',
+                `복사했습니다:\n${text}\n\nWindows 작업 스케줄러의 "프로그램 시작"이나 배치 파일에 추가하면 이 매크로를 실행합니다. `
+                + 'RUNNIVE가 켜져 있지 않으면 먼저 켭니다. 처음 한 번은 RUNNIVE 화면에서 승인해야 시작하니, 등록하기 전에 직접 한 번 실행해 승인해 두세요(내용이 그대로면 다시 확인하지 않습니다). '
+                + '실행하는 동안에는 마우스·키보드가 움직이니 PC를 사용하지 않는 시간에 예약하세요.',
                 '📋 명령줄로 실행');
         } catch (e) {
             await this.notify(`자동 복사가 안 됐습니다. 아래 명령을 직접 복사해 주세요.\n\n${text}`, '📋 명령줄로 실행');
@@ -19371,13 +20834,13 @@ class ApiClient {
             // 암호화가 안 되는 환경이면 숨기지 않고 말한다. 보호받는 줄 알고
             // 중요한 값을 넣는 것이 제일 나쁘다.
             note.innerHTML = res?.encrypted
-                ? '이 PC의 Windows 계정으로만 풀 수 있게 <b>암호화해서</b> 저장합니다. 파일을 복사해 가도 다른 계정에서는 못 읽습니다.'
-                : '⚠ 이 환경에서는 <b>암호화할 수 없어 그대로 저장됩니다.</b> 중요한 값은 넣지 마세요.';
+                ? '이 PC의 Windows 계정으로만 풀 수 있게 <b>암호화해서</b> 저장합니다. 파일을 복사해도 다른 계정에서는 읽을 수 없습니다.'
+                : '⚠ 이 환경에서는 <b>암호화할 수 없어 그대로 저장됩니다.</b> 중요한 값은 입력하지 마세요.';
             note.style.color = res?.encrypted ? '' : 'var(--accent-orange)';
         }
         const items = res?.credentials || [];
         if (!items.length) {
-            list.innerHTML = '<div class="text-muted text-sm">저장된 비밀 값이 없습니다.</div>';
+            list.innerHTML = '<div class="text-muted text-sm">저장한 보안 키가 없습니다.</div>';
             return;
         }
         list.innerHTML = items.map(c => `
@@ -19385,7 +20848,7 @@ class ApiClient {
                 <div class="version-info">
                     <div><b>${esc(c.name)}</b> <span class="text-muted">${esc(c.masked)}</span>
                         ${c.protected ? '' : '<span class="version-author">암호화 안 됨</span>'}
-                        ${c.usable === false ? '<span class="version-author" style="color:var(--st-error);" title="다른 PC나 다른 Windows 계정에서 저장한 값이라 이 PC에서는 쓸 수 없습니다. 같은 이름으로 다시 저장하세요.">이 PC에서 풀 수 없음</span>' : ''}</div>
+                        ${c.usable === false ? '<span class="version-author" style="color:var(--st-error);" title="다른 PC나 다른 Windows 계정에서 저장한 값이라 이 PC에서는 사용할 수 없습니다. 같은 이름으로 다시 저장하세요.">이 PC에서 풀 수 없음</span>' : ''}</div>
                     <div class="text-muted text-sm">${esc(c.note || '')}
                         ${c.updated_at ? '· ' + new Date(c.updated_at * 1000).toLocaleDateString(UI_LOCALE) : ''}</div>
                 </div>
@@ -19418,15 +20881,18 @@ class ApiClient {
         document.getElementById('credential-note').value = '';
         document.getElementById('credential-secret').type = 'password';
         this.loadCredentials();
-        this.showToast(`'${name}' 저장했습니다. 매크로에서 \${비밀:${name}}로 쓰세요.`);
+        this.showToast(`'${name}' 저장했습니다. 매크로에서 \${비밀:${name}}로 사용하세요.`);
     }
 
     async deleteCredential(name) {
         const okay = await this.confirmDialog(
-            `'${name}'을(를) 지웁니다. 이 값을 쓰던 매크로는 실행할 때 멈춥니다.`,
-            { title: '비밀 값 삭제', okText: '삭제', danger: true });
+            `'${name}'을(를) 삭제합니다. 이 값을 사용하던 매크로는 실행할 때 정지합니다.`,
+            { title: '보안 키 삭제', okText: '삭제', danger: true });
         if (!okay) return;
-        await this.del(`settings/credentials/${encodeURIComponent(name)}`);
+        const res = await this.remove(`settings/credentials/${encodeURIComponent(name)}`);
+        if (res?.status !== 'deleted' && res?.status !== 'not_found') {
+            await this.notify(res?.message || '보안 키를 삭제하지 못했습니다.', '보안 키 삭제');
+        }
         this.loadCredentials();
     }
 
@@ -19436,7 +20902,7 @@ class ApiClient {
     async loadHeadlessJudge(refresh = false) {
         const list = document.getElementById('headless-judge-list');
         if (!list) return;
-        if (refresh) list.innerHTML = '<p class="text-muted text-sm">확인하는 중...</p>';
+        if (refresh) list.innerHTML = '<p class="text-muted text-sm">확인하는 중</p>';
         const s = await this.get(`settings/headless-judge${refresh ? '?refresh=true' : ''}`);
         if (!s || !s.providers) {
             list.innerHTML = '<p class="text-muted text-sm">상태를 읽지 못했습니다.</p>';
@@ -19471,7 +20937,7 @@ class ApiClient {
                     </div>
                     <div style="display:flex; gap:8px; align-items:center;">
                         <button class="btn btn-secondary text-sm" onclick="api.testHeadlessJudge(${jsq(name)})" ${ready ? '' : 'disabled'}
-                            title="RUNNIVE가 그린 시험 그림(4 + 3 = ?)으로 한 번 물어봅니다. 실제 화면은 보내지 않습니다.">시험 질문</button>
+                            title="RUNNIVE가 그린 시험 이미지(4 + 3 = ?)로 한 번 확인합니다. 실제 화면은 전송하지 않습니다.">시험 질문</button>
                         <label class="settings-switch" title="${ready ? '' : '설치·로그인이 끝나야 켤 수 있습니다'}">
                             <input type="checkbox" ${p.enabled ? 'checked' : ''} ${ready || p.enabled ? '' : 'disabled'}
                                 onchange="api.setHeadlessJudge('${name}', this.checked)"></label>
@@ -19486,13 +20952,13 @@ class ApiClient {
     async setHeadlessJudge(provider, enabled) {
         if (enabled) {
             const message = provider === 'local_ai'
-                ? 'PC 안 AI에게 묻기를 켭니다. 이 실행기를 고른 AI 판단 조건에서는 판단 순간의 화면을 이 PC의 AI 프로그램(127.0.0.1)으로만 보내며 PC 밖으로 나가지 않습니다. 판단 정확도는 모델에 따라 다르므로 리허설과 첫 실행을 지켜보세요.'
-                : `${provider === 'claude_cli' ? 'Claude Code' : 'Codex'}에게 창 없이 묻기를 켭니다. 이 실행기를 고른 AI 판단 조건에서는 판단 순간의 화면이 해당 AI 회사로 전송되며 구독 사용량이 조금씩 쓰입니다.`;
-            const okay = await this.confirmDialog(message, { title: '창 없이 묻기 켜기', okText: '켜기' });
+                ? 'PC 안 AI에게 질문하는 기능을 켭니다. 이 실행기를 선택한 AI 판단 조건에서는 판단 순간의 화면을 이 PC의 AI 프로그램(127.0.0.1)으로만 전송하며 외부로 전송하지 않습니다. 판단 정확도는 모델에 따라 다르므로 리허설과 첫 실행을 지켜보세요.'
+                : `${provider === 'claude_cli' ? 'Claude Code' : 'Codex'}에게 창 없이 질문하는 기능을 켭니다. 이 실행기를 선택한 AI 판단 조건에서는 판단 순간의 화면이 해당 AI 회사로 전송되며 구독 사용량이 조금씩 쓰입니다.`;
+            const okay = await this.confirmDialog(message, { title: '창 없이 질문 켜기', okText: '켜기' });
             if (!okay) { this.loadHeadlessJudge(); return; }
         }
         const res = await this.post('settings/headless-judge', { provider, enabled });
-        if (!res || res.status === 'error') this.showToast(res?.message || '바꾸지 못했습니다.');
+        if (!res || res.status === 'error') this.showToast(res?.message || '변경하지 못했습니다.');
         this.loadHeadlessJudge();
     }
 
@@ -19509,7 +20975,7 @@ class ApiClient {
     async saveHeadlessJudgeTimeout() {
         const value = Number(document.getElementById('headless-judge-timeout').value);
         if (!Number.isFinite(value) || value < 15 || value > 600) {
-            this.showToast('제한 시간은 15~600초로 적으세요.');
+            this.showToast('제한 시간은 15~600초로 입력하세요.');
             return;
         }
         const res = await this.post('settings/headless-judge', { timeout_seconds: value });
@@ -19520,7 +20986,7 @@ class ApiClient {
 
     async testHeadlessJudge(provider) {
         const out = document.getElementById(`headless-judge-test-${provider}`);
-        if (out) out.textContent = '시험 그림으로 물어보는 중... (처음에는 10초 넘게 걸릴 수 있습니다)';
+        if (out) out.textContent = '시험 이미지로 질문하는 중 (처음에는 10초 넘게 걸릴 수 있습니다)';
         const res = await this.post('settings/headless-judge/test', { provider });
         if (!out) return;
         if (res?.ok) {
@@ -19550,7 +21016,7 @@ class ApiClient {
         const 방식 = pending.mode === 'screen' ? '화면을 보며 판단' : '저장된 실패 자료로 판단';
         document.getElementById('repair-where').innerHTML =
             `<b>${esc(pending.workflow_id)}</b>`
-            + (pending.target ? ` · 고칠 곳: ${esc(pending.target)}` : '')
+            + (pending.target ? ` · 수정할 곳: ${esc(pending.target)}` : '')
             + `<div class="text-muted text-sm">${esc(pending.connection || 'AI')} · ${esc(방식)}</div>`;
         document.getElementById('repair-reason').textContent = pending.reason || '';
         document.getElementById('repair-before').textContent = pending.before || '(적지 않음)';
@@ -19570,15 +21036,15 @@ class ApiClient {
             };
             const lines = [
                 pv.valid === false ? `<div style="color:var(--st-error);"><b>⚠ 이 수정안은 적용할 수 없습니다:</b> ${(pv.errors || []).map(e => esc(e.message || e)).join(' · ')}</div>` : '',
-                list('더해짐:', sm['추가됨']), list('바뀜:', sm['바뀜']), list('지워짐:', sm['삭제됨']),
-                sm['실행순서'] === '바뀜' ? '<div><b>실행 순서가 바뀝니다.</b></div>' : '',
+                list('추가됨:', sm['추가됨']), list('변경됨:', sm['바뀜']), list('삭제됨:', sm['삭제됨']),
+                sm['실행순서'] === '바뀜' ? '<div><b>실행 순서가 변경됩니다.</b></div>' : '',
                 (sm['전역설정'] || []).length ? `<div><b>전체 설정:</b> ${sm['전역설정'].map(esc).join(', ')}</div>` : '',
                 [...(sm['경고'] || []), ...(pv.warnings || [])].length
                     ? `<div style="color:var(--st-paused);"><b>주의:</b> ${[...(sm['경고'] || []), ...(pv.warnings || [])].map(esc).join(' · ')}</div>` : '',
             ].filter(Boolean);
             rehearsal.style.display = '';
-            rehearsal.innerHTML = `<b>🔍 미리 확인한 결과</b> (실제로 마우스를 움직이지 않고 바뀔 내용만 계산했습니다)`
-                + (lines.length ? lines.join('') : '<div>바뀌는 것이 없습니다.</div>');
+            rehearsal.innerHTML = `<b>🔍 미리 확인한 결과</b> (실제로 마우스를 움직이지 않고 변경될 내용만 계산했습니다)`
+                + (lines.length ? lines.join('') : '<div>변경되는 항목이 없습니다.</div>');
         } else {
             rehearsal.style.display = 'none';
         }
@@ -19590,7 +21056,7 @@ class ApiClient {
         if (!proposal_id) return;
         if (action === 'apply') {
             const okay = await this.confirmDialog(
-                'AI가 제안한 대로 매크로를 고칩니다. 지금 상태는 버전으로 남으니 되돌릴 수 있습니다.',
+                'AI가 제안한 대로 매크로를 수정합니다. 지금 상태는 버전으로 남으니 되돌릴 수 있습니다.',
                 { title: 'AI 수정안 적용', okText: '적용' });
             if (!okay) return;
         }
@@ -19625,23 +21091,26 @@ class ApiClient {
         const list = document.getElementById('version-list');
         document.getElementById('version-modal-file').innerHTML =
             `<b>${esc(filename.replace(/\.(json|ams)$/i, ''))}</b>`;
-        list.innerHTML = '<div class="text-muted text-sm">불러오는 중…</div>';
+        const note = document.getElementById('version-modal-note');
+        if (note) note.hidden = false;
+        list.innerHTML = '<div class="text-muted text-sm">불러오는 중</div>';
         modal.style.display = 'flex';
 
         const res = await this.get(`engine/versions?filename=${encodeURIComponent(filename)}`);
         const versions = res?.versions || [];
         if (!versions.length) {
-            list.innerHTML = '<div class="text-muted text-sm">아직 기록이 없습니다. '
-                + '이 매크로를 저장하거나 AI가 고치면 그 직전 모습이 여기 쌓입니다.</div>';
+            list.innerHTML = '<div class="empty-state"><strong>이전 버전이 없습니다.</strong>'
+                + '<span>매크로를 저장하거나 AI가 매크로를 수정하면, 변경 직전의 내용이 이전 버전으로 저장됩니다.</span></div>';
+            if (note) note.hidden = true;
             return;
         }
         // '저장 전 · 233줄'·'사용자'만 보여 어느 판이 원래 것인지 모르고 눌렀다(2026-11-22 처음 쓰는 사람 시험 13차 b) -
         // 쉬운 말로 적고, 판마다 '지금과 다른 점'을 펼쳐 볼 수 있게 한다(되돌리기 확인 창에도 같은 내용).
-        const noteWords = { '저장 전': '저장하기 직전 모습', '복원 전': '되돌리기 직전 모습' };
+        const noteWords = { '저장 전': '저장하기 직전 모습', '복원 전': '복원 직전 모습' };
         list.innerHTML = versions.map(v => {
             const when = new Date(v.at * 1000).toLocaleString(UI_LOCALE, { hour12: false });
             const byAI = /AI/.test(v.author || '');
-            const who = v.author === '사용자' ? '나(앱에서)' : v.author;
+            const who = v.author === '사용자' ? '사용자(앱에서)' : v.author;
             return `<div class="version-row">
                 <div class="version-info">
                     <div><b>${esc(when)}</b>
@@ -19650,7 +21119,7 @@ class ApiClient {
                     <div class="version-preview text-sm" id="version-preview-${esc(v.id)}" hidden></div>
                 </div>
                 <button class="btn btn-ghost text-sm" onclick="api.toggleVersionPreview(${jsq(v.id)})"
-                        title="이 판으로 되돌리면 지금과 무엇이 달라지는지 봅니다">🔍 다른 점</button>
+                        title="이 버전으로 복원하면 현재 매크로와 다른 점을 확인합니다">🔍 다른 점</button>
                 <button class="btn btn-secondary text-sm"
                         onclick="api.restoreVersion(${jsq(v.id)})">이 시점으로</button>
             </div>`;
@@ -19661,7 +21130,7 @@ class ApiClient {
     async _versionPreviewLines(versionId) {
         const res = await this.get(`engine/versions/preview?filename=${encodeURIComponent(this._versionFile)}&version_id=${encodeURIComponent(versionId)}`);
         if (!res || res.status !== 'ok') return null;
-        const lines = [`이 판: ${res.summary || '(줄 없음)'}`];
+        const lines = [`이 버전: ${res.summary || '(줄 없음)'}`];
         lines.push(...(res.same ? ['지금과 같습니다.'] : res.lines));
         return lines;
     }
@@ -19671,9 +21140,9 @@ class ApiClient {
         if (!box) return;
         if (!box.hidden) { box.hidden = true; return; }
         box.hidden = false;
-        box.textContent = '읽는 중…';
+        box.textContent = '읽는 중';
         const lines = await this._versionPreviewLines(versionId);
-        box.innerHTML = lines ? lines.map(l => `<div>${esc(l)}</div>`).join('') : '이 판을 읽지 못했습니다.';
+        box.innerHTML = lines ? lines.map(l => `<div>${esc(l)}</div>`).join('') : '이 버전을 읽지 못했습니다.';
     }
 
     closeVersionModal() {
@@ -19685,14 +21154,15 @@ class ApiClient {
         const other = this.currentFilename && filename !== this.currentFilename;
         const preview = await this._versionPreviewLines(versionId);
         const okay = await this.confirmDialog(
-            (preview ? `되돌리면 달라지는 것:\n${preview.map(l => `• ${l}`).join('\n')}\n\n` : '')
-            + '이 시점의 내용으로 되돌립니다. 지금 상태는 버전으로 남으니 다시 돌아올 수 있습니다.'
-            + (other ? ` 되돌린 '${filename}'이(가) 열리고, 지금 열린 '${this.currentFilename}'은(는) 닫힙니다`
-                + ' (저장하지 않은 변경은 ↩ 실행 취소로 되살릴 수 있습니다).' : ''),
-            { title: '이전 버전으로 되돌리기', okText: '되돌리기' });
+            (preview ? `복원하면 변경되는 항목:\n${preview.map(l => `• ${l}`).join('\n')}\n\n` : '')
+            + '이 시점의 내용으로 복원합니다. 지금 상태는 버전으로 남으니 다시 돌아올 수 있습니다.'
+            + (other ? ` 되돌린 '${filename}'이(가) 열리고, 현재 열린 '${this.currentFilename}'은(는) 닫힙니다`
+                + ' (저장하지 않은 변경은 ↩ 실행 취소로 복원할 수 있습니다).' : ''),
+            { title: '이전 버전으로 복원', okText: '복원' });
         if (!okay) return;
-        const res = await this.post('engine/versions/restore',
-                                    { filename, version_id: versionId });
+        const res = await this._postOpenMacro('engine/versions/restore',
+                                              { filename, version_id: versionId });
+        if (res?.status === 'cancelled') return;
         if (res?.status !== 'restored') {
             this.showToast(res?.message || '되돌리지 못했습니다.');
             return;
@@ -19737,9 +21207,9 @@ class ApiClient {
         const rows = keys.map(k => {
             const val = vars[k];
             // A variable created before this column existed (or restored from an
-            // older save file) has no recorded starting value - show current value
-            // as a reasonable stand-in rather than a blank/misleading 0.
-            const initVal = Object.prototype.hasOwnProperty.call(initial, k) ? initial[k] : val;
+            // older save file, or first set while running) has no recorded starting value -
+            // showing the current value there read as "this macro starts at 8".
+            const initVal = Object.prototype.hasOwnProperty.call(initial, k) ? initial[k] : '—';
             // **값을 그대로 끼워 넣으면 안 된다.** 변수에는 자동화 대상에서 온 글자가
             // 들어온다 - 웹 페이지 글자(browser read), 파일 내용(file read), 명령 출력,
             // 화면 OCR. 그중 하나에 `<img onerror=...>`가 있으면 그 코드가 **Ornel 자신의
@@ -19754,7 +21224,7 @@ class ApiClient {
                 <td class="text-muted-cell">${esc(initVal)}</td>
                 <td>${esc(val)}</td>
                 <td>
-                    <button class="btn-icon${perPc.has(k) ? '' : ' text-muted'}" title="${perPc.has(k) ? '📍 PC마다 다른 값(켜짐) - 꾸러미 새 판으로 바꿔도 이 PC의 값을 지킵니다. 눌러서 끄기' : 'PC마다 다른 값으로 표시(회사 코드·경로처럼 PC마다 다른 값)'}" onclick="api.toggleVariablePerPc(${jsq(k)})">📍</button>
+                    <button class="btn-icon${perPc.has(k) ? '' : ' text-muted'}" title="${perPc.has(k) ? '📍 PC마다 다른 값(켜짐) - 패키지 새 버전으로 변경해도 이 PC의 값을 유지합니다. 눌러서 끄기' : 'PC마다 다른 값으로 표시(회사 코드·경로처럼 PC마다 다른 값)'}" onclick="api.toggleVariablePerPc(${jsq(k)})">📍</button>
                     <button class="btn-icon" title="값 수정" onclick="api.editVariable(${jsq(k)})">✏️</button>
                     <button class="btn-icon text-red" title="삭제" onclick="api.deleteVariable(${jsq(k)})">🗑️</button>
                 </td>
@@ -19774,8 +21244,8 @@ class ApiClient {
     async toggleVariablePerPc(name) {
         const on = !(this.appState?.per_pc_variables || []).includes(name);
         const res = await this.post('variables/per_pc', { name, on });
-        if (res?.status !== 'ok') { await this.reportRequestFailure(res, '표시를 바꾸지 못했습니다'); return; }
-        this.showToast(on ? `📍 '${name}'은(는) PC마다 다른 값입니다 - 새 판을 받아도 이 PC 값을 지킵니다.` : `'${name}'의 📍 표시를 껐습니다.`);
+        if (res?.status !== 'ok') { await this.reportRequestFailure(res, '표시를 변경하지 못했습니다'); return; }
+        this.showToast(on ? `📍 '${name}'은(는) PC마다 다른 값입니다 - 새 버전을 받아도 이 PC 값을 유지합니다.` : `'${name}'의 📍 표시를 껐습니다.`);
         this.getAppState();
     }
 
@@ -19788,7 +21258,7 @@ class ApiClient {
         const isText = typeof currentVal === 'string';
         const newVal = await this.promptInput({
             title: '변수 값 수정', label: `'${name}'의 새 값`, value: String(currentVal ?? ''),
-            placeholder: isText ? '글자를 입력하세요' : '숫자만 입력', okText: '적용',
+            placeholder: isText ? '텍스트를 입력하세요' : '숫자만 입력', okText: '적용',
         });
         if (newVal === null) return;
         if (isText) {
@@ -19796,7 +21266,7 @@ class ApiClient {
             this.getAppState();
             return;
         }
-        const parsed = parseFloat(newVal);
+        const parsed = this.userNumber(newVal);
         if (isNaN(parsed)) {
             await this.notify('올바른 숫자를 입력해주세요.', '입력 오류');
             return;
@@ -19809,7 +21279,7 @@ class ApiClient {
         const nameInput = document.getElementById('new-var-name');
         const valInput = document.getElementById('new-var-value');
         const name = nameInput.value.trim();
-        const val = parseFloat(valInput.value);
+        const val = this.userNumber(valInput.value);
 
         if (!name) {
             await this.notify('변수명을 입력하세요.', '입력 필요');
@@ -19831,16 +21301,16 @@ class ApiClient {
         // 거짓이 되고 트리거가 영영 안 걸린다 - 화면에는 아무 표시도 없다.
         const NL = String.fromCharCode(10);
         const usage = await this.get('variables/usage?name=' + encodeURIComponent(name));
-        const 쓰는곳 = (usage && usage.used_by) || [];
+        const 사용하는곳 = (usage && usage.used_by) || [];
         const 줄 = [`변수 '${name}'을(를) 삭제합니다.`];
-        if (쓰는곳.length) {
+        if (사용하는곳.length) {
             줄.push('');
-            줄.push(`아직 ${쓰는곳.length}곳에서 쓰고 있습니다:`);
-            쓰는곳.slice(0, 5).forEach(곳 => 줄.push('  · ' + 곳));
-            if (쓰는곳.length > 5) 줄.push(`  · 그 밖에 ${쓰는곳.length - 5}곳`);
+            줄.push(`아직 ${사용하는곳.length}곳에서 사용하고 있습니다:`);
+            사용하는곳.slice(0, 5).forEach(곳 => 줄.push('  · ' + 곳));
+            if (사용하는곳.length > 5) 줄.push(`  · 그 외에 ${사용하는곳.length - 5}곳`);
             줄.push('');
-            줄.push('지우면 이 변수를 쓰던 조건은 늘 거짓이 되고, 글자에 적어둔');
-            줄.push(`\${${name}}는 글자 그대로 남습니다.`);
+            줄.push('삭제하면 이 변수를 사용하던 조건은 항상 거짓이 되고, 텍스트에 입력해둔');
+            줄.push(`\${${name}}는 텍스트 그대로 표시됩니다.`);
         }
         if (await this.confirmDialog(줄.join(NL),
                 { title: '변수 삭제', okText: '삭제', danger: true })) {
@@ -19860,45 +21330,60 @@ class ApiClient {
             container.id = 'toast-container';
             document.body.appendChild(container);
         }
+        // 사라진 뒤에도 🔔 알림 보관함에서 다시 읽는다(frontend/notice_box.js).
+        const box = typeof window !== 'undefined' ? window.NoticeBox : null;
+        box?.add(message);
+
+        const buttons = [];
+        if (actionLabel && onAction) buttons.push([actionLabel, onAction]);
+        if (actionLabel && onAction && moreLabel && onMore) buttons.push([moreLabel, onMore]);
+        // 읽을 시간: 글자가 길수록 오래, 5~15초. 마우스를 올려 둔 동안에는 사라지지 않는다.
+        const shown = Math.max(life || 0, Math.min(15000, Math.max(buttons.length ? 7000 : 5000, 2500 + String(message ?? '').length * 80)));
+
+        // 같은 알림이 아직 떠 있으면 새로 쌓지 않고 그 알림에 개수를 적는다.
+        const same = !buttons.length && this._liveToasts?.get(String(message));
+        if (same && same.el.parentElement) {
+            same.count += 1;
+            same.note.textContent = `${same.count}개가 뭉쳐져 있습니다`;
+            same.note.hidden = false;
+            same.keep(shown);
+            return;
+        }
 
         const toast = document.createElement('div');
         toast.className = 'toast';
-        if (actionLabel && onAction) {
-            toast.classList.add('has-action');
-            const text = document.createElement('span');
-            text.innerText = message;
-            toast.appendChild(text);
-            const addButton = (label, run) => {
-                const button = document.createElement('button');
-                button.type = 'button';
-                button.className = 'toast-action';
-                button.textContent = label;
-                button.addEventListener('click', () => {
-                    toast.classList.remove('show');
-                    setTimeout(() => toast.remove(), 300);
-                    run();
-                }, { once: true });
-                toast.appendChild(button);
-            };
-            addButton(actionLabel, onAction);
-            if (moreLabel && onMore) addButton(moreLabel, onMore);
-        } else {
-            toast.innerText = message;
-        }
-        container.appendChild(toast);
+        if (buttons.length) toast.classList.add('has-action');
+        const text = document.createElement('span');
+        text.innerText = message;
+        toast.appendChild(text);
+        const note = document.createElement('small');
+        note.className = 'toast-count';
+        note.hidden = true;
+        toast.appendChild(note);
 
-        // Trigger reflow to apply transition
-        toast.offsetHeight;
-        toast.classList.add('show');
-
-        // 버튼이 달린 알림은 누를 시간을 조금 더 준다.
-        const shown = life || ((actionLabel && onAction) ? 7000 : 3000);
-        setTimeout(() => {
+        let timer = null;
+        const hide = () => {
+            clearTimeout(timer);
             toast.classList.remove('show');
-            setTimeout(() => {
-                if (toast.parentElement) toast.parentElement.removeChild(toast);
-            }, 300); // Wait for transition to end
-        }, shown);
+            if (this._liveToasts?.get(String(message))?.el === toast) this._liveToasts.delete(String(message));
+            setTimeout(() => { if (toast.parentElement) toast.parentElement.removeChild(toast); }, 300);   // 사라지는 움직임이 끝난 뒤
+        };
+        const keep = ms => { clearTimeout(timer); timer = setTimeout(hide, ms); };
+        buttons.forEach(([label, run]) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'toast-action';
+            button.textContent = label;
+            button.addEventListener('click', () => { hide(); run(); }, { once: true });
+            toast.appendChild(button);
+        });
+        container.appendChild(toast);
+        toast.offsetHeight;                          // 나타나는 움직임이 걸리게 한 번 배치한다
+        toast.classList.add('show');
+        toast.addEventListener?.('mouseenter', () => clearTimeout(timer));
+        toast.addEventListener?.('mouseleave', () => keep(2000));
+        if (!buttons.length) (this._liveToasts ||= new Map()).set(String(message), { el: toast, note, count: 1, keep });
+        keep(shown);
     }
 }
 
@@ -20009,6 +21494,7 @@ document.querySelectorAll('.nav-item').forEach(button => {
         // Change nav highlight
         document.querySelectorAll('.nav-item').forEach(btn => btn.classList.remove('active'));
         button.classList.add('active');
+        api.renderUndoButtons();
         // 접힌 '세부 편집' 안의 탭으로 가면(목록 줄 누르기·실패 안내·Ctrl+K 등 어느 길이든) 묶음을 펼친다 - 모든 길이 이 클릭을 거친다.
         api._revealNavItem(button);
 
@@ -20101,6 +21587,9 @@ function _modalIsDirty(modal) {
 async function closeModalWithGuard(modal) {
     if (!modal) return false;
     const actionEdit = modal.id === 'action-edit-modal' ? api._editingAction : null;
+    if (actionEdit?.savePending) return false;
+    // 녹화 편집 칸은 벗어나야 값이 들어간다 - 치던 값도 바뀐 것으로 세게 먼저 벗어난다.
+    if (actionEdit && api._recEdit) document.activeElement?.blur();
     const recDirty = modal.id === 'action-edit-modal' && api._recEditDirty();
     if (EDIT_MODAL_IDS.has(modal.id) && (_modalIsDirty(modal) || recDirty)) {
         const ok = await api.confirmDialog(
@@ -20158,6 +21647,20 @@ document.querySelectorAll('.modal-overlay').forEach(overlay => {
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _attachModalGuards);
 else _attachModalGuards();
+
+/** 맨 위에 열린 창(closeTopModalOnEscape와 같은 규칙). 없으면 undefined. */
+/** 글자를 치는 칸인가 - 여기서 Ctrl+Z는 방금 친 글자를 되돌린다. 체크 상자·슬라이더·버튼은 글자 칸이 아니다. */
+function _typesText(el) {
+    if (!el) return false;
+    if (el.tagName === 'INPUT') return !['checkbox', 'radio', 'range', 'button', 'submit', 'reset', 'file', 'color'].includes(el.type);
+    return el.tagName === 'TEXTAREA' || !!el.isContentEditable;
+}
+
+function _topOpenModal() {
+    const z = m => parseInt(getComputedStyle(m).zIndex, 10) || 0;
+    const open = Array.from(document.querySelectorAll('.modal-overlay')).filter(_modalIsOpen);
+    return open.sort((a, b) => z(a) - z(b)).pop();
+}
 
 // 가장 위에 열린 모달을 ESC로 닫는다. 닫을 게 있었으면 true.
 // ↵ 편집 창의 한 줄 칸에서 Enter = 그 창의 주 단추(저장·확인·만들기)(2026-12-05, 출시_전_할일 1-4). 예전엔 창마다 달라서

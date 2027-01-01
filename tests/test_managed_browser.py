@@ -260,7 +260,7 @@ def test_기다리는_중_정지하면_바로_끝난다():
     with pytest.raises(RuntimeError):
         runner.preview(op="click", target_kind="text", target_value="전송", timeout=30,
                        should_continue=lambda: running["yes"])
-    assert time.monotonic() - started < 2, "정지했는데 제한 시간(30초)까지 기다렸습니다"
+    assert time.monotonic() - started < 2, "정지했는데 제한 시간(30초)까지 대기했습니다"
     runner.close()
 
 
@@ -296,7 +296,7 @@ class _DisabledLocator(_Locator):
 def test_리허설은_누를_수_있게_될_때까지도_나눠_기다린다():
     locator = _DisabledLocator(3)
     runner, _page, _context, _driver = _runner(locator)
-    assert runner.preview(op="click", target_kind="text", target_value="보내기", timeout=5) is locator
+    assert runner.preview(op="click", target_kind="text", target_value="전송", timeout=5) is locator
     trials = [c[1] for c in locator.calls if c[0] == "click"]
     assert len(trials) == 4 and all(t.get("trial") for t in trials), "리허설이 실제로 눌렀습니다"
     assert max(t["timeout"] for t in trials) <= ManagedBrowserRunner.WAIT_SLICE_MS
@@ -319,7 +319,7 @@ def test_누를_수_없는_버튼을_기다리다_정지하면_바로_끝난다(
     runner, _page, _context, _driver = _runner(locator)
     started = time.monotonic()
     with pytest.raises(RuntimeError):
-        runner.preview(op="click", target_kind="text", target_value="보내기", timeout=30,
+        runner.preview(op="click", target_kind="text", target_value="전송", timeout=30,
                        should_continue=lambda: running["yes"])
     assert time.monotonic() - started < 2
     runner.close()

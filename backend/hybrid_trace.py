@@ -117,7 +117,7 @@ class TraceStore:
             for field in ("target", "role", "into"):
                 value = intent.get(field)
                 if value and redact_text(value) != str(value):
-                    raise TraceError("unsafe_trace_field", "민감한 대상 이름은 참조 입력으로 바꾸세요.")
+                    raise TraceError("unsafe_trace_field", "민감한 대상 이름은 참조 입력으로 변경하세요.")
         return checked
 
     def start(self, *, owner):

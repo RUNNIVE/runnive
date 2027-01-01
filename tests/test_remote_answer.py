@@ -64,7 +64,7 @@ def _setup(payload, cfg=None):
     tg = _FakeTelegram()
     holder = {"cfg": cfg or _config()}
     answerer = TelegramAnswerer(desk, lambda: holder["cfg"], call=tg, capture=lambda region: b"png")
-    desk.publish(engine, dict({"checkpoint_id": "c1", "condition_name": "팝업", "prompt": "팝업이 떴나?",
+    desk.publish(engine, dict({"checkpoint_id": "c1", "condition_name": "팝업", "prompt": "팝업이 표시됐나?",
                                "output": {"type": "boolean"}, "choices": ["예", "아니오"]}, **payload))
     return desk, engine, tg, answerer, holder
 
@@ -77,7 +77,7 @@ def test_예아니오_질문을_버튼으로_보내고_누른_답을_넘긴다()
     desk, engine, tg, answerer, _h = _setup({})
     assert answerer.step()
     (msg,) = tg.sent("sendMessage")
-    assert msg["chat_id"] == "555" and "팝업이 떴나?" in msg["text"]
+    assert msg["chat_id"] == "555" and "팝업이 표시됐나?" in msg["text"]
     buttons = _buttons(msg)
     assert [b["text"] for b in buttons] == ["예", "아니오", "모르겠음 (판단 못 함)"]
     tg.press(buttons[1]["callback_data"])
@@ -102,11 +102,11 @@ def test_다른_채팅이나_지난_질문의_버튼은_받지_않는다():
 
 
 def test_다시_시도를_뺀_질문과_고르기_질문():
-    payload = {"output": {"type": "choice", "options": ["다시 시도", "건너뛰기", "멈추기"]}, "remote_exclude": ["다시 시도"]}
+    payload = {"output": {"type": "choice", "options": ["다시 시도", "건너뛰기", "정지"]}, "remote_exclude": ["다시 시도"]}
     desk, engine, tg, answerer, _h = _setup(payload)
     answerer.step()
     msg = tg.sent("sendMessage")[0]
-    assert [b["text"] for b in _buttons(msg)][:2] == ["건너뛰기", "멈추기"]
+    assert [b["text"] for b in _buttons(msg)][:2] == ["건너뛰기", "정지"]
     assert "다시 시도" not in [b["text"] for b in _buttons(msg)] and "PC 앞에서만" in msg["text"]
     tg.press(_buttons(msg)[0]["callback_data"])
     answerer.step()
@@ -141,7 +141,7 @@ def test_모르겠음과_화면_첨부():
     desk, engine, tg, answerer, _h = _setup({}, _config(screenshot=True))
     answerer.step()
     (method, params, has_file) = tg.calls[0]
-    assert method == "sendPhoto" and has_file and "팝업이 떴나?" in params["caption"]
+    assert method == "sendPhoto" and has_file and "팝업이 표시됐나?" in params["caption"]
     tg.press(_buttons(params)[-1]["callback_data"])
     answerer.step()
     assert engine.received[-1]["status"] == "cannot_decide"
@@ -154,7 +154,7 @@ def test_엔진의_실패_물어보기는_명령_실패면_다시_시도를_뺀�
     eng._request_judgment = lambda cond, timeout=0.0, internal_output=None: (seen.append(cond), None)[1]
     eng.is_running = True
     eng.dry_run = False
-    eng._on_error_choice({"type": "run_command", "name": "보내기", "on_error": "ask"}, "실패")
+    eng._on_error_choice({"type": "run_command", "name": "전송", "on_error": "ask"}, "실패")
     eng._on_error_choice({"type": "browser", "name": "열기", "on_error": "ask"}, "실패")
     assert seen[0]["remote_exclude"] == ["다시 시도"] and "remote_exclude" not in seen[1]
 

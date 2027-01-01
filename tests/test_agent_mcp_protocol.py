@@ -205,5 +205,5 @@ def test_값의_범위를_말하는_제약은_모두_지킨다():
             continue
         ignored.append(name)
     assert not ignored, (
-        f"스키마가 쓰는데 검증기가 안 보는 제약: {ignored} — "
+        f"스키마가 사용하는데 검증기가 안 보는 제약: {ignored} — "
         "AI에게 광고만 하고 지키지는 않는 상태입니다.")

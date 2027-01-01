@@ -39,10 +39,10 @@ def test_최근_목록은_창으로_돌아오면_다시_읽는다():
 
 
 def _state(**over):
-    state = {"actions": {"a": {"id": "a", "name": "보고 쓰기", "type": "paste", "source": "text", "text": "${보고일} 완료"},
+    state = {"actions": {"a": {"id": "a", "name": "보고 사용", "type": "paste", "source": "text", "text": "${보고일} 완료"},
                          "b": {"id": "b", "name": "저장", "type": "key_down", "key": "s", "modifiers": ["ctrl"]}},
              "action_order": ["a", "b"],
-             "cycles": [{"name": "보고 쓰기", "actions": [{"action_id": "a"}, {"action_id": "b", "enabled": False}]}],
+             "cycles": [{"name": "보고 사용", "actions": [{"action_id": "a"}, {"action_id": "b", "enabled": False}]}],
              "conditions": [], "global_sequence": [{"type": "cycle", "cycle_index": 0}],
              "global_loop_mode": "infinite", "variables": {}, "variable_initial": {}}
     state.update(over)
@@ -52,8 +52,8 @@ def _state(**over):
 def test_없는_변수_경고는_사실대로와_쓰는_곳():
     warnings = script_format.check_state(_state())
     msg = next(w for w in warnings if "보고일" in w)
-    assert "읽기만 하고 어디에도 만들어 두지 않았습니다(쓰는 곳: 보고 쓰기)" in msg
-    assert "0으로" not in msg and "늘 '아님'" in msg and "📥 값을 변수에 담기" in msg
+    assert "읽기만 하고 어디에도 만들어 두지 않았습니다(사용하는 곳: 보고 사용)" in msg
+    assert "0으로" not in msg and "항상 '아님'" in msg and "📥 변수에 값 저장" in msg
 
 
 def test_사람용_검사는_꺼둔_단계와_무한_반복을_알린다():
@@ -70,4 +70,4 @@ def test_끄기_켜기는_글자로():
     body = _method("stepToggleButtonHtml")
     code = "\n".join(l for l in body.splitlines() if not l.strip().startswith("//"))
     assert "${off ? '켜기' : '끄기'}" in code and "☑️" not in code and "🚫" not in code
-    assert "<b>끄기</b> 단추를 누르면" in HTML and '<span class="ui-icon ui-icon-test" aria-hidden="true"></span> 검사도 꺼 둔 액션을 알려 줍니다' in HTML
+    assert "<b>끄기</b> 버튼을 누르면" in HTML and '<b>매크로 검사</b>를 실행하면 꺼진 액션이 표시됩니다' in HTML

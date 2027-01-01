@@ -19,7 +19,7 @@ const html = fs.readFileSync('frontend/index.html', 'utf8');
 const defined = new Set(
     [...js.matchAll(/^ {4}(?:async\s+|static\s+|get\s+|set\s+)?([A-Za-z_$][\w$]*)\s*\(/gm)]
         .map(m => m[1]));
-check(defined.size > 100, 'ApiClient 메서드를 거의 못 찾았습니다: ' + defined.size);
+check(defined.size > 100, 'ApiClient 메서드를 거의 찾지 못했습니다: ' + defined.size);
 check(defined.has('confirmDialog'), 'confirmDialog 선언을 찾지 못했습니다.');
 
 // 부르는 곳: main.js의 this.X( / api.X(, index.html의 api.X(.
@@ -39,6 +39,6 @@ for (const [source, text, re] of [
     }
 }
 check(missing.length === 0,
-    '없는 메서드를 부릅니다(누르면 조용히 멈춥니다):\n  ' + missing.join('\n  '));
+    '없는 메서드를 부릅니다(누르면 알림 없이 정지합니다):\n  ' + missing.join('\n  '));
 
 console.log('frontend-calls-exist tests passed');

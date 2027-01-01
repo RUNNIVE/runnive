@@ -554,15 +554,15 @@ def look_differences(then, now):
         return []
     out = []
     if isinstance(then.get("dark"), bool) and isinstance(now.get("dark"), bool) and then["dark"] != now["dark"]:
-        out.append(f"{'다크' if then['dark'] else '라이트'} 모드에서 잡은 그림입니다(지금은 {'다크' if now['dark'] else '라이트'} 모드)")
+        out.append(f"{'다크' if then['dark'] else '라이트'} 모드에서 캡처한 이미지입니다(지금은 {'다크' if now['dark'] else '라이트'} 모드)")
     if bool(then.get("high_contrast")) != bool(now.get("high_contrast")) and "high_contrast" in then:
-        out.append("고대비를 켠 화면에서 잡은 그림입니다" if then.get("high_contrast") else "지금은 고대비가 켜져 있습니다")
+        out.append("고대비를 켠 화면에서 캡처한 이미지입니다" if then.get("high_contrast") else "지금은 고대비가 켜져 있습니다")
     try:
         a, b = int(then.get("text_scale") or 100), int(now.get("text_scale") or 100)
     except (TypeError, ValueError):
         a = b = 100
     if a != b:
-        out.append(f"텍스트 크기 {a}%에서 잡은 그림입니다(지금은 {b}%)")
+        out.append(f"텍스트 크기 {a}%에서 캡처한 이미지입니다(지금은 {b}%)")
     return out
 
 
@@ -653,6 +653,23 @@ def ime_hangul(hwnd=None):
     except Exception:
         return None
     return None if mode is None else bool(mode & _IME_CMODE_NATIVE)
+
+
+def _key_state(vk, bit):
+    try:
+        state = ctypes.windll.user32.GetKeyState if bit == 1 else ctypes.windll.user32.GetAsyncKeyState
+        return bool(state(vk) & bit)
+    except Exception:
+        return None
+
+
+def caps_lock_on():
+    """Caps Lock이 켜져 있는가 → True·False·None(알 수 없음)."""
+    return _key_state(0x14, 1)
+
+
+def shift_is_down():
+    return bool(_key_state(0x10, 0x8000))
 
 
 def set_ime_hangul(hwnd, hangul):
@@ -1244,7 +1261,7 @@ def screen_usable():
 def same_program_window(hwnd, target):
     """hwnd가 target 창이거나 **같은 프로그램의 창**(대화상자·팝업 메뉴·드롭다운·자식 컨트롤)인가.
 
-    창에 묶인 사이클의 입력이 정말 그 창으로 가는지 볼 때 쓴다. 최상위 창이 같아야만 맞다고 하면
+    창에 연결된 사이클의 입력이 정말 그 창으로 가는지 볼 때 쓴다. 최상위 창이 같아야만 맞다고 하면
     "다른 이름으로 저장" 대화상자나 메뉴처럼 그 프로그램이 띄운 별도 창에서 매크로가 멈춘다 -
     그래서 주인 창(GA_ROOTOWNER)이 target이거나 같은 프로세스면 같은 프로그램으로 본다."""
     if not hwnd or not target:
@@ -1286,7 +1303,7 @@ def own_window_by_title(title):
 
 def exclude_from_capture(hwnd):
     """화면 캡처에서 이 창을 뺀다(Windows 10 2004+). 상태 바·알림 글자가 그림·글자 조건에 찍혀
-    '저장' 찾아 클릭이 상태 바의 "'저장' 클릭"을 누르거나 '오류' 감시가 자기 글자에 걸리지 않게.
+    '저장' 화면 인식 클릭이 상태 바의 "'저장' 클릭"을 누르거나 '오류' 감시가 자기 글자에 걸리지 않게.
     안 되는 Windows에서는 조용히 False(그때는 클릭 피하기만 한다)."""
     if not hwnd:
         return False

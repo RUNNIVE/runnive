@@ -84,7 +84,7 @@ def test_엔진에_else가_없다는_전제가_유지된다():
     # if/elif 사슬의 마지막에 else가 붙었는지만 본다.
     assert not re.search(r"\n        else:\n", body), (
         "_apply_trigger_directive에 else가 생겼습니다 - 모르는 값 처리 방식이 "
-        "바뀌었을 수 있으니 이 파일의 전제를 다시 확인하세요.")
+        "변경됐을 수 있으니 이 파일의 전제를 다시 확인하세요.")
 
 
 def test_잘못된_실행순서_변경은_무한상태를_만들지_않는다():
@@ -203,7 +203,7 @@ def test_트리거_시간제한은_음수와_비유한값을_거부한다():
 
 
 def test_AI판단_조건도_설정한_시간제한뒤_다음단계로_넘어간다():
-    """간단 워크플로는 agent_decision에도 timeout_seconds와 on_timeout을 저장한다.
+    """간단 매크로는 agent_decision에도 timeout_seconds와 on_timeout을 저장한다.
     엔진이 AI 조건만 별도 분기로 먼저 보내면 연결이 끊긴 순간 제한을 무시하고 영원히 멈춘다."""
     from macro_core import MacroEngine
 

@@ -131,7 +131,7 @@ class EditorOverlay:
             self._ready_event.set()
             return True
 
-    # 화면녹화 편집기의 "실제 화면에서 확인" 중에만 위쪽에 띄우는 안내(편집 창은 그동안 내려가
+    # 화면 녹화 편집기의 "실제 화면에서 확인" 중에만 위쪽에 띄우는 안내(편집 창은 그동안 내려가
     # 있어서, 어떻게 돌아가는지를 화면에서 알려야 한다). None이면 안 그린다.
     banner_text = None
 
@@ -246,7 +246,7 @@ class EditorOverlay:
                 
         self._post(_draw)
 
-    # 화면녹화 편집기의 표시(frontend/record_review.js의 overlayPayload). 예전처럼 이벤트마다
+    # 화면 녹화 편집기의 표시(frontend/record_review.js의 overlayPayload). 예전처럼 이벤트마다
     # 번호 원을 찍으면 100개짜리 녹화는 화면이 원으로 덮여 읽을 수 없었다. 이동은 가는 선,
     # 휠은 한 자리에 방향과 ×N, 고른 것만 굵게·번호, 나머지는 회색으로 흐리게.
     # 색은 앱 안 위치판(style.css의 --rk-*)과 맞춘다.

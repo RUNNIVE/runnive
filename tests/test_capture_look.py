@@ -18,8 +18,8 @@ def test_다른_점을_사람_말로():
     then = {"dark": False, "high_contrast": False, "text_scale": 100}
     assert window_utils.look_differences(then, dict(then)) == []
     diffs = window_utils.look_differences(then, {"dark": True, "high_contrast": True, "text_scale": 125})
-    assert diffs[0] == "라이트 모드에서 잡은 그림입니다(지금은 다크 모드)"
-    assert "지금은 고대비가 켜져 있습니다" in diffs and "텍스트 크기 100%에서 잡은 그림입니다(지금은 125%)" in diffs
+    assert diffs[0] == "라이트 모드에서 캡처한 이미지입니다(지금은 다크 모드)"
+    assert "지금은 고대비가 켜져 있습니다" in diffs and "텍스트 크기 100%에서 캡처한 이미지입니다(지금은 125%)" in diffs
     assert window_utils.look_differences({"dark": None}, {"dark": True}) == []      # 모르면 견주지 않는다
     assert window_utils.look_differences(None, then) == []
 
@@ -41,7 +41,7 @@ def test_옛_그림이나_같은_설정이면_조용하다(monkeypatch):
     eng.update_status = notes.append
     same = {"dark": True, "high_contrast": False, "text_scale": 100}
     monkeypatch.setattr(window_utils, "display_look", lambda: same)
-    eng._note_look_change({"name": "옛 그림"})
+    eng._note_look_change({"name": "옛 이미지"})
     eng._note_look_change({"name": "같은 화면", "capture_look": dict(same)})
     assert notes == []
 

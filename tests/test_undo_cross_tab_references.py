@@ -68,7 +68,7 @@ def test_B_강제로_되돌리고_다시_실행하면_되돌리기_직전_모습
     redo = h.redo("global", copy.deepcopy(state))
     if redo["status"] == "ok":
         state = redo["state"]
-    assert state == before_undo, "다시 실행이 지워진 사이클의 옛 번호를 되살렸습니다"
+    assert state == before_undo, "다시 실행이 삭제된 사이클의 옛 번호를 복원했습니다"
 
 
 def test_C_사이클을_되돌리면_그_사이클을_쓰는_실행순서가_있으면_먼저_묻는다():
@@ -85,10 +85,10 @@ def test_D_강제로_되돌려도_액션과_표시순서가_어긋나지_않는�
     # 조건 탭 편집이 actions까지 건드린 다음(조건 삭제가 재시도를 끄는 것처럼), 액션 탭이 액션을 더 만든다.
     def cond_edit(st):
         st["conditions"].append({"name": "조건"})
-        st["actions"]["a"]["memo"] = "조건 탭에서 바뀜"
+        st["actions"]["a"]["memo"] = "조건 탭에서 변경됨"
     _edit(h, s, "condition", cond_edit)
     _edit(h, s, "action", lambda st: (st["actions"].update({"b": {"name": "b"}}), st["action_order"].append("b"),
-                                      st["actions"]["a"].update({"memo": "액션 탭에서 또 바뀜"})))
+                                      st["actions"]["a"].update({"memo": "액션 탭에서 또 변경됨"})))
     forced = h.undo("condition", copy.deepcopy(s), force=True)
     assert forced["status"] == "ok"
     state = forced["state"]

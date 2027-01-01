@@ -43,7 +43,7 @@ def test_add_with_settings_places_pair_before_chosen_step_and_undoes_in_one_step
     assert (new["timeout"], new["after_trigger"], new["not_detected_action"], new["remote_alert_on_trigger"]) == (5, "stop", "restart", True)
     undone = _post(srv, "/api/engine/undo", {"scope": "cycle"}, tab="cycle")
     assert undone.get("status") not in ("error", "nothing_to_undo", "conflict"), undone
-    assert srv.engine.cycles == before, "실행 취소 한 번에 추가가 통째로 되돌아가지 않았다"
+    assert srv.engine.cycles == before, "실행 취소 한 번에 추가가 전체 되돌아가지 않았다"
 
 
 def test_add_without_settings_is_unchanged_legacy_behavior():

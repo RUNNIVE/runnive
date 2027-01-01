@@ -25,13 +25,13 @@ def _engine():
 
 def test_네_가지_출처에서_값을_담는다():
     engine = _engine()
-    engine._get_clipboard_text = lambda: "클립보드 글자"
-    engine._read_screen_text = lambda action: "화면 글자"
+    engine._get_clipboard_text = lambda: "클립보드 텍스트"
+    engine._read_screen_text = lambda action: "화면 텍스트"
 
     cases = [
-        ({"source": "literal", "value": "직접 넣은 값"}, "직접 넣은 값"),
-        ({"source": "clipboard"}, "클립보드 글자"),
-        ({"source": "screen_text"}, "화면 글자"),
+        ({"source": "literal", "value": "직접 추가한 값"}, "직접 추가한 값"),
+        ({"source": "clipboard"}, "클립보드 텍스트"),
+        ({"source": "screen_text"}, "화면 텍스트"),
     ]
     for extra, expected in cases:
         action = {"type": "capture_value", "var_name": "값", **extra}
@@ -97,7 +97,7 @@ def test_글자에_크기비교를_걸면_조용히_통과시키지_않는다():
     notices = []
     engine.update_status = notices.append
     assert _detect(engine, var_operator=">=", var_value="5") is False
-    assert notices, "글자에 크기 비교를 걸었는데 아무 말이 없다"
+    assert notices, "텍스트에 크기 비교를 걸었는데 아무 말이 없다"
 
 
 def test_숫자_변수_조건은_예전과_똑같다():
@@ -153,16 +153,16 @@ def test_글자가_든_변수에_숫자연산을_하면_멈추지_않고_알린�
     engine._apply_var_edit({"var_edit_name": "이름", "var_edit_operator": "+",
                             "var_edit_value": 1})
     assert engine.variables["이름"] == "확인", "값이 망가졌다"
-    assert engine.is_running is True, "매크로가 멈췄다"
+    assert engine.is_running is True, "매크로가 정지했다"
 
 
 def test_계산식_안의_글자_변수는_이유를_설명하며_거절한다():
     try:
         evaluate_variable_expression("${이름} + 1", {"이름": "확인"})
     except VariableExpressionError as exc:
-        assert "글자" in str(exc), exc
+        assert "텍스트" in str(exc), exc
         return
-    raise AssertionError("글자 변수를 계산에 썼는데 통과했다")
+    raise AssertionError("텍스트 변수를 계산에 사용했는데 통과했다")
 
 
 def test_숫자처럼_생긴_글자는_계산에_쓸_수_있다():
@@ -309,7 +309,7 @@ def test_QR과_바코드는_새_라이브러리를_쓰지_않는다():
     source = inspect.getsource(macro_core.MacroEngine._read_screen_code)
     assert "cv2" in source
     for forbidden in ("pyzbar", "zxing", "qrcode", "pylibdmtx"):
-        assert forbidden not in source, f"{forbidden}를 쓰고 있다"
+        assert forbidden not in source, f"{forbidden}를 사용하고 있다"
 
 
 def test_코드_액션이_스크립트_왕복에서_그대로_남는다():
@@ -378,7 +378,7 @@ def test_수식이_잘못되면_멈추지_않고_고정값으로_간다():
         got = engine._calculate_action_wait_time(
             {"interval_mode": "expr", "interval_expression": expression, "interval": 9.0}, 0)
         assert got == 9.0, (expression, got)
-        assert notices, f"조용히 넘어갔다: {expression!r}"
+        assert notices, f"알림 없이 넘어갔다: {expression!r}"
         assert engine.is_running is not False
 
 
@@ -422,11 +422,11 @@ def test_리허설이_무엇을_담을지_말해준다():
     engine = _engine()
     described = engine._describe_action_for_dry_run(
         {"type": "capture_value", "source": "qr", "var_name": "주문번호"})
-    assert "값 담기" in described and "QR" in described and "주문번호" in described, described
+    assert "변수에 값 저장" in described and "QR" in described and "주문번호" in described, described
     assert "capture_value" not in described, described
     # 리허설은 화면을 읽지 않으므로 값이 실제로 바뀌지 않는다 - 그 말을 해야
     # 뒤따르는 조건이 왜 리허설에서만 다르게 흐르는지 알 수 있다.
-    assert "실제로 담지 않습니다" in described, described
+    assert "실제로 저장하지 않습니다" in described, described
 
 
 def test_담기_편집_필드가_서버에_있다():
@@ -459,7 +459,7 @@ def test_변수_목록은_값을_글자로만_그린다():
 
     for raw in ("${k}", "${val}", "${initVal}"):
         assert raw not in body, (
-            f"변수 목록이 {raw}를 이스케이프 없이 그립니다 - 자동화 대상에서 온 글자가 "
+            f"변수 목록이 {raw}를 이스케이프 없이 그립니다 - 자동화 대상에서 온 텍스트가 "
             f"Ornel 화면에서 코드가 됩니다")
     assert "esc(val)" in body and "esc(initVal)" in body and "esc(k)" in body, body
 

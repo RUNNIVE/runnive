@@ -21,7 +21,7 @@ const scriptFormat = fs.readFileSync('script_format.py', 'utf8');
 
 function 고르개값(sid) {
     const start = html.indexOf(`id="${sid}"`);
-    check(start > 0, `화면에서 '${sid}' 고르개를 못 찾았습니다.`);
+    check(start > 0, `화면에서 '${sid}' 고르개를 찾지 못했습니다.`);
     const open = html.lastIndexOf('<select', start);
     const end = html.indexOf('</select>', start);
     check(open >= 0 && end > start, `'${sid}' 고르개의 범위를 못 읽었습니다.`);
@@ -30,7 +30,7 @@ function 고르개값(sid) {
 
 // 파서가 아는 지시 목록을 **코드에서 읽는다** - 여기 손으로 베껴 두면 언젠가 어긋난다.
 const 선언 = scriptFormat.match(/_TRIGGER_DIRECTIVES\s*=\s*\{([^}]*)\}/);
-check(선언, 'script_format에서 _TRIGGER_DIRECTIVES를 못 찾았습니다.');
+check(선언, 'script_format에서 _TRIGGER_DIRECTIVES를 찾지 못했습니다.');
 const 지시들 = [...선언[1].matchAll(/"([^"]+)"/g)].map(m => m[1]);
 check(지시들.length >= 9, `지시를 거의 못 읽었습니다: ${지시들}`);
 
@@ -40,7 +40,7 @@ for (const sid of ['trigger-after', 'trigger-block-after']) {
     const 없는것 = 지시들.filter(d => !있는것.includes(d));
     check(없는것.length === 0,
         `'${sid}' 창이 엔진은 할 줄 아는 동작을 안 내줍니다: ${없는것.join(', ')} `
-        + '— 스크립트나 AI가 적어 둔 그 설정은 창을 열었다 저장하면 사라집니다.');
+        + '— 스크립트나 AI가 입력해 둔 그 설정은 창을 열었다 저장하면 사라집니다.');
 }
 
 // "못 찾았을 때"는 아무것도 안 하는 쪽 이름이 skip이라 resume이 없다. 나머지 중

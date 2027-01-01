@@ -86,7 +86,7 @@ def test_막히지_않는_창이면_아무_말도_안_한다():
 def test_키보드_액션은_맨_앞_창을_본다():
     """키 입력은 좌표가 아니라 맨 앞 창에 들어간다."""
     windows = _FakeWindows(blocked_hwnds=[200])
-    said, _ = _check({"type": "paste", "name": "주문번호 넣기"}, windows, coords=())
+    said, _ = _check({"type": "paste", "name": "주문번호 추가"}, windows, coords=())
     assert windows.probes == [200], windows.probes
     assert "erp.exe" in _blocked_notes(said)[0]
 

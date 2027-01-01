@@ -50,7 +50,7 @@ const CODEX_ON = { label: 'Codex 앱', running: true };
     c.notify = async (msg) => { notes.push(msg); }; c.showToast = () => {}; c.renderAgentConnections = () => {};
     c.loadAgentConnections = async () => {};
     await c.restartAiApp('claude');
-    assert(asked.includes('트레이') && asked.includes('터미널'), '무엇이 멈추고 무엇은 안 건드리는지 먼저 알려야 합니다.');
+    assert(asked.includes('트레이') && asked.includes('터미널'), '무엇이 정지하고 무엇은 변경하지 않는지 먼저 알려야 합니다.');
     assert.strictEqual(posted.length, 0);
 
     // 4) 다시 켠 뒤 새 신호가 오면 "연결됐습니다", 옛 신호뿐이면 그렇다고 말하지 않는다.
@@ -66,7 +66,7 @@ const CODEX_ON = { label: 'Codex 앱', running: true };
     await c.restartAiApp('claude');
     assert.deepStrictEqual(posted, ['settings/agent-connections/claude/restart-app']);
     assert(notes.at(-1).includes('✅') && notes.at(-1).includes('연결됐습니다'), notes.at(-1));
-    assert.strictEqual(c._agentRestarting, null, '끝나면 단추를 다시 보일 수 있어야 합니다.');
+    assert.strictEqual(c._agentRestarting, null, '끝나면 버튼을 다시 보일 수 있어야 합니다.');
 
     c.loadAgentConnections = async () => {            // 다시 켜기 전의 옛 신호(10분 전)만 있다
         c._agentConnectionData = [{ client_id: 'claude', configured: true, state: 'available', bridge_online: true,
@@ -123,7 +123,7 @@ const CODEX_ON = { label: 'Codex 앱', running: true };
     assert.deepStrictEqual(posted, ['settings/agent-tool-profile', 'settings/agent-connections/claude/restart-app']);
 
     // 9) 도움말에 창 닫기로는 안 꺼진다는 것과 단추, Codex, Claude Code 안내가 있다.
-    assert(html.includes('Claude Desktop은 창의 X를 눌러도 꺼지지 않고') && html.includes('<span class="ui-icon ui-icon-refresh" aria-hidden="true"></span> Claude Desktop 다시 시작'));
+    assert(html.includes('Claude Desktop과 Codex 앱은 창의 X를 눌러도 종료되지 않고') && html.includes('<span class="ui-icon ui-icon-refresh" aria-hidden="true"></span> Claude Desktop 다시 시작'));
     assert(html.includes('Codex 앱') && html.includes('연결 키 재발급') && html.includes('<code>/exit</code>'));
     console.log('ai app restart ui ok');
 })().catch(err => { console.error(err); process.exit(1); });

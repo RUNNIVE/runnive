@@ -216,6 +216,6 @@ def test_만들_수_없는_매크로는_서버_오류가_아니라_안내로_돌
     from backend.simple_workflows import SimpleWorkflowCompileError
 
     def boom():
-        raise SimpleWorkflowCompileError([{"path": "inputs.x", "message": "쓰지 않는 입력입니다"}])
+        raise SimpleWorkflowCompileError([{"path": "inputs.x", "message": "사용하지 않는 입력입니다"}])
     out = server._cu_call(boom)
-    assert out["status"] == "error" and out["code"] == "compile_failed" and "쓰지 않는 입력" in out["message"]
+    assert out["status"] == "error" and out["code"] == "compile_failed" and "사용하지 않는 입력" in out["message"]

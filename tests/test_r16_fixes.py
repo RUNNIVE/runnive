@@ -23,6 +23,6 @@ def test_stop_keys_text_follows_extra_stop_hotkey(monkeypatch):
 
 def test_hotkey_run_messages_use_piano_icon_and_stop_keys():
     src = open(server.__file__, encoding="utf-8").read()
-    assert 'f"🎹 단축키로 시작했습니다: {name} — 멈추려면 {stop_keys} 또는 ■ 정지"' in src
+    assert 'f"🎹 단축키로 시작했습니다: {name} — 정지하려면 {stop_keys} 또는 ■ 정지"' in src
     assert '"⌨ 단축키로 시작했습니다' not in src and '"⌨ 단축키 실행"' not in src
-    assert "■ 정지({_stop_keys_text()})로 멈춘 뒤 시작하세요." in src
+    assert "■ 정지({_stop_keys_text()})로 정지한 뒤 시작하세요." in src

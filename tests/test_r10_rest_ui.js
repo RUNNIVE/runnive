@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 ORNel
 // SPDX-License-Identifier: GPL-3.0-only
 // 처음 쓰는 사람 시험 10차(2026-11-22)에서 남겨 둔 셋의 화면 쪽.
-// ⏰ 정해진 시각마다 실행 창, 🧪 검사의 참고(ℹ) 줄, 알림 창 📱 기본값(연결돼 있을 때만 켜짐), 시간 조건 대기의 감지 기준 설명.
+// ⏰ 예약 실행 창, 🧪 검사의 참고(ℹ) 줄, 알림 창 📱 기본값(연결돼 있을 때만 켜짐), 시간 조건 대기의 감지 기준 설명.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -33,8 +33,8 @@ vm.runInContext(`${source.slice(source.indexOf('const HTML_ESCAPE_MAP'), source.
 const c = Object.create(context.ApiClient.prototype);
 
 (async () => {
-    // ── ⏰ 정해진 시각마다 실행 ──
-    assert(html.includes('onclick="api.openQuickScheduleModal()"'), '홈 알림·조건에 단추');
+    // ── ⏰ 예약 실행 ──
+    assert(html.includes('onclick="api.openQuickScheduleModal()"'), '홈 알림·조건에 버튼');
     assert(html.includes('id="quick-schedule-modal"') && html.includes('id="qs-signin"'));
     c.appState = { conditions: [], global_sequence: [{ type: 'cycle', cycle_index: 0 }], cycles: [{ name: 'a', actions: [] }] };
     c.get = async url => (url === 'settings/start-at-signin' ? { enabled: false } : {});
@@ -77,7 +77,7 @@ const c = Object.create(context.ApiClient.prototype);
     assert.deepStrictEqual(JSON.parse(JSON.stringify(c.readQuickScheduleDays())), [5, 6]);
 
     // ── 🧪 검사의 참고 줄은 '확인해 볼 것'으로 세지 않는다 ──
-    c.post = async () => ({ status: 'ok', warnings: [], info: ['전체 반복이 무한이고 ⏰ 평일 09:00 기다리기가 있어'] });
+    c.post = async () => ({ status: 'ok', warnings: [], info: ['전체 반복이 무한이고 ⏰ 평일 09:00 대기가 있어'] });
     await c.checkMacro();
     assert(notified.startsWith('찾은 실수가 없습니다') && notified.includes('ℹ 전체 반복이 무한'), notified);
 
@@ -106,6 +106,6 @@ const c = Object.create(context.ApiClient.prototype);
     assert.strictEqual(get('nt-remote').checked, false, '예전 액션은 저장된 값 그대로');
 
     // ── 시간 조건 대기의 감지 기준 설명 ──
-    assert(source.includes("⏰ 시간 조건은 정한 시각이 되면 맞습니다"));
+    assert(source.includes("⏰ 시간 조건은 지정한 시각이 되면 감지됩니다"));
     console.log('r10 rest ui tests passed');
 })().catch(e => { console.error(e); process.exit(1); });

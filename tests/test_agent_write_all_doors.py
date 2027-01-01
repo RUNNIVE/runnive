@@ -64,7 +64,7 @@ def test_조건_추가는_허락_전까지_파일을_안_바꾼다(env):
     assert _fingerprint(store) == before
     pending = server.agent_write_approvals.pending()
     assert pending["summary"]["kind"] == "condition"
-    assert pending["summary"]["diff"], "허락 창에 무엇이 추가되는지 보여야 한다"
+    assert pending["summary"]["diff"], "승인 창에 무엇이 추가되는지 보여야 한다"
     done = server.agent_write_approvals.answer(pending["request_id"], True)
     assert done["status"] == "applied" and done["result"]["condition_name"] == "AI 조건"
     assert any(c["name"] == "AI 조건" for c in store.get_data("t.ams")["data"]["conditions"])

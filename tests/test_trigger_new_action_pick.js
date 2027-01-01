@@ -28,21 +28,21 @@ for (const sel of ['trigger-sequence-action', 'trigger-nd-sequence-action', 'tri
     assert(after.includes('＋ 새 액션 만들기'), sel);
 }
 const pickStart = html.indexOf('<div id="new-action-pick-modal"');
-assert(pickStart > html.indexOf('<div id="cycle-trigger-modal"'), '종류 고르기 창은 트리거 창보다 뒤(위)에 있어야 한다');
+assert(pickStart > html.indexOf('<div id="cycle-trigger-modal"'), '종류 선택 창은 트리거 창보다 뒤(위)에 있어야 한다');
 const pickHtml = html.slice(pickStart, html.indexOf('</body>'));
 const tiles = [...pickHtml.matchAll(/api\.startNewActionForPicker\('([a-z_]+)'\)/g)].map(m => m[1]);
-assert(pickHtml.includes('실행 순서에 넣지 않고'), '고르기 창이 실행 순서에 안 넣는다고 말하지 않는다');
-assert(pickHtml.includes('class="btn btn-secondary" onclick="api.closeNewActionPicker()">취소'), '고르기 창 취소');
+assert(pickHtml.includes('실행 순서에 추가하지 않고'), '선택 창이 실행 순서에 추가하지 않은다고 말하지 않는다');
+assert(pickHtml.includes('class="btn btn-secondary" onclick="api.closeNewActionPicker()">취소'), '선택 창 취소');
 assert(/<button class="btn btn-ghost" data-pick-hide onclick="api\.startKeyCaptureFromEntry\(\)">/.test(html),
-    '키를 직접 눌러 잡는 길(엔진이 사이클에 넣는다)을 고르기 모드에서 감추지 않는다');
-assert(/#new-action-pick-modal, \.modal-overlay\.over-editor \{ z-index: 1010; \}/.test(css), '만들기 창이 트리거 창 위에 뜨지 않는다');
+    '키를 직접 눌러 입력하는 길(엔진이 사이클에 추가한다)을 선택 모드에서 감추지 않는다');
+assert(/#new-action-pick-modal, \.modal-overlay\.over-editor \{ z-index: 1010; \}/.test(css), '만들기 창이 트리거 창 위에 표시되지 않는다');
 // 도움말
 const helpCycle = html.slice(html.indexOf('id="help-cycle-pane"'), html.indexOf('id="help-condition-pane"'));
-assert(helpCycle.includes('＋ 새 액션 만들기') && helpCycle.includes('만들어서 고르기') && helpCycle.includes('사이클(실행 순서)에 넣지 않으므로'));
+assert(helpCycle.includes('＋ 새 액션 만들기') && helpCycle.includes('자동으로 선택') && helpCycle.includes('트리거에서만 실행됩니다'));
 const helpGlobal = html.slice(html.indexOf('id="help-global-pane"'), html.indexOf('id="help-relay-pane"'));
-assert(helpGlobal.includes('＋ 새 액션 만들기'));
+assert(helpGlobal.includes('액션 하나') && helpCycle.includes('클릭·드래그처럼 화면에서 위치를 지정하는 액션은 홈에서 만든 뒤 선택합니다'));
 const helpStart = html.slice(html.indexOf('id="help-start-pane"'), html.indexOf('id="help-home-pane"'));
-assert(helpStart.includes('＋ 새 액션 만들기') && helpStart.includes('새 액션을 목록에 넣기'));
+assert(helpStart.includes('＋ 새 액션 만들기') && helpStart.includes('새 액션을 목록에 추가'));
 
 // ── 가짜 문서 ─────────────────────────────────────────────────────────────
 const elements = {};
@@ -124,8 +124,8 @@ vm.runInContext(`${classSrc}\n${guardSrc}\nthis.ApiClient = ApiClient; this.clos
 // 고르기 종류 = 서버의 action/create_* 전부(새 만들기 길이 생기면 여기서도 고를 수 있어야 한다)
 const kinds = Object.keys(context.ApiClient.PICK_NEW_ACTION_KINDS);
 const createPaths = [...new Set([...source.matchAll(/this\.post\('action\/create_([a-z_]+)'/g)].map(m => m[1]))];
-assert.deepStrictEqual([...kinds].sort(), [...createPaths].sort(), '고르기 종류와 만들기 길이 어긋난다');
-assert.deepStrictEqual([...tiles].sort(), [...kinds].sort(), '고르기 창의 단추와 종류가 어긋난다');
+assert.deepStrictEqual([...kinds].sort(), [...createPaths].sort(), '선택 종류와 만들기 길이 어긋난다');
+assert.deepStrictEqual([...tiles].sort(), [...kinds].sort(), '선택 창의 버튼과 종류가 어긋난다');
 for (const k of kinds) {
     const spec = context.ApiClient.PICK_NEW_ACTION_KINDS[k];
     assert(typeof context.ApiClient.prototype[spec.open] === 'function', `${k}: ${spec.open}이 없다`);
@@ -174,21 +174,21 @@ const tick = () => new Promise(r => setTimeout(r, 5));
         const opener = { focus() { this.f = (this.f || 0) + 1; } };
         context.document.activeElement = opener;
         c.openNewActionPicker('trigger-nd-sequence-action');
-        assert.strictEqual(get('new-action-pick-modal').style.display, 'flex', '종류 고르기 창이 안 뜬다');
+        assert.strictEqual(get('new-action-pick-modal').style.display, 'flex', '종류 선택 창이 표시되지 않는다');
         await c.startNewActionForPicker('notify');
         assert.strictEqual(get('new-action-pick-modal').style.display, 'none');
-        assert.strictEqual(get('notify-modal').style.display, 'flex', '알림 만들기 창이 안 뜬다');
+        assert.strictEqual(get('notify-modal').style.display, 'flex', '알림 만들기 창이 표시되지 않는다');
         assert(get('notify-modal').classList.contains('over-editor'), '만들기 창이 트리거 창 위로 안 올라온다');
-        assert.strictEqual(okBtns['notify-modal'].innerText, '만들어서 고르기');
+        assert.strictEqual(okBtns['notify-modal'].innerText, '만들어서 선택');
         assert.strictEqual(get('cycle-trigger-modal').style.display, 'flex', '트리거 창이 닫혔다');
 
         // 만들기 창의 저장(saveNotify)이 보내는 요청 - 실제 post를 지난다
         fetchReply = { status: 'created', action_id: 'n1' };
-        const res = await c.post('action/create_notify', { cycle_index: 0, message: '46이 없어요' });
+        const res = await c.post('action/create_notify', { cycle_index: 0, message: '46이 없습니다' });
         assert.strictEqual(res.action_id, 'n1');
-        assert.strictEqual(fetches.at(-1).body.place, false, '사이클에 넣지 않으라는 표시가 요청에 없다');
-        assert.strictEqual(fetches.at(-1).body.message, '46이 없어요');
-        assert(!fetches.some(f => f.url.endsWith('actions/placement')), '홈의 스위치를 건드렸다');
+        assert.strictEqual(fetches.at(-1).body.place, false, '사이클에 추가하지 않으라는 표시가 요청에 없다');
+        assert.strictEqual(fetches.at(-1).body.message, '46이 없습니다');
+        assert(!fetches.some(f => f.url.endsWith('actions/placement')), '홈의 스위치를 변경했다');
 
         // 저장 성공 → 만들기 창이 닫힌다 → 트리거 창으로 돌아온다
         c.appState.actions.n1 = { id: 'n1', name: '알림 B', type: 'notify' };
@@ -196,20 +196,20 @@ const tick = () => new Promise(r => setTimeout(r, 5));
         fireObservers(get('notify-modal'));
         await tick();
         assert.strictEqual(c.stateLoads, 1);
-        assert.strictEqual(get('trigger-nd-sequence-action').value, 'n1', '만든 액션이 아니면 목록에서 안 골라졌다');
-        assert.strictEqual(get('trigger-sequence-action').value, 'a1', '맞으면 목록이 바뀌었다');
+        assert.strictEqual(get('trigger-nd-sequence-action').value, 'n1', '만든 액션이 아니면 목록에서 안 선택됐다');
+        assert.strictEqual(get('trigger-sequence-action').value, 'a1', '맞으면 목록이 변경됐다');
         assert(get('trigger-sequence-action').options.some(o => o.value === 'n1'), '맞으면 목록에도 새 액션이 보여야 한다');
-        assert.strictEqual(get('trigger-after').value, 'sequence', '저장 전 칸이 바뀌었다');
-        assert.strictEqual(get('trigger-timeout').value, '7', '저장 전 칸이 바뀌었다');
+        assert.strictEqual(get('trigger-after').value, 'sequence', '저장 전 칸이 변경됐다');
+        assert.strictEqual(get('trigger-timeout').value, '7', '저장 전 칸이 변경됐다');
         assert.strictEqual(get('cycle-trigger-modal').style.display, 'flex', '트리거 창이 닫혔다');
         assert(!get('notify-modal').classList.contains('over-editor'));
         assert.strictEqual(c._pickNewAction, null);
-        assert(c.toasts.at(-1).includes('목록 줄로는 넣지 않고'), c.toasts.at(-1));
+        assert(c.toasts.at(-1).includes('액션 목록에는 추가하지 않고'), c.toasts.at(-1));
 
         // 고르기가 끝난 뒤의 만들기는 평소대로(넣기 표시 없음)
         fetchReply = { status: 'created', action_id: 'n2' };
         await c.post('action/create_notify', { cycle_index: 0, message: '평소' });
-        assert(!('place' in fetches.at(-1).body), '고르기가 끝났는데도 사이클에 안 넣는다');
+        assert(!('place' in fetches.at(-1).body), '선택이 끝났는데도 사이클에 추가하지 않은다');
     }
 
     // ── B2. 맞으면 쪽·전체 실행 트리거 쪽도 같은 길 ──────────────────────────────
@@ -219,7 +219,7 @@ const tick = () => new Promise(r => setTimeout(r, 5));
         c.openNewActionPicker('trigger-sequence-action');
         await c.startNewActionForPicker('notify');
         fetchReply = { status: 'created', action_id: 'n3' };
-        await c.post('action/create_notify', { cycle_index: 0, message: '46이 보여요' });
+        await c.post('action/create_notify', { cycle_index: 0, message: '46이 보입니다' });
         assert.strictEqual(fetches.at(-1).body.place, false);
         c.appState.actions.n3 = { id: 'n3', name: '알림 A2', type: 'notify' };
         get('notify-modal').style.display = 'none';
@@ -244,28 +244,28 @@ const tick = () => new Promise(r => setTimeout(r, 5));
         c.openNewActionPicker('trigger-nd-sequence-action');
         c.closeNewActionPicker();
         assert.strictEqual(get('new-action-pick-modal').style.display, 'none');
-        assert.strictEqual(opener.f, 1, '누른 단추로 돌아가지 않는다');
+        assert.strictEqual(opener.f, 1, '누른 버튼으로 돌아가지 않는다');
         // 종류(키보드)를 고른 뒤 만들기 창에서 취소
         c.openNewActionPicker('trigger-nd-sequence-action');
         await c.startNewActionForPicker('key');
-        assert.strictEqual(pickHides['key-entry-modal'][0].style.display, 'none', '직접 눌러서 잡기가 보인다');
-        assert.strictEqual(okBtns['key-entry-modal'].innerText, '만들어서 고르기');
+        assert.strictEqual(pickHides['key-entry-modal'][0].style.display, 'none', '키를 직접 눌러 입력가 보인다');
+        assert.strictEqual(okBtns['key-entry-modal'].innerText, '만들어서 선택');
         get('key-entry-modal').style.display = 'none';
         fireObservers(get('key-entry-modal'));
         await tick();
-        assert.strictEqual(fetches.length, before, '취소했는데 요청을 보냈다');
+        assert.strictEqual(fetches.length, before, '취소했는데 요청을 전송했다');
         assert.strictEqual(c.stateLoads, 0);
         assert.strictEqual(get('trigger-nd-sequence-action').value, 'a1');
         assert.strictEqual(get('trigger-timeout').value, '7');
         assert.strictEqual(get('cycle-trigger-modal').style.display, 'flex', '취소했더니 트리거 창이 닫혔다');
-        assert.strictEqual(pickHides['key-entry-modal'][0].style.display, '', '직접 눌러서 잡기가 다시 안 보인다');
+        assert.strictEqual(pickHides['key-entry-modal'][0].style.display, '', '키를 직접 눌러 입력가 다시 안 보인다');
         assert(!get('key-entry-modal').classList.contains('over-editor'));
         assert.strictEqual(c._pickNewAction, null);
         assert.strictEqual(opener.f, 2);
         // 만들기가 실패하면(창이 그대로) 고르기 상태도 그대로 - 사이클에 안 넣는 표시가 유지된다
         c.openNewActionPicker('trigger-nd-sequence-action');
         await c.startNewActionForPicker('notify');
-        fetchReply = { status: 'error', message: '보낼 문구' };
+        fetchReply = { status: 'error', message: '전송할 문구' };
         await c.post('action/create_notify', { cycle_index: 0, message: '' });
         assert.strictEqual(fetches.at(-1).body.place, false);
         assert.strictEqual(c._pickNewAction.createdId, null);
@@ -281,7 +281,7 @@ const tick = () => new Promise(r => setTimeout(r, 5));
         fillEditor(c);
         c.openNewActionPicker('trigger-nd-sequence-action');
         assert(context.closeTopModalOnEscape());
-        assert.strictEqual(get('new-action-pick-modal').style.display, 'none', 'ESC가 고르기 창을 닫지 않는다');
+        assert.strictEqual(get('new-action-pick-modal').style.display, 'none', 'ESC가 선택 창을 닫지 않는다');
         assert.strictEqual(get('cycle-trigger-modal').style.display, 'flex');
         c.openNewActionPicker('trigger-nd-sequence-action');
         await c.startNewActionForPicker('notify');

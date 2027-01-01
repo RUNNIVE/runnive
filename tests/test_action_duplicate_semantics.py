@@ -29,7 +29,7 @@ def _engine():
     e = MacroEngine()
     e.actions = {
         "a1": {"id": "a1", "type": "single", "name": "로그인 클릭 001", "coords": [[10, 20]],
-               "memo": "로그인 화면이 바뀌면 다시 찍기",
+               "memo": "로그인 화면이 변경되면 다시 지정",
                "retry_enabled": True, "retry_cond_index": 0, "retry_max": 2},
         "a2": {"id": "a2", "type": "key_down", "name": "엔터", "key": "enter"},
         "a3": {"id": "a3", "type": "single", "name": "미사용", "coords": [[1, 1]]},

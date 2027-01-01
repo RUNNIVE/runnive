@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ORNel
 # SPDX-License-Identifier: GPL-3.0-only
-"""📸 화면 저장 · 🔔 알림 보내기.
+"""📸 화면 저장 · 🔔 알림 전송.
 
 둘 다 **오래 걸리는 자동화**를 위한 것이다. 밤새 돌려놓고 아침에 확인할 때, 어디서
 무엇을 했는지 남아 있어야 하고 끝났는지 알려줘야 한다.
@@ -61,8 +61,8 @@ def test_화면을_파일로_남긴다():
     _with_fake_screen(engine)
     try:
         engine._save_screenshot({"type": "screenshot", "name": "증거",
-                                 "path": "${폴더}/찍은것.png"})
-        assert os.path.exists(os.path.join(folder, "찍은것.png"))
+                                 "path": "${폴더}/캡처한것.png"})
+        assert os.path.exists(os.path.join(folder, "캡처한것.png"))
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -75,8 +75,8 @@ def test_경로의_시각_형식이_펼쳐진다():
     _with_fake_screen(engine)
     try:
         engine._save_screenshot({"type": "screenshot", "name": "증거",
-                                 "path": "${폴더}/%Y년.png", "var_name": "찍은경로"})
-        saved = engine.variables["찍은경로"]
+                                 "path": "${폴더}/%Y년.png", "var_name": "캡처한경로"})
+        saved = engine.variables["캡처한경로"]
         assert "%Y" not in saved, saved
         assert "년.png" in saved and os.path.exists(saved)
     finally:
@@ -145,7 +145,7 @@ def test_연결된_창이_없으면_화면_전체로_바꾸지_않는다():
     try:
         engine._save_screenshot({"type": "screenshot", "name": "창만",
                                  "path": "${폴더}/창.png", "area": "window"})
-        assert not os.path.exists(os.path.join(folder, "창.png")), "엉뚱한 것을 찍었다"
+        assert not os.path.exists(os.path.join(folder, "창.png")), "다른 것을 캡처했다"
         assert any("연결된 창이 없습니다" in m for m in seen), seen
     finally:
         shutil.rmtree(folder, ignore_errors=True)
@@ -182,7 +182,7 @@ def test_리허설에서는_저장하지_않는다():
     assert "리허설에서는 저장하지 않습니다" in label, label
 
 
-# ── 🔔 알림 보내기 ──────────────────────────────────────────────────────
+# ── 🔔 알림 전송 ──────────────────────────────────────────────────────
 def test_원하는_문구로_보낸다():
     engine = _engine(개수=3.0)
     sent = []
@@ -241,13 +241,13 @@ def test_리허설에서는_보내지_않는다():
     engine = _engine()
     label = engine._describe_action_for_dry_run(
         {"type": "notify", "message": "끝났습니다", "name": "완료알림"})
-    assert "리허설에서는 보내지 않습니다" in label, label
+    assert "리허설에서는 전송하지 않습니다" in label, label
 
 
 # ── 스크립트 왕복 ───────────────────────────────────────────────────────
 SRC = '''
 cycle "긴작업":
-    screenshot "증거" "C:\\\\기록\\\\%Y-%m-%d.png" into="찍은경로"
+    screenshot "증거" "C:\\\\기록\\\\%Y-%m-%d.png" into="캡처한경로"
     screenshot "표만" "C:\\\\기록\\\\표.png" area=region regions [(100,200,800,600)]
     notify "완료" "보고서 ${개수}건 완료" screenshot sound
     notify "기록만" "3단계 통과" remote=false
@@ -270,7 +270,7 @@ def test_스크립트로_읽힌다():
     data = script_format.parse_script(SRC, assets_dir=None)
     acts = {a["name"]: a for a in data["actions"].values()}
     assert acts["증거"]["path"] == "C:\\기록\\%Y-%m-%d.png"
-    assert acts["증거"]["var_name"] == "찍은경로"
+    assert acts["증거"]["var_name"] == "캡처한경로"
     assert acts["표만"]["area"] == "region"
     assert acts["표만"]["search_regions"] == [[100, 200, 800, 600]]
     assert acts["완료"]["message"] == "보고서 ${개수}건 완료"

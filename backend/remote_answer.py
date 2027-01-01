@@ -180,27 +180,27 @@ class TelegramAnswerer:
                         if secrets.compare_digest(t.encode("utf-8"), token.encode("utf-8"))), None)
         current = self._current_run()
         if key is None or key != current:
-            reply("이미 끝난 실행입니다. 지금 도는 실행의 알림에 있는 버튼을 누르세요.")
+            reply("이미 끝난 실행입니다. 지금 진행 중인 실행의 알림에 있는 버튼을 누르세요.")
             return
         try:
             self.stop_run()
         except Exception as exc:
-            reply(f"멈추지 못했습니다: {exc}")
+            reply(f"정지하지 못했습니다: {exc}")
             return
         with self._stop_lock:
             self._stop_tokens = {t: k for t, k in self._stop_tokens.items() if k != key}
-        reply("정지를 보냈습니다.")
+        reply("정지를 요청했습니다.")
         message = query.get("message") or {}
         from . import outbound_log      # 📤 밖으로 보낸 기록 - 짧은 확인 글도 남긴다(2026-11-23 자리 조사에서 빠져 있었다)
         try:
-            self.call(cfg["token"], "sendMessage", {"chat_id": cfg["chat_id"], "text": tr("⏹ 텔레그램에서 실행을 멈췄습니다."),
+            self.call(cfg["token"], "sendMessage", {"chat_id": cfg["chat_id"], "text": tr("⏹ 텔레그램에서 실행을 정지했습니다."),
                                                     "reply_to_message_id": message.get("message_id")})
             outbound_log.record("Telegram", "원격 정지 확인", ok=True)
         except RemoteError:
             outbound_log.record("Telegram", "원격 정지 확인", ok=False)
         if self.log:
             try:
-                self.log("⏹ 텔레그램에서 실행을 멈췄습니다(원격 정지).")
+                self.log("⏹ 텔레그램에서 실행을 정지했습니다(원격 정지).")
             except Exception:
                 pass
 
@@ -234,7 +234,7 @@ class TelegramAnswerer:
             self._sent.clear()          # 껐다 - 더 받지 않는다(남은 버튼을 눌러도 표가 없어 답이 되지 않는다)
             return False
         for rid in [r for r in self._sent if not self.desk.is_pending(r)]:
-            self._close(cfg, rid, "이 질문은 끝났습니다(앱에서 답했거나 실행이 멈췄습니다).")
+            self._close(cfg, rid, "이 질문은 끝났습니다(앱에서 답했거나 실행이 정지했습니다).")
         pending = self.desk.pending()
         if pending and pending["request_id"] not in self._sent:
             self._send(cfg, pending)
@@ -256,13 +256,13 @@ class TelegramAnswerer:
         stop_button = self._stop_button()
         if stop_button is not None:
             keyboard.append([stop_button])
-        else:
-            tail = "이 질문은 버튼으로 답할 수 없습니다(숫자·글자 답이거나 후보가 많음). RUNNIVE 앱에서 답하세요."
+        if not options:
+            tail = "이 질문은 버튼으로 답할 수 없습니다(숫자·텍스트 답이거나 후보가 많음). RUNNIVE 앱에서 답하세요."
         if excluded:
-            tail += f" ('{', '.join(excluded)}'은(는) PC 앞에서만 고를 수 있습니다.)"
+            tail += f" ('{', '.join(excluded)}'은(는) PC 앞에서만 선택할 수 있습니다.)"
         title = pending.get("condition_name") or tr("판단")
         # 머리·끝 안내만 옮긴다 - 가운데 질문은 사용자가 쓴 글이다.
-        text = str(self.scrub(f"{tr('❓ RUNNIVE가 묻습니다 — ' + title)}\n{pending.get('prompt') or ''}\n\n{tr(tail)}"))
+        text = str(self.scrub(f"{tr('❓ RUNNIVE의 질문 — ' + title)}\n{pending.get('prompt') or ''}\n\n{tr(tail)}"))
         params: Dict[str, Any] = {"chat_id": cfg["chat_id"]}
         if keyboard:
             params["reply_markup"] = json.dumps({"inline_keyboard": keyboard}, ensure_ascii=False)
@@ -275,7 +275,7 @@ class TelegramAnswerer:
             else:
                 result = self.call(cfg["token"], "sendMessage", dict(params, text=text[:4096]))
         except RemoteError as exc:
-            self._report(f"📱 텔레그램으로 질문을 보내지 못했습니다: {exc}")
+            self._report(f"📱 텔레그램으로 질문을 전송하지 못했습니다: {exc}")
             self._sent[rid] = {"token": None, "message_id": None, "options": []}    # 같은 질문을 되풀이해 보내지 않는다
             return
         self._last_error = ""
@@ -309,7 +309,7 @@ class TelegramAnswerer:
         try:
             updates = self.call(cfg["token"], "getUpdates", params, timeout=POLL_SECONDS + 10) or []
         except RemoteError as exc:
-            hint = " (이 봇에 웹훅이 걸려 있거나 다른 프로그램이 같은 봇으로 받고 있으면 쓸 수 없습니다)" \
+            hint = " (이 봇에 웹훅이 설정돼 있거나 다른 프로그램이 같은 봇으로 받고 있으면 사용할 수 없습니다)" \
                 if "onflict" in str(exc) else ""
             self._report(f"📱 텔레그램 답을 받지 못했습니다: {exc}{hint}")
             self._stop.wait(5)
@@ -353,7 +353,7 @@ class TelegramAnswerer:
         item = self._sent[found]
         try:
             if parts[2] == CANNOT:
-                self.desk.answer(found, cannot_decide=True, message="텔레그램에서 '판단 못 함'을 골랐습니다")
+                self.desk.answer(found, cannot_decide=True, message="텔레그램에서 '판단 못 함'을 선택했습니다")
                 label = "판단 못 함"
             else:
                 value, label = item["options"][int(parts[2])]
@@ -363,9 +363,9 @@ class TelegramAnswerer:
             return
         except JudgmentDeskError as exc:
             reply(exc.message)
-            self._close(cfg, found, f"답을 넘기지 못했습니다: {exc.message}")
+            self._close(cfg, found, f"답을 전달하지 못했습니다: {exc.message}")
             return
-        reply("답을 보냈습니다.")
+        reply("답을 전송했습니다.")
         self._close(cfg, found, f"✅ '{label}'(으)로 답했습니다.")
         if self.log:
             try:

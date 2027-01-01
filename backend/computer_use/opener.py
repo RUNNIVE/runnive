@@ -16,10 +16,9 @@ from collections import OrderedDict
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import analysis as an
+from . import antigravity_db
 from . import labels, overlay
-from .ir import media
-from .ir.claude import ClaudeAdapter
-from .ir.codex import CodexAdapter
+from .ir import ADAPTERS, make_adapter, media
 from .ir.model import IR_VERSION, TraceIR
 from .scanner import HUGE_LINE, open_source, source_size
 from .sources import CodexSource
@@ -32,8 +31,7 @@ CACHE_TTL = 600.0
 
 
 def versions(provider: str) -> Dict[str, int]:
-    adapter = ClaudeAdapter if provider == "claude_code" else CodexAdapter
-    return {"ir": IR_VERSION, "parser": adapter.version, "segmenter": an.SEGMENTER_VERSION,
+    return {"ir": IR_VERSION, "parser": ADAPTERS[provider].version, "segmenter": an.SEGMENTER_VERSION,
             "labeler": labels.LABELER_VERSION}
 
 
@@ -134,6 +132,9 @@ class RecordOpener:
         sig = []
         for path, _role in paths:
             try:
+                if path.lower().endswith(".db"):
+                    sig.append((path, antigravity_db.stamp(path)))
+                    continue
                 st = os.stat(path)
                 sig.append((path, st.st_size, st.st_mtime_ns))
             except OSError:
@@ -145,7 +146,8 @@ class RecordOpener:
         """IR + 자동 분석(덮개 전). 같은 원본이면 메모리 것을 다시 쓴다."""
         rid = entry["record_id"]
         paths, role = self._sources(entry)
-        sig = (self._signature(paths), tuple(sorted(versions(entry["provider"]).items())))
+        show_work = bool((rec.get("overlay") or {}).get("show_work"))       # 명령·파일만 한 요청도 작업으로
+        sig = (self._signature(paths), tuple(sorted(versions(entry["provider"]).items())), show_work)
         with self.lock:
             hit = self.cache.get(rid)
             if hit and hit["sig"] == sig:
@@ -161,7 +163,7 @@ class RecordOpener:
                 cursors = cursors()      # 메모리에 분석이 있으면 커서 파일을 읽지 않는다(검토·근거 요청마다 읽던 것)
             read_bytes += self._read_file(ir, entry, path, src_role, rec, cursors, budget)
         self._drop_copies(ir, entry, owners, role)
-        result = an.analyze(ir)
+        result = an.analyze(ir, include_work=True if show_work else None)
         holder = {"sig": sig, "ir": ir, "analysis": result, "used": time.monotonic(),
                   "analyzed_at": self.clock(), "source_role": role, "partial": budget["partial"],
                   "stats": dict(ir.stats, bytes_read=read_bytes, ms=int((time.monotonic() - started) * 1000),
@@ -175,6 +177,18 @@ class RecordOpener:
 
     def _read_file(self, ir, entry, path, role, rec, cursors, budget) -> int:
         provider = entry["provider"]
+        if provider == "antigravity":
+            reader = antigravity_db.Steps(path, antigravity_db.stamp(path))
+            adapter = make_adapter(provider, ir)
+            try:
+                for row in reader.rows:
+                    ir.stats["lines"] += 1
+                    idx = row["idx"]
+                    adapter.feed(row, path, idx, idx + 1)
+                adapter.finish()
+            finally:
+                reader.rows.close()
+            return reader.used
         size = source_size(path)
         cursor = (cursors.get("files") or {}).get(path) or {}
         spans = None
@@ -191,9 +205,9 @@ class RecordOpener:
         with open_source(path) as handle:
             identity = None
             if provider == "codex":
-                identity = CodexSource().identify(handle.readline(HUGE_LINE))
+                identity = CodexSource().identify(handle.readline(HUGE_LINE), for_open=True)
                 handle.seek(0)
-            adapter = ClaudeAdapter(ir) if provider == "claude_code" else CodexAdapter(ir, identity)
+            adapter = make_adapter(provider, ir, identity)
             if provider == "codex" and role == "copy":
                 # 사본 파일에서 부모 기록을 열 때: fork 규칙이 사본 줄을 못 가른 경우(새 시각으로 복사)도 있으니
                 # 그 파일 세션의 줄도 받고, 아래 _drop_copies가 호출 번호 주인으로 턴을 고른다.
@@ -206,7 +220,7 @@ class RecordOpener:
             except ValueError:
                 handle.seek(0)
                 budget["left"] = left_before
-                fresh = ClaudeAdapter(ir) if provider == "claude_code" else CodexAdapter(ir, identity)
+                fresh = make_adapter(provider, ir, identity)
                 ir.__init__(ir.record_id, ir.provider, ir.session_id)
                 self._feed(fresh, _iter_whole(handle, budget), path, ir)
                 adapter = fresh
@@ -268,7 +282,7 @@ def public_task(task: dict) -> Dict[str, Any]:
     return {k: task.get(k) for k in ("id", "number", "turn_index", "name", "name_source", "auto_name", "app",
                                      "core_count", "folded_count", "folded_counts", "outcome", "repeat", "human",
                                      "external", "irreversible", "start", "end", "unfolded", "surfaces")} | {
-        "first_step": task["steps"][0]["id"]}
+        "first_step": task["steps"][0]["id"], "last_step": task["steps"][-1]["id"]}
 
 
 def public_step(step: dict, values: List[str], first: bool) -> Dict[str, Any]:

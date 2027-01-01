@@ -27,19 +27,19 @@ def _engine():
 
 def test_멈추지_않은_실패는_세고_멈춘_실패는_안_센다():
     engine = _engine()
-    engine._record_failure("web_failed", "버튼을 못 찾음", outcome="계속 진행", action={"name": "보내기"})
+    engine._record_failure("web_failed", "버튼을 찾지 못함", outcome="계속 진행", action={"name": "전송"})
     engine._record_failure("window_not_found", "창 없음", outcome="이 액션을 건너뜀")
-    engine._record_failure("bound_window_not_target", "엉뚱한 창", outcome="매크로 정지")
+    engine._record_failure("bound_window_not_target", "다른 창", outcome="매크로 정지")
     summary = engine.run_issue_summary()
     assert summary["errors"] == 2 and summary["skips"] == 0
-    assert summary["items"][0]["action_name"] == "보내기"
-    assert "버튼을 못 찾음" in summary["items"][0]["why"]
+    assert summary["items"][0]["action_name"] == "전송"
+    assert "버튼을 찾지 못함" in summary["items"][0]["why"]
 
 
 def test_다시_시도를_고른_실패는_아직_세지_않는다():
     """다시 해서 되면 문제가 아니다 - 또 실패하면 그때의 기록(계속 진행·정지)이 센다."""
     engine = _engine()
-    engine._record_failure("web_failed", "버튼을 못 찾음", outcome=engine.ON_ERROR_OUTCOME["retry"])
+    engine._record_failure("web_failed", "버튼을 찾지 못함", outcome=engine.ON_ERROR_OUTCOME["retry"])
     assert engine.run_issue_summary()["errors"] == 0
 
 
@@ -58,7 +58,7 @@ def test_기다리기가_시간이_지나_넘어가면_센다():
     engine._evaluate_single_condition = lambda *a: False
     engine._interruptible_poll_sleep = lambda *a, **k: None
     engine._execute_trigger_block({"cond_index": 0, "timeout": 3, "timeout_unit": "s",
-                                   "not_detected_action": "skip", "name": "저장 기다리기"})
+                                   "not_detected_action": "skip", "name": "저장 대기"})
     summary = engine.run_issue_summary()
     assert summary["skips"] == 1 and summary["errors"] == 0
     assert "저장되었습니다" in summary["items"][0]["why"] and "넘어갔습니다" in summary["items"][0]["why"]
@@ -78,8 +78,8 @@ def test_일지는_문제_수를_남기고_주간_요약이_센다():
     tmp = tempfile.mkdtemp(prefix="ornel_issues_")
     journal = RunJournal(tmp, clock=lambda: 1000.0)
     journal.begin("정산")
-    entry = journal.end("done", issues={"errors": 2, "skips": 1, "items": [{"why": "버튼을 못 찾음"}]})
-    assert entry["issues"] == {"errors": 2, "skips": 1, "first": "버튼을 못 찾음"}
+    entry = journal.end("done", issues={"errors": 2, "skips": 1, "items": [{"why": "버튼을 찾지 못함"}]})
+    assert entry["issues"] == {"errors": 2, "skips": 1, "first": "버튼을 찾지 못함"}
     journal.begin("깨끗")
     clean = journal.end("done", issues={"errors": 0, "skips": 0, "items": []})
     assert "issues" not in clean
@@ -108,11 +108,11 @@ def test_끝까지_돌았지만_문제가_있으면_상태줄에_남기고_오�
     monkeypatch.setattr(server, "_send_notify_alert",
                         lambda m, include_screenshot=None: sent.append((m, include_screenshot)))
     server._report_run_issues({}, {"errors": 0, "skips": 2, "items": [{"why": "안 나타남"}]})
-    assert said and "시간이 지나 넘어간 기다리기 2번" in said[-1]
-    assert sent == [], "건너뛰기만 있으면 알림은 보내지 않는다"
-    server._report_run_issues({}, {"errors": 1, "skips": 0, "items": [{"why": "버튼을 못 찾음"}]})
-    assert sent and sent[-1][1] is False, "끝난 뒤의 화면 사진은 붙이지 않는다"
-    assert "실패했지만 계속 간 액션 1번" in sent[-1][0]
+    assert said and "시간이 지나 건너뛴 대기 2번" in said[-1]
+    assert sent == [], "건너뛰기만 있으면 알림은 전송하지 않는다"
+    server._report_run_issues({}, {"errors": 1, "skips": 0, "items": [{"why": "버튼을 찾지 못함"}]})
+    assert sent and sent[-1][1] is False, "끝난 뒤의 스크린샷은 붙이지 않는다"
+    assert "실패했지만 계속 실행한 액션 1번" in sent[-1][0]
 
 
 def test_새로_만드는_기다리기는_시간이_지나면_정지가_기본이다():

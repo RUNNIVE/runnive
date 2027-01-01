@@ -33,7 +33,8 @@ import threading
 
 # 단위 → 초 변환은 엔진과 같은 표를 써야 한다(따로 두면 언젠가 어긋난다).
 # macro_core는 script_format을 import하지 않으므로 순환 참조가 아니다.
-from macro_core import MacroEngine, step_is_enabled, unit_to_seconds_multiplier
+import command_shells
+from macro_core import MacroEngine, step_is_enabled, unit_to_seconds_multiplier, RUN_BEHAVIOR_KEYS, RUN_BEHAVIOR_FACTORY
 from macro_core import WEEKDAY_CODES, parse_weekdays, time_condition_weekdays
 
 
@@ -61,10 +62,10 @@ class ScriptParseError(Exception):
 class ScriptExportError(Exception):
     """스크립트를 **만들 때** 내용을 잃게 되는 상황. 조용히 빈 값을 내보내는 대신 여기서 멈춘다.
 
-    이미지(이미지 조건, 🔍 찾아 클릭)는 스크립트 텍스트에 base64로 박지 않고 script_assets
+    이미지(이미지 조건, 🔍 화면 인식 클릭)은 스크립트 텍스트에 base64로 박지 않고 script_assets
     폴더의 PNG로 빼고 이름만 남긴다. 그래서 폴더가 없으면 이미지를 뺄 데가 없는데, 예전에는
     **빈 목록으로 조용히 내보냈다.** 결과가 나빴다:
-      - 찾아 클릭: 다시 읽을 때 "찾을 이미지 파일 이름이 필요합니다"로 파싱 실패
+      - 화면 인식 클릭: 다시 읽을 때 "찾을 이미지 파일 이름이 필요합니다"로 파싱 실패
       - 이미지 조건: 파싱은 되는데 **이미지가 하나도 없는 조건**이 되어 영영 감지되지 않는다
     두 번째가 특히 조용해서, 사용자는 "왜 이 조건만 안 걸리지"로 한참을 쓰게 된다."""
 
@@ -163,7 +164,7 @@ def _statement_scope(build, line_no, verb):
             # v2 문서는 새로 쓰는 글이다 - 옛 파일을 열 수 있게 봐줄 이유가 없으므로 오타를 멈춰 세운다.
             raise ScriptParseError(
                 f'"{verb}" 줄에 이 문장이 모르는 옵션이 있습니다: {", ".join(unused)}{hint}', line_no)
-        build.warn(line_no, f'"{verb}" 줄에서 쓰이지 않은 옵션을 무시했습니다: {", ".join(unused)}{hint}')
+        build.warn(line_no, f'"{verb}" 줄에서 사용되지 않은 옵션을 무시했습니다: {", ".join(unused)}{hint}')
 
 
 def _scope_warn(message):
@@ -247,7 +248,7 @@ def _document(version):
 def _require_v2(what, line_no):
     if _doc_version() < 2:
         raise ScriptParseError(
-            f"{what}은(는) Script v2 문법입니다 — 문서 첫 줄에 `version 2`를 적으세요.", line_no)
+            f"{what}은(는) Script v2 문법입니다 — 문서 첫 줄에 `version 2`를 입력하세요.", line_no)
 
 
 def _scan_version(tree):
@@ -267,7 +268,7 @@ def _scan_version(tree):
     if version > SCRIPT_FORMAT_VERSION:
         raise ScriptParseError(
             f"이 스크립트는 형식 {version}입니다 — 이 RUNNIVE는 형식 {SCRIPT_FORMAT_VERSION}까지만 읽을 수 "
-            f"있어 적용하지 않습니다. 짐작해서 읽으면 모르는 설정이 조용히 빠집니다 - 더 새 RUNNIVE에서 "
+            f"있어 적용하지 않습니다. 추정해서 읽으면 모르는 설정이 알림 없이 빠집니다 - 더 새 RUNNIVE에서 "
             f"열거나 RUNNIVE를 업데이트하세요.", node.line_no)
     return version
 
@@ -324,7 +325,7 @@ def _ambiguity_hint(mapping, name):
     if not candidates:
         return ""
     shown = ", ".join(f'"{name}"@{_split_mark(k)[1]}' for k in candidates)
-    return f" 같은 이름이 여럿이라 @번호로 가리켜야 합니다: {shown}"
+    return f" 같은 이름이 여러 개이므로 @번호를 붙여야 합니다: {shown}"
 
 
 def _finalize_names(build, check_mixed=True):
@@ -517,7 +518,7 @@ def _rename_action_id(build, action, new_id, node):
     if new_id == old_id:
         return
     if not isinstance(new_id, str) or not new_id or new_id in build.actions:
-        raise ScriptParseError(f"meta의 액션 id가 올바르지 않거나 이미 쓰이고 있습니다: {new_id}", node.line_no)
+        raise ScriptParseError(f"meta의 액션 id가 올바르지 않거나 이미 사용되고 있습니다: {new_id}", node.line_no)
     build.actions = {(new_id if k == old_id else k): v for k, v in build.actions.items()}
     action["id"] = new_id
     build.action_order = [new_id if a == old_id else a for a in build.action_order]
@@ -552,13 +553,13 @@ def _apply_meta_or_keep(node, build):
 
     if word == "keep":
         if kind == "macro":
-            raise ScriptParseError("keep macro는 아직 지원하지 않습니다(이 버전은 매크로 전체에 모르는 칸을 "
+            raise ScriptParseError("keep macro는 아직 지원하지 않습니다(이 버전은 매크로 전체에 모르는 항목을 "
                                    "저장할 곳이 없습니다).", node.line_no)
         known = sorted(k for k in payload if k in KNOWN_FIELDS)
         if known:
             raise ScriptParseError(
-                f"keep에는 이 버전이 모르는 칸만 올 수 있습니다 — 아는 칸: {', '.join(known)}. 실행에 쓰이면 "
-                f"본문 문법으로, 아니면 meta에 적으세요.", node.line_no)
+                f"keep에는 이 버전이 모르는 항목만 올 수 있습니다 — 아는 칸: {', '.join(known)}. 실행에 사용되면 "
+                f"본문 문법으로, 아니면 meta에 입력하세요.", node.line_no)
         for key, value in payload.items():
             target[key] = copy.deepcopy(value)
         return
@@ -569,11 +570,11 @@ def _apply_meta_or_keep(node, build):
         if rule is None:
             if key in KNOWN_FIELDS:
                 raise ScriptParseError(
-                    f"{key}는 실행에 쓰일 수 있는 값이라 meta에 둘 수 없습니다 — 본문 문법으로 적으세요.",
+                    f"{key}는 실행에 쓰일 수 있는 값이라 meta에 둘 수 없습니다 — 본문 문법으로 입력하세요.",
                     node.line_no)
             raise ScriptParseError(
-                f"meta에는 이 버전이 실행과 무관하다고 아는 칸만 올 수 있습니다: {key} — 이 버전이 모르는 "
-                f"칸이면 keep에 적으세요.", node.line_no)
+                f"meta에는 이 버전이 실행과 무관하다고 아는 항목만 올 수 있습니다: {key} — 이 버전이 모르는 "
+                f"항목이면 keep에 입력하세요.", node.line_no)
         if rule == "special":
             if key == "id":
                 _rename_action_id(build, target, value, node)
@@ -584,8 +585,8 @@ def _apply_meta_or_keep(node, build):
             continue
         if not rule(build, target):
             raise ScriptParseError(
-                f"{key}는 지금 이 {kind}에서 실행에 쓰이는 값이라 meta에 둘 수 없습니다 — 본문에 적으세요"
-                f"(본문을 고쳐 이 값이 쓰이게 됐다면 이 meta 줄에서 {key} 칸을 지우면 됩니다).",
+                f"{key}는 지금 이 {kind}에서 실행에 사용되는 값이라 meta에 둘 수 없습니다 — 본문에 입력하세요"
+                f"(본문을 수정해 이 값이 사용되게 됐다면 이 meta 줄에서 {key} 칸을 삭제하면 됩니다).",
                 node.line_no)
         if kind == "macro":
             setattr(build, key if key != "current_cycle_idx" else "current_cycle_idx", copy.deepcopy(value))
@@ -597,7 +598,7 @@ def _apply_action_order_meta(build, value, node):
     """액션 목록의 보기 순서(앱의 액션 목록 칸 순서 - 실행과 무관). 이름의 목록으로 적고, 같은 이름이
     여럿이면 k번째로 나온 그 이름이 `"이름"@k`다. 적히지 않은 액션은 원래 순서대로 뒤에 붙는다."""
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-        raise ScriptParseError("meta의 action_order는 액션 이름(글자)의 목록이어야 합니다.", node.line_no)
+        raise ScriptParseError("meta의 action_order는 액션 이름(텍스트)의 목록이어야 합니다.", node.line_no)
     by_name = {}
     for aid in build.action_order:
         if aid in build.actions:
@@ -624,7 +625,7 @@ def _apply_window_meta(cyc, value, node):
     if not (isinstance(current, dict) and current.get("enabled")):
         if value.get("enabled"):
             raise ScriptParseError(
-                "켜진 창 바인딩은 실행에 쓰이므로 meta가 아니라 사이클 머리줄의 window=로 적으세요.", node.line_no)
+                "켜진 창 바인딩은 실행에 사용되므로 meta가 아니라 사이클 머리줄의 window=로 입력하세요.", node.line_no)
         cyc["window_binding"] = copy.deepcopy(value)
         return
     memory = {"align_x", "align_y", "align_width", "align_height"}
@@ -654,7 +655,7 @@ def _parse_flat_when(node, build, prefix_words):
     사이클 안 트리거 스텝으로. 앱(고급 모드)이 트리거를 넣는 모양과 같다 - 트리거 바로 뒤에 끝 표시."""
     if node.children:
         raise ScriptParseError(
-            "wait until은 한 줄 문장입니다 — 여기서 조건을 기다린 뒤 **다음 줄로 그냥 이어서** 실행합니다"
+            "wait until은 한 줄 문장입니다 — 여기서 조건을 기다린 뒤 **다음 줄로 바로 이어서** 실행합니다"
             "(아래 줄들이 조건에 묶이지 않으므로 들여쓰지 마세요).", node.children[0].line_no)
     rest = node.text.split(None, prefix_words)[prefix_words] if len(node.text.split(None, prefix_words)) > prefix_words else ""
     return _parse_when_header(_Node(node.line_no, "when " + rest + ":"), build)
@@ -685,7 +686,7 @@ def _parse_cycle_v2_options(kv, node):
     if "pause" in kv:
         fields = _parse_wait(_Node(node.line_no, "wait " + kv["pause"]))
         if fields.get("interval_mode") == "expr":
-            raise ScriptParseError("pause에는 수식(expr) 대기를 쓸 수 없습니다.", node.line_no)
+            raise ScriptParseError("pause에는 수식(expr) 대기를 사용할 수 없습니다.", node.line_no)
         out["pause"] = {_PAUSE_KEYS[k]: v for k, v in fields.items() if k in _PAUSE_KEYS}
     return out
 
@@ -705,6 +706,7 @@ def _apply_cycle_v2(cyc, options):
 def _parse_settings_statement(node, build):
     """`settings hide_overlay=on stop_on_user_input=on ...` - 매크로 전체의 실행 설정(v2)."""
     kv, _flags = _parse_kv_words([t[1] for t in _tokenize(node.text)[1:] if t[0] == "word"])
+    build._run_settings.update(key for key in RUN_BEHAVIOR_KEYS if key in kv)
     build.hide_overlay = _bool_option(kv, "hide_overlay", node, build.hide_overlay)
     build.use_antiban = _bool_option(kv, "use_antiban", node, build.use_antiban)
     build.stop_on_user_input = _bool_option(kv, "stop_on_user_input", node, build.stop_on_user_input)
@@ -965,7 +967,7 @@ def _asset_image_path(assets_dir, fn, line_no):
 
     남이 준 글(📦 꾸러미, AI가 쓴 .ams)이 이 PC의 아무 파일이나 매크로 안으로 읽어 들이지 못하게 한다.
     `\\서버\…`는 존재 확인만 해도 그 서버에 접속을 시도하므로(로그인 정보가 건네질 수 있다) **확인 전에** 막는다.
-    그림을 읽는 곳(조건 images, 찾아 클릭 image)은 모두 이 함수를 지난다."""
+    그림을 읽는 곳(조건 images, 화면 인식 클릭 image)은 모두 이 함수를 지난다."""
     root = os.path.abspath(assets_dir)
     path = os.path.join(assets_dir, fn)
     try:
@@ -974,7 +976,7 @@ def _asset_image_path(assets_dir, fn, line_no):
     except ValueError:                      # 다른 드라이브
         inside = False
     if not inside:
-        raise ScriptParseError(f'이미지 파일은 그림 폴더 안의 것만 쓸 수 있습니다: {fn}', line_no)
+        raise ScriptParseError(f'이미지 파일은 이미지 폴더 안의 것만 사용할 수 있습니다: {fn}', line_no)
     return path
 
 
@@ -1122,25 +1124,25 @@ def _decode_json_b64(raw, line_no, label):
     try:
         decoded = base64.b64decode(raw, validate=True)
     except (binascii.Error, ValueError):
-        reason = "Base64 글자 수나 끝의 '='가 맞지 않습니다(중간이 잘렸거나 글자가 빠진 것 같습니다)"
+        reason = "Base64 글자 수나 끝의 '='가 맞지 않습니다(중간이 잘렸거나 텍스트가 빠진 것 같습니다)"
     else:
         try:
             text = decoded.decode("utf-8")
         except UnicodeDecodeError:
-            reason = "풀어 보니 글자 인코딩이 깨져 있습니다(글자가 바뀌었거나 다른 줄과 섞인 것 같습니다)"
+            reason = "풀어 보니 텍스트 인코딩이 깨져 있습니다(텍스트가 변경됐거나 다른 줄과 섞인 것 같습니다)"
         else:
             try:
                 return json.loads(text)
             except json.JSONDecodeError as e:
-                reason = f"풀어 보니 내용이 중간에 끊겨 있습니다({e.pos}번째 글자 부근)"
+                reason = f"압축을 푼 내용이 완전하지 않습니다({e.pos}번째 텍스트 부근)"
     if label in _PAYLOAD_REQUIRED:
         raise ScriptParseError(
             f"{where}의 {token}… 값이 손상되어 읽을 수 없습니다 — {reason}. 이 값은 내용 그 자체라 "
-            f"지울 수 없습니다. 앱에서 다시 내보낸 원문으로 바꾸세요.", line_no)
+            f"삭제할 수 없습니다. 앱에서 다시 내보낸 원문으로 변경하세요.", line_no)
     raise ScriptParseError(
         f"{where}의 숨은 보존 데이터({token}…)가 손상되어 읽을 수 없습니다 — {reason}. "
-        f"앱에서 다시 내보낸 원문으로 바꾸거나, 이 줄 끝의 {token}… 부분만 지우면 보이는 값으로 "
-        f"읽습니다(그 줄의 숨은 설정은 기본값이 됩니다).", line_no)
+        f"앱에서 다시 내보낸 원문으로 변경하거나, 이 줄 끝의 {token}… 부분만 삭제하면 보이는 값으로 "
+        f"읽습니다(해당 줄의 숨은 설정은 기본값이 됩니다).", line_no)
 
 
 # 보존 데이터가 **다른 종류의 줄에서 복사돼 온 것**인지 판단하는 표. 같은 종류끼리 바뀐 것은
@@ -1173,9 +1175,9 @@ def _check_preserve_kind(value, line_no, label):
         bad.append(f'type="{payload_type}"')
     if bad:
         raise ScriptParseError(
-            f"{where}에 붙은 preserve=… 가 다른 종류의 줄에서 온 것 같습니다(이 자리에 올 수 없는 칸: "
+            f"{where}에 붙은 preserve=… 가 다른 종류의 줄에서 온 것 같습니다(이 위치에 올 수 없는 칸: "
             f"{', '.join(bad)}). 복사·붙여넣기로 다른 줄의 끝부분이 섞였는지 확인하세요 — "
-            f"preserve=… 부분만 지우면 보이는 값으로 읽습니다.", line_no)
+            f"preserve=… 부분만 삭제하면 보이는 값으로 읽습니다.", line_no)
 
 
 _PRESERVE_RE = re.compile(r"(?:^|\s)preserve=([A-Za-z0-9+/=]+)(:?)\s*$")
@@ -1190,8 +1192,8 @@ def _extract_preserve(text, line_no, label):
     if not isinstance(value, dict):
         where, token = _PAYLOAD_LABELS.get(label, (label, "preserve="))
         raise ScriptParseError(
-            f"{where}의 {token}… 내용이 올바른 모양이 아닙니다(객체가 아님). "
-            f"{token}… 부분만 지우면 보이는 값으로 읽습니다.", line_no)
+            f"{where}의 {token}… 내용이 올바른 형식이 아닙니다(객체가 아님). "
+            f"{token}… 부분만 삭제하면 보이는 값으로 읽습니다.", line_no)
     _check_preserve_kind(value, line_no, label)
     return (text[:match.start()].rstrip() + match.group(2)), value
 
@@ -1220,7 +1222,7 @@ class _BuildState:
         self.variables = {}
         self.variable_initial = {}
         self.per_pc_variables = []          # 📍 PC마다 다른 값(4차 점검 D6) - 있을 때만 상태에 싣는다
-        # 워크플로 실행 입력 선언(4.0b). 있을 때만 상태에 싣는다 - 없는 매크로의 모양·지문은 그대로다.
+        # 매크로 실행 입력 선언(4.0b). 있을 때만 상태에 싣는다 - 없는 매크로의 모양·지문은 그대로다.
         self.inputs = []
         self._input_lines = {}
         self.current_cycle_idx = 0
@@ -1233,6 +1235,9 @@ class _BuildState:
         self.yield_to_others = False
         # ▶ 시작할 때 실행 설정을 묻지 않음. 스크립트 모드를 다녀와도 안 지워져야 한다.
         self.skip_run_options_prompt = False
+        # 실행 중 동작의 '이 매크로만' 칸과 글을 만들 때의 값(state data에 실려 온 것). 글에서 값을 고친 칸은 이 매크로만이 된다.
+        self._run_hint = None
+        self._run_settings = set()   # v2 `settings` 줄에 적힌 칸 = 이 매크로만(적지 않은 칸은 기본값을 따른다)
         self._cycle_name_to_index = {}
         self._condition_name_to_index = {}
         self._action_counter = 0
@@ -1322,8 +1327,8 @@ class _BuildState:
                 what = ", ".join(dict.fromkeys(_ACTION_FIELD_WORDS.get(k, k) for k in differ))
                 self.warn(line_no, (
                     f'액션 "{name}"이(가) {prev_line}행과 다르게 적혀 있습니다({what}). 이름이 같으면 '
-                    f'같은 액션이라 마지막 줄({line_no}행)의 값이 모든 자리에 적용됩니다 — '
-                    f'서로 다른 액션으로 쓰려면 이름을 다르게 지으세요.'))
+                    f'같은 액션이라 마지막 줄({line_no}행)의 값이 모든 위치에 적용됩니다 — '
+                    f'서로 다른 액션으로 사용하려면 이름을 다르게 지으세요.'))
             merged = dict(prev_sig)
             merged.update(sig)
             sig = merged
@@ -1337,12 +1342,12 @@ class _BuildState:
                 act.pop(field, None)
                 self.warn(line_no, (
                     f'액션 "{name}"에 {word} 표시가 없어 그 설정을 껐습니다'
-                    f'({_FLAG_OFF_MEANING[word]}). 원래대로 두려면 줄 끝에 {word}를 적으세요.'))
+                    f'({_FLAG_OFF_MEANING[word]}). 원래대로 두려면 줄 끝에 {word}를 입력하세요.'))
         if visible.get("retry_enabled") is False and act.get("retry_enabled"):
             act["retry_enabled"] = False
             self.warn(line_no, (
                 f'액션 "{name}" 다음 줄에 retry가 없어 "실패하면 다시 시도"를 껐습니다. '
-                f'원래대로 두려면 액션 바로 다음 줄에 retry ...를 적으세요.'))
+                f'원래대로 두려면 액션 바로 다음 줄에 retry ...를 입력하세요.'))
 
     def find_action_by_name(self, name):
         """Looks up an already-pooled action by name for sequence trigger targets.
@@ -1384,7 +1389,29 @@ class _BuildState:
             "takeover_pause": self.takeover_pause,
             "yield_to_others": self.yield_to_others,
             "skip_run_options_prompt": self.skip_run_options_prompt,
+            **({"run_overrides": self._run_overrides_out()} if (self._run_hint or self.version >= 2) else {}),
         }
+
+    def _run_overrides_out(self):
+        """글에 실려 온 이 매크로만 칸 + 글에서 값을 바꾼 칸. 바꾸지 않은 '따름' 칸은 계속 모든 매크로 기본값을 따른다."""
+        hint_overrides, hint_values = self._run_hint or ({}, {})
+        overrides = {}
+        for key in RUN_BEHAVIOR_KEYS:
+            value = bool(getattr(self, key))
+            if key in self._run_settings or isinstance(hint_overrides.get(key), bool) or (
+                    isinstance(hint_values.get(key), bool) and value != hint_values[key]):
+                overrides[key] = value
+        return overrides
+
+
+def _run_hint_from(source):
+    """매크로 데이터에서 (이 매크로만, 그때 값). run_overrides가 없는 옛 데이터면 None."""
+    if not isinstance(source, dict) or not isinstance(source.get("run_overrides"), dict):
+        return None
+    values = source.get("run_values")
+    if not isinstance(values, dict):
+        values = {key: bool(source.get(key, RUN_BEHAVIOR_FACTORY[key])) for key in RUN_BEHAVIOR_KEYS}
+    return dict(source["run_overrides"]), dict(values)
 
 
 _DEFAULT_STEP_TIMING = {
@@ -1654,7 +1681,7 @@ def _parse_launch(node):
     """`launch "이름" "C:\경로\프로그램.exe" [args="인자"]`
 
     프로그램/문서/폴더를 연다. **끝날 때까지 기다리지 않는다** - 기다리는 것은 신호 조건의
-    몫이다(찾아 클릭이 대기를 트리거에 맡긴 것과 같은 분리).
+    몫이다(화면 인식 클릭이 대기를 트리거에 맡긴 것과 같은 분리).
     """
     toks = _tokenize(node.text)[1:]  # after "launch"
     if len(toks) < 2 or toks[0][0] != "str" or toks[1][0] != "str":
@@ -1667,7 +1694,7 @@ def _parse_launch(node):
     if kv.get("args"):
         spec["args"] = kv["args"]
     if kv.get("wait_window"):
-        # 창이 뜰 때까지 기다리기(2026-11-14). 없으면 옛 실행처럼 켜기만 한다.
+        # 창 표시 대기(2026-11-14). 없으면 옛 실행처럼 켜기만 한다.
         seconds = _parse_seconds(kv["wait_window"], node.line_no, "wait_window")
         if not (0 < seconds <= 600):
             raise ScriptParseError(f'wait_window는 0보다 크고 600s 이하여야 합니다: {kv["wait_window"]}', node.line_no)
@@ -1675,7 +1702,7 @@ def _parse_launch(node):
         if kv.get("wait_title"):
             spec["wait_title"] = kv["wait_title"]
     elif kv.get("wait_title"):
-        raise ScriptParseError('wait_title은 wait_window=10s와 함께 씁니다.', node.line_no)
+        raise ScriptParseError('wait_title은 wait_window=10s와 함께 사용합니다.', node.line_no)
     if kv.get("on_error"):
         if kv["on_error"] not in _COMMAND_ON_ERROR:
             raise ScriptParseError(
@@ -1711,7 +1738,7 @@ def _parse_capture(node):
             node.line_no)
     spec = {"type": "capture_value", "var_name": var_name, "source": source}
     if kv.get("on_error"):
-        # 못 읽으면 어떻게 할지(4차 점검 A5). 없으면 옛 값 담기처럼 계속 간다.
+        # 못 읽으면 어떻게 할지(4차 점검 A5). 없으면 옛 변수에 값 저장처럼 계속 간다.
         if kv["on_error"] not in _COMMAND_ON_ERROR:
             raise ScriptParseError(
                 f'on_error는 {", ".join(_COMMAND_ON_ERROR)} 중 하나여야 합니다: {kv["on_error"]}', node.line_no)
@@ -1725,7 +1752,7 @@ def _parse_capture(node):
         if regions:
             spec["search_regions"] = regions
     if source == "screen_text" and kv.get("layout"):
-        # 화면 글자의 줄(4차 점검 D2). 없으면 옛 값 담기처럼 한 줄로.
+        # 화면 글자의 줄(4차 점검 D2). 없으면 옛 변수에 값 저장처럼 한 줄로.
         if kv["layout"] not in ("joined", "lines", "table"):
             raise ScriptParseError(
                 f'layout은 joined, lines, table 중 하나여야 합니다: {kv["layout"]}', node.line_no)
@@ -1755,7 +1782,7 @@ def _browser_name_optional(op, kind):
     return kind == "role" and op in _NAMELESS_BROWSER_OPS
 _BROWSER_BACKENDS = ("cdp", "managed", "app")
 _SEMANTIC_BROWSER_BACKENDS = ("managed", "app")
-# 동작마다 뜻이 있는 칸만 오간다(파일 작업·글자 손질과 같은 규칙).
+# 동작마다 뜻이 있는 칸만 오간다(파일 작업·텍스트 가공과 같은 규칙).
 _BROWSER_OP_FIELDS = {
     "goto": ("url",),
     "click": ("selector",),
@@ -1819,7 +1846,7 @@ def _parse_browser(node):
                 raise ScriptParseError('by=role에는 role=button 같은 역할이 필요합니다.', node.line_no)
             spec["target_role"] = kv["role"]
         elif kv.get("role"):
-            raise ScriptParseError('role은 by=role에서만 쓸 수 있습니다.', node.line_no)
+            raise ScriptParseError('role은 by=role에서만 사용할 수 있습니다.', node.line_no)
     if semantic and (kv.get("port") or kv.get("tab") or kv.get("selector")):
         raise ScriptParseError(
             f"{backend} browser는 port, tab, selector 대신 by와 target을 사용합니다.", node.line_no)
@@ -1854,7 +1881,7 @@ def _parse_browser(node):
         raise ScriptParseError('op=eval에는 script="자바스크립트"가 필요합니다.', node.line_no)
     if op in _BROWSER_RETURN_VALUE and not spec.get("var_name"):
         raise ScriptParseError(
-            f'op={op}에는 결과를 담을 into="변수"가 필요합니다.', node.line_no)
+            f'op={op}에는 결과를 저장할 into="변수"가 필요합니다.', node.line_no)
     _expect_no_body(node)
     return name, spec
 
@@ -1869,7 +1896,7 @@ def _parse_window_ctl(node):
         [timeout=10s] [on_error=continue|stop|ask]`
 
     close_window와 나란한 짝이다 - 그쪽은 없애고 이쪽은 치우고 부르고 놓는다.
-    op=wait(⏳ 창이 뜰 때까지 기다리기)는 창을 건드리지 않고 title=/process=에 맞는 창이 뜨기를 기다린다."""
+    op=wait(⏳ 창 표시 대기)는 창을 건드리지 않고 title=/process=에 맞는 창이 뜨기를 기다린다."""
     toks = _tokenize(node.text)[1:]  # after "window"
     if not toks or toks[0][0] != "str":
         raise ScriptParseError(
@@ -1911,7 +1938,7 @@ def _parse_window_ctl(node):
     if op == "wait":
         if target != "match":
             raise ScriptParseError(
-                'op=wait는 title= 또는 process=로 창을 찾습니다(target=foreground·bound는 쓸 수 없습니다).', node.line_no)
+                'op=wait는 title= 또는 process=로 창을 찾습니다(target=foreground·bound는 사용할 수 없습니다).', node.line_no)
         seconds = 10.0
         if kv.get("timeout"):
             seconds = _parse_seconds(kv["timeout"], node.line_no, "timeout")
@@ -1924,7 +1951,7 @@ def _parse_window_ctl(node):
                     f'on_error는 {", ".join(_COMMAND_ON_ERROR)} 중 하나여야 합니다: {kv["on_error"]}', node.line_no)
             spec["on_error"] = kv["on_error"]
     elif kv.get("timeout") or kv.get("on_error"):
-        raise ScriptParseError('window의 timeout=·on_error=는 op=wait에서만 씁니다.', node.line_no)
+        raise ScriptParseError('window의 timeout=·on_error=는 op=wait에서만 사용합니다.', node.line_no)
     _expect_no_body(node)
     return name, spec
 
@@ -1957,7 +1984,7 @@ def _parse_process_ctl(node):
         spec["var_name"] = kv["into"]
     elif op == "running":
         raise ScriptParseError(
-            'op=running에는 결과를 담을 into="변수"가 필요합니다.', node.line_no)
+            'op=running에는 결과를 저장할 into="변수"가 필요합니다.', node.line_no)
     if op == "wait_exit":
         if kv.get("timeout"):
             value, unit = _parse_time(kv["timeout"], node.line_no, "timeout")
@@ -2015,7 +2042,7 @@ def _parse_notify(node):
     실패 요약). 이 문장은 "내가 원하는 지점에서 내가 쓴 문구로"를 맡는다."""
     toks = _tokenize(node.text)[1:]  # after "notify"
     if len(toks) < 2 or toks[0][0] != "str" or toks[1][0] != "str":
-        raise ScriptParseError('형식: notify "이름" "보낼 문구"', node.line_no)
+        raise ScriptParseError('형식: notify "이름" "전송할 문구"', node.line_no)
     name = toks[0][1]
     kv, flags = _parse_kv_words([t[1] for t in toks[2:] if t[0] == "word"])
     spec = {
@@ -2033,12 +2060,12 @@ def _parse_notify(node):
 
 
 _FILE_OPS = ("exists", "copy", "move", "delete", "mkdir", "read", "write",
-             "append", "append_row", "list", "size")
+             "append", "append_row", "replace", "list", "size")
 _FILE_LIST_KINDS = ("files", "folders", "both", "newest")
 _FILE_NEED_DEST = ("copy", "move")
 _FILE_RETURN_VALUE = ("exists", "read", "list", "size")
 # 작업마다 뜻이 있는 칸만 오간다. 전부 받아주면 `op=delete`인데 `content=`가 붙은 줄이
-# 만들어지고, 읽는 사람도 AI도 그게 동작하는 줄 안다(글자 손질과 같은 규칙).
+# 만들어지고, 읽는 사람도 AI도 그게 동작하는 줄 안다(텍스트 가공과 같은 규칙).
 _FILE_OP_FIELDS = {
     "copy": ("dest", "overwrite"),
     "move": ("dest", "overwrite"),
@@ -2047,6 +2074,7 @@ _FILE_OP_FIELDS = {
     "write": ("content", "encoding", "overwrite"),
     "append": ("content", "encoding"),
     "append_row": ("content", "csv_header"),
+    "replace": ("find", "content", "replace_all"),
     "list": ("var_name", "name_pattern", "list_kind", "recursive", "full_path"),
     "exists": ("var_name", "must_exist"),
     "size": ("var_name",),
@@ -2054,9 +2082,9 @@ _FILE_OP_FIELDS = {
 }
 _FILE_KV_ALIASES = {"dest": "dest", "into": "var_name", "content": "content",
                     "encoding": "encoding", "match": "name_pattern",
-                    "kind": "list_kind", "header": "csv_header"}
+                    "kind": "list_kind", "header": "csv_header", "find": "find"}
 _FILE_FLAG_ALIASES = {"overwrite": "overwrite", "permanent": "permanent",
-                      "recursive": "recursive", "full": "full_path", "must_exist": "must_exist"}
+                      "recursive": "recursive", "full": "full_path", "must_exist": "must_exist", "all": "replace_all"}
 
 
 def _parse_file_op(node):
@@ -2093,11 +2121,13 @@ def _parse_file_op(node):
                 f' {kv["on_error"]}', node.line_no)
         spec["on_error"] = kv["on_error"]
 
+    if op == "replace" and not spec.get("find"):
+        raise ScriptParseError('op=replace에는 find="찾을 텍스트"가 필요합니다.', node.line_no)
     if op in _FILE_NEED_DEST and not spec.get("dest"):
         raise ScriptParseError(f'op={op}에는 dest="목적지"가 필요합니다.', node.line_no)
     if op in _FILE_RETURN_VALUE and not spec.get("var_name") and not spec.get("must_exist"):
         raise ScriptParseError(
-            f'op={op}에는 결과를 담을 into="변수"가 필요합니다.', node.line_no)
+            f'op={op}에는 결과를 저장할 into="변수"가 필요합니다.', node.line_no)
     if spec.get("list_kind") and spec["list_kind"] not in _FILE_LIST_KINDS:
         raise ScriptParseError(
             f'kind는 {", ".join(_FILE_LIST_KINDS)} 중 하나여야 합니다: {spec["list_kind"]}',
@@ -2106,12 +2136,12 @@ def _parse_file_op(node):
     return name, spec
 
 
-_COMMAND_SHELLS = ("powershell", "cmd")
+_COMMAND_SHELLS = command_shells.NAMES
 _COMMAND_ON_ERROR = ("continue", "stop", "ask")
 
 
 def _parse_run_command(node):
-    """`command "이름" "명령" [shell=powershell|cmd] [into="변수"] [code="변수"]
+    """`command "이름" "명령" [shell=powershell|cmd|bash|pwsh] [into="변수"] [code="변수"]
         [dir="폴더"] [timeout=30s] [nowait] [on_error=continue|stop|ask]`
 
     ▶️ launch와 **일부러 다른 문장이다.** launch는 켜고 잊지만 command는 기다렸다가
@@ -2156,8 +2186,43 @@ def _parse_run_command(node):
         # 안 기다리면 담을 결과가 없다. 조용히 무시하면 사용자는 변수가 왜 안 채워지는지
         # 알 수 없다.
         raise ScriptParseError(
-            "nowait와 into=/code=는 함께 쓸 수 없습니다 — 기다리지 않으면 받을 결과가 없습니다.",
+            "nowait와 into=/code=는 함께 사용할 수 없습니다 — 대기하지 않으면 받을 결과가 없습니다.",
             node.line_no)
+    _expect_no_body(node)
+    return name, spec
+
+
+_AI_TASK_PROVIDERS = {"claude": "claude_cli", "codex": "codex_cli"}
+_AI_TASK_NAMES = {v: k for k, v in _AI_TASK_PROVIDERS.items()}
+
+
+def _parse_ai_task(node):
+    """`ai_task "이름" "시킬 글" ai=claude|codex dir="폴더" [edits] [into="변수"] [timeout=30m]`
+
+    🤖 적힌 글을 창 없는 Claude Code·Codex에게 새 대화로 보내고 끝날 때까지 기다린다(macro_core._run_ai_task).
+    실행할 때마다 사람이 보낼 글을 확인한다. `edits`가 없으면 AI는 읽기만 한다."""
+    toks = _tokenize(node.text)[1:]
+    if len(toks) < 2 or toks[0][0] != "str" or toks[1][0] != "str":
+        raise ScriptParseError('형식: ai_task "이름" "요청 내용" ai=claude|codex dir="폴더"', node.line_no)
+    name = toks[0][1]
+    spec = {"type": "ai_task", "prompt": toks[1][1]}
+    kv, flags = _parse_kv_words([t[1] for t in toks[2:] if t[0] == "word"])
+    ai = (kv.get("ai") or "").strip()
+    if ai not in _AI_TASK_PROVIDERS:
+        raise ScriptParseError(f'ai는 claude 또는 codex여야 합니다: {ai or "없음"}', node.line_no)
+    spec["provider"] = _AI_TASK_PROVIDERS[ai]
+    if not kv.get("dir"):
+        raise ScriptParseError('AI가 일할 폴더 dir="폴더"가 필요합니다.', node.line_no)
+    spec["working_dir"] = kv["dir"]
+    spec["allow_edits"] = "edits" in flags
+    if kv.get("into"):
+        spec["output_var"] = kv["into"]
+    if kv.get("timeout"):
+        value, unit = _parse_time(kv["timeout"], node.line_no, "timeout")
+        if value <= 0:
+            raise ScriptParseError("timeout은 0보다 커야 합니다.", node.line_no)
+        spec["timeout"] = value
+        spec["timeout_unit"] = unit
     _expect_no_body(node)
     return name, spec
 
@@ -2288,7 +2353,7 @@ _ELEMENT_NOT_FOUND = ("stop", "skip")
 def _parse_ui_element(node):
     """`element "이름" click|set role="종류" name="이름" [id="ID"] [value="값"] [timeout=10s] [not_found=stop|skip]`
 
-    🧩 창에 묶인 사이클 안에서 앱 화면 요소를 종류·이름으로 찾아 누르거나(click) 값을 넣는다(set).
+    🧩 창에 연결된 사이클 안에서 앱 화면 요소를 종류·이름으로 찾아 누르거나(click) 값을 넣는다(set).
     찾는 규칙은 ui_elements에 적어 두었다."""
     toks = _tokenize(node.text)[1:]  # after "element"
     form = '형식: element "이름" click|set role="종류" name="이름"'
@@ -2298,7 +2363,7 @@ def _parse_ui_element(node):
     kv, flags = _parse_kv_words([t[1] for t in toks[1:] if t[0] == "word"])
     ops = [f for f in flags if f in _ELEMENT_OPS]
     if len(ops) != 1:
-        raise ScriptParseError(form + " - click 또는 set 중 하나를 적으세요.", node.line_no)
+        raise ScriptParseError(form + " - click 또는 set 중 하나를 입력하세요.", node.line_no)
     role = (kv.get("role") or "").strip()
     el_name = (kv.get("name") or "").strip()
     el_id = (kv.get("id") or "").strip()
@@ -2311,7 +2376,7 @@ def _parse_ui_element(node):
         spec["element_id"] = el_id
     if spec["op"] == "set_value":
         if "value" not in kv:
-            raise ScriptParseError('element … set에는 넣을 값 value="…"이 필요합니다.', node.line_no)
+            raise ScriptParseError('element … set에는 입력할 값 value="…"이 필요합니다.', node.line_no)
         spec["value"] = kv["value"]
     if kv.get("timeout"):
         value, unit = _parse_time(kv["timeout"], node.line_no, "timeout")
@@ -2332,6 +2397,7 @@ _ACTION_STATEMENT_PARSERS = {
     "element": _parse_ui_element,
     "text_edit": _parse_text_edit,
     "command": _parse_run_command,
+    "ai_task": _parse_ai_task,
     "file": _parse_file_op,
     "screenshot": _parse_screenshot,
     "notify": _parse_notify,
@@ -2352,7 +2418,7 @@ _ACTION_STATEMENT_PARSERS = {
     "find_click": None,   # 아래 _parse_find_click로 채운다(build가 필요해 감싸서 등록)
 }
 
-# 🔍 찾아 클릭에서 고를 수 있는 값들. 엔진/화면과 같은 목록이어야 한다.
+# 🔍 화면 인식 클릭에서 고를 수 있는 값들. 엔진/화면과 같은 목록이어야 한다.
 _FC_CLICK_MODES = {"best", "all"}          # 가장 잘 맞는 하나만 / 찾은 것 전부
 _FC_BUTTONS = {"left", "right", "middle"}
 _FC_NOT_FOUND = {"skip", "stop"}
@@ -2408,7 +2474,7 @@ def _parse_find_click(node, build):
         spec["images"] = images
     else:
         if not items:
-            raise ScriptParseError(f'"{name}": 찾을 글자가 필요합니다. 예: text ["확인"]', node.line_no)
+            raise ScriptParseError(f'"{name}": 찾을 텍스트가 필요합니다. 예: text ["확인"]', node.line_no)
         spec["texts"] = items
 
     # 검색 범위는 조건 문법과 똑같은 절을 그대로 쓴다 - 두 곳 문법이 갈리면 익힐 게 늘어난다.
@@ -2426,9 +2492,9 @@ def _parse_find_click(node, build):
                 node.line_no)
         return v
 
-    spec["click_mode"] = _pick("mode", _FC_CLICK_MODES, "best", "찾은 것 중 무엇을 클릭할지")
+    spec["click_mode"] = _pick("mode", _FC_CLICK_MODES, "best", "찾은 대상 중 클릭할 대상")
     spec["click_button"] = _pick("button", _FC_BUTTONS, "left", "어느 버튼으로 클릭할지")
-    spec["not_found_action"] = _pick("not_found", _FC_NOT_FOUND, "skip", "못 찾았을 때")
+    spec["not_found_action"] = _pick("not_found", _FC_NOT_FOUND, "skip", "찾지 못했을 때")
 
     if "threshold" in kv:
         try:
@@ -2456,7 +2522,7 @@ def _parse_find_click(node, build):
         spec["repeat_mode"] = "once"
         if "scan" in kv:
             raise ScriptParseError(
-                f'"{name}": scan=은 during=과 같이 써야 의미가 있습니다(계속 찾을 때의 간격).',
+                f'"{name}": scan=은 during=과 같이 사용해야 의미가 있습니다(계속 찾을 때의 간격).',
                 node.line_no)
 
     _expect_no_body(node)
@@ -2625,7 +2691,7 @@ def _unique_asset_name(assets_dir, filename, payload):
     파일 이름은 조건·액션의 **이름**에서 만든다. 그런데 조건 이름과 액션 이름은 서로 다른
     목록이라 같은 이름을 쓸 수 있고 - "확인" 버튼을 찾는 조건과 "확인"을 찾아 클릭하는
     액션은 **가장 자연스러운 이름 조합이다** - 둘 다 `확인.png`를 쓰면 뒤에 쓴 것이 앞의
-    것을 덮는다. 그러면 스크립트의 두 줄이 같은 파일을 가리켜, **찾아 클릭이 조건의 그림을
+    것을 덮는다. 그러면 스크립트의 두 줄이 같은 파일을 가리켜, **화면 인식 클릭이 조건의 그림을
     찾는다.** 오류도 경고도 없이 엉뚱한 곳을 누르거나 영영 못 찾는다(실측).
 
     `로그인/버튼`과 `로그인_버튼`처럼 못 쓰는 글자를 바꾸다 같아지는 경우도 같다.
@@ -2653,7 +2719,7 @@ def _write_image_assets(images, name, assets_dir, what):
     """이미지들을 assets_dir에 PNG로 빼고 파일명 목록을 돌려준다.
 
     이미지가 없으면 빈 목록(정상). 이미지는 있는데 뺄 수 없으면 **ScriptExportError로 멈춘다** -
-    예전에는 조용히 빈 목록을 돌려줘서, 내보낸 스크립트가 다시 안 읽히거나(찾아 클릭) 이미지
+    예전에는 조용히 빈 목록을 돌려줘서, 내보낸 스크립트가 다시 안 읽히거나(화면 인식 클릭) 이미지
     없는 조건이 되어 영영 감지되지 않았다(이미지 조건). 둘 다 원인을 찾기 어려운 실패다.
 
     `what`은 사용자에게 어느 항목이 문제인지 알려주기 위한 이름이다."""
@@ -2693,14 +2759,14 @@ def _agent_fixed_value(raw, output, choices, node):
     if kind == "boolean":
         if raw not in choices[:2]:
             raise ScriptParseError(
-                f"굳힌 답(fixed=) '{raw}'이(가) 이 판단의 답({' / '.join(choices[:2])})에 없습니다.", node.line_no)
+                f"고정한 답(fixed=) '{raw}'이(가) 이 판단의 답({' / '.join(choices[:2])})에 없습니다.", node.line_no)
         return raw == choices[0]
     if kind == "choice":
         if raw not in (output.get("options") or []) or "${" in raw:
             raise ScriptParseError(
-                f"굳힌 답(fixed=) '{raw}'이(가) 글자 그대로 적힌 후보(options)에 없습니다.", node.line_no)
+                f"고정한 답(fixed=) '{raw}'이(가) 텍스트 그대로 적힌 후보(options)에 없습니다.", node.line_no)
         return raw
-    raise ScriptParseError("굳힌 답(fixed=)은 예/아니오·고르기(choice) 판단에만 씁니다.", node.line_no)
+    raise ScriptParseError("고정한 답(fixed=)은 예/아니오·선택(choice) 판단에만 사용합니다.", node.line_no)
 
 
 def _capture_look_text(look):
@@ -2731,7 +2797,7 @@ def _capture_look_value(raw, name, node):
         elif part.startswith("text") and part[4:].isdigit() and 100 <= int(part[4:]) <= 225:
             look["text_scale"] = int(part[4:])
         else:
-            raise ScriptParseError(f'"{name}": look=는 dark/light, hc, text125 같은 값을 쉼표로 적습니다: {part}', node.line_no)
+            raise ScriptParseError(f'"{name}": look=는 dark/light, hc, text125 같은 값을 쉼표로 구분해 입력합니다: {part}', node.line_no)
     return look
 
 
@@ -2795,7 +2861,7 @@ def _apply_search_window_option(cond, kv):
 
 
 def search_window_suffix(cond):
-    """글로 적을 때의 `window=... window_process=...`(v1·v2가 같이 쓴다). 없으면 빈 글자 - 예전 글과 똑같다."""
+    """글로 적을 때의 `window=... window_process=...`(v1·v2가 같이 쓴다). 없으면 빈 텍스트 - 예전 글과 똑같다."""
     wb = cond.get("search_window") if cond.get("cond_type", "image") in ("image", "text") else None
     title = str((wb or {}).get("title_pattern") or "").strip() if isinstance(wb, dict) else ""
     if not title:
@@ -2915,7 +2981,7 @@ def _parse_condition(node, build, assets_dir):
         if options is not None:
             raw_output["options"] = options
         if choices_seen and raw_output["type"] != "boolean":
-            raise ScriptParseError("choices는 예/아니오(boolean) 판단에만 씁니다 - 후보는 options [...]로 적으세요.",
+            raise ScriptParseError("choices는 예/아니오(boolean) 판단에만 사용합니다 - 후보는 options [...]로 입력하세요.",
                                    node.line_no)
         try:
             output = judgment.normalize_output(raw_output)
@@ -2960,7 +3026,7 @@ def _parse_condition(node, build, assets_dir):
         _apply_search_window_option(cond, kv)
         ref = kv.get("ref")
         if images_clause is not None and ref:
-            raise ScriptParseError(f'이미지 조건 "{name}"에 images [...]와 ref=를 동시에 쓸 수 없습니다.', node.line_no)
+            raise ScriptParseError(f'이미지 조건 "{name}"에 images [...]와 ref=를 동시에 사용할 수 없습니다.', node.line_no)
         if images_clause is not None:
             # New multi-image form - already a list, however many elements (0 included; see
             # _extract_images_clause's docstring on why empty is a legitimate, distinct case).
@@ -2985,7 +3051,7 @@ def _parse_condition(node, build, assets_dir):
         texts_clause, rest2 = _extract_texts_clause(rest, node)
         leads_with_string = bool(rest) and rest[0][0] == "str"
         if texts_clause is not None and leads_with_string:
-            raise ScriptParseError(f'텍스트 조건 "{name}"에 위치 인자 문자열과 texts [...]를 동시에 쓸 수 없습니다.', node.line_no)
+            raise ScriptParseError(f'텍스트 조건 "{name}"에 위치 인자 문자열과 texts [...]를 동시에 사용할 수 없습니다.', node.line_no)
         if texts_clause is not None:
             cond["texts"] = texts_clause  # new multi-text form (see _extract_texts_clause)
         elif leads_with_string:
@@ -3161,7 +3227,7 @@ def _parse_task_list(raw, node, build):
         kind = toks[i]
         if kind[0] != "word" or kind[1] not in ("cycle", "action") or i + 1 >= len(toks) or toks[i + 1][0] != "str":
             raise ScriptParseError(
-                '작업 목록은 cycle "이름" 또는 action "이름"을 차례로 적습니다(예: tasks [cycle "로그인" repeat=2 '
+                '작업 목록은 cycle "이름" 또는 action "이름"을 순서대로 입력합니다(예: tasks [cycle "로그인" repeat=2 '
                 f'action "확인"]). 읽을 수 없는 부분: {kind[1]}', node.line_no)
         name = toks[i + 1][1]
         i += 2
@@ -3352,10 +3418,10 @@ def _parse_when_header(node, build):
     step = copy.deepcopy(preserved or {})
     step.update({"type": "trigger", "cond_index": cond_index})
     step.update(_parse_directive_fields(kv, node, support_timeout=True, dual_sequence_fields=True))
-    # 🔀 갈림길: check=once면 기다리지 않고 한 번만 확인해 맞으면 after, 아니면 on_timeout으로 간다.
+    # 🔀 조건 분기: check=once면 기다리지 않고 한 번만 확인해 맞으면 after, 아니면 on_timeout으로 간다.
     check = kv.get("check")
     if check not in (None, "once", "wait"):
-        raise ScriptParseError(f"check는 once(한 번만 확인) 또는 wait(기다리기)여야 합니다: {check}", node.line_no)
+        raise ScriptParseError(f"check는 once(한 번만 확인) 또는 wait(대기)여야 합니다: {check}", node.line_no)
     step.pop("check_once", None)
     if check == "once":
         step["check_once"] = True
@@ -3499,7 +3565,7 @@ _ACTION_FIELD_WORDS = {
     "key": "키", "modifiers": "보조키", "type": "동작 종류", "drag_duration": "드래그 시간",
     "retry_enabled": "재시도", "retry_cond_index": "재시도 조건", "retry_max": "재시도 횟수",
     "retry_timeout": "재시도 시간", "retry_timeout_unit": "재시도 시간", "retry_expect": "재시도 판정",
-    "retry_on_fail": "재시도 실패 시 동작", "text": "글자", "path": "경로", "args": "인자",
+    "retry_on_fail": "재시도 실패 시 동작", "text": "텍스트", "path": "경로", "args": "인자",
 }
 _FLAG_OFF_MEANING = {
     "relative": "좌표를 창 기준이 아니라 화면 전체 기준으로 읽습니다",
@@ -3723,8 +3789,8 @@ def _parse_cycle_header(node):
     if kv.get("each"):
         if rest:
             raise ScriptParseError(
-                "each=와 repeat은 함께 쓸 수 없습니다 — 목록마다 반복할지 정해진 횟수만큼"
-                " 반복할지 하나만 고르세요.", node.line_no)
+                "each=와 repeat은 함께 사용할 수 없습니다 — 목록마다 반복할지 정해진 횟수만큼"
+                " 반복할지 하나만 선택하세요.", node.line_no)
         loop_mode = "for_each"
         for_each["for_each_var"] = kv["each"]
         if kv.get("as"):
@@ -3733,7 +3799,7 @@ def _parse_cycle_header(node):
             for_each["for_each_index_var"] = kv["index"]
     elif kv.get("as") or kv.get("index"):
         raise ScriptParseError(
-            'as=/index=는 each="목록변수"와 함께 써야 합니다.', node.line_no)
+            'as=/index=는 each="목록변수"와 함께 사용해야 합니다.', node.line_no)
 
     if rest:
         if rest[0] != ("word", "repeat") or len(rest) < 2 or rest[1][0] != "word":
@@ -3926,6 +3992,7 @@ def _parse_state_statement(node, build):
             "global_loop_duration", build.global_loop_duration)
         build.global_loop_duration_unit = preserved.get(
             "global_loop_duration_unit", build.global_loop_duration_unit)
+        build._run_hint = _run_hint_from(preserved) or build._run_hint
     build.hide_overlay = _bool_option(kv, "hide_overlay", node, build.hide_overlay)
     build.use_antiban = _bool_option(kv, "use_antiban", node, build.use_antiban)
     build.stop_on_user_input = _bool_option(kv, "stop_on_user_input", node, build.stop_on_user_input)
@@ -3952,13 +4019,13 @@ def _parse_global_variable(node, build):
     # 글자 변수는 value= 대신 text=로 적는다. 하나로 합쳐 두면 value="123"이 숫자인지
     # 글자인지 읽는 쪽이 추측해야 하고, 그 추측은 언젠가 틀린다(전화번호 앞의 0이 사라진다).
     if "initial" in kv and "initial_text" in kv:
-        raise ScriptParseError("variable의 시작값은 initial=(숫자)와 initial_text=(글자) 중 하나만 적습니다.",
+        raise ScriptParseError("variable의 시작값은 initial=(숫자)와 initial_text=(텍스트) 중 하나만 입력합니다.",
                                node.line_no)
     if "text" in kv:
         build.variables[name] = kv["text"]
     elif "value" not in kv:
         raise ScriptParseError(
-            'variable에는 value=(숫자) 또는 text=(글자)가 필요합니다.', node.line_no)
+            'variable에는 value=(숫자) 또는 text=(텍스트)가 필요합니다.', node.line_no)
     else:
         try:
             build.variables[name] = float(kv["value"])
@@ -3982,7 +4049,7 @@ def _parse_global_variable(node, build):
 def _parse_input_statement(node, build):
     """`input "이름" type=text|number|boolean|secret (required | default=값) [note="설명"]` (v2, 4.0b).
 
-    워크플로가 실행 전에 받아야 하는 값의 선언이다. 규칙(형식·required/default 중 하나·비밀
+    매크로가 실행 전에 받아야 하는 값의 선언이다. 규칙(형식·required/default 중 하나·비밀
     기본값 금지·이름)은 workflow_inputs가 정한다 - 파서·저장소·실행기가 같은 규칙을 쓴다."""
     import workflow_inputs as wi
     toks = _tokenize(node.text)[1:]
@@ -4108,7 +4175,7 @@ def _parse_document(tree, version, assets_dir=None, warnings=None):
     if len(settings_nodes) > 1:
         raise ScriptParseError("settings 문장은 하나만 있을 수 있습니다.", settings_nodes[1].line_no)
     if settings_nodes and state_nodes:
-        raise ScriptParseError("state와 settings를 함께 쓸 수 없습니다 — v2에서는 settings만 쓰세요.",
+        raise ScriptParseError("state와 settings를 함께 사용할 수 없습니다 — v2에서는 settings만 사용하세요.",
                                settings_nodes[0].line_no)
     if len(sequence_nodes) > 1:
         raise ScriptParseError("sequence 블록은 하나만 있을 수 있습니다.", sequence_nodes[1].line_no)
@@ -4318,6 +4385,7 @@ def _seed_build_from_state(build, base):
     build.takeover_pause = bool(base.get("takeover_pause", False))
     build.yield_to_others = bool(base.get("yield_to_others", False))
     build.skip_run_options_prompt = bool(base.get("skip_run_options_prompt", False))
+    build._run_hint = _run_hint_from(base)
 
     # 이름표는 **내보내기가 글에 적는 이름과 같아야** 한다. 이름이 겹친 것들을 진짜 이름으로
     # 걸면 뒤의 것이 앞의 것을 가려, 내보낸 글의 "이름 (2)" 조각이 엉뚱한 것을 고쳤다.
@@ -4615,7 +4683,7 @@ def _warn_order_shift(build, node, before, after):
     if _executable_ids(before.get("actions")) != _executable_ids(after.get("actions")):
         build.warn(node.line_no, (
             f'사이클 "{after.get("name", "")}"에는 사용자 지정 실행 순서({order})가 있습니다 — 액션이 '
-            f'바뀌어 그 번호가 다른 액션을 가리킬 수 있습니다. 사이클 관리에서 순서를 확인하세요.'))
+            f'변경돼 번호가 다른 액션과 연결될 수 있습니다. 사이클 관리에서 순서를 확인하세요.'))
 
 
 def _patch_sequence(node, build):
@@ -4789,10 +4857,18 @@ def _endless_wait_warnings(cycles, conditions, seq):
         except (TypeError, ValueError):
             timeout = 0
         action = step.get("not_detected_action")
-        return timeout <= 0 and action not in (None, "", "skip")
+        return timeout <= 0 and action not in (None, "", "skip") and not judged(step)
+
+    def judged(step):
+        # AI 판단·사용자에게 묻는 질문은 최대 대기가 0이어도 답이 '아니오'면 그 동작을 한다. 일어나지 않는다고 하면 틀린 말이다.
+        try:
+            index = step.get("cond_index", step.get("condition_index"))
+            return (conditions[int(index)] or {}).get("cond_type") == "agent"
+        except (TypeError, ValueError, IndexError):
+            return False
 
     def checks_once(step, index):
-        # 🔀 갈림길(check_once)은 기다리지 않고 지금 한 번만 본다 - 최대 대기는 쓰이지 않는다(화면은 저장 때 0으로 둔다).
+        # 🔀 조건 분기(check_once)는 기다리지 않고 지금 한 번만 본다 - 최대 대기는 쓰이지 않는다(화면은 저장 때 0으로 둔다).
         # 예전엔 이것도 '끝없이 기다립니다'로 알렸다(r9). AI 판단 조건만은 엔진이 기다리는 트리거로 돌린다(_run_check_once_branch).
         if not step.get("check_once"):
             return False
@@ -4807,11 +4883,11 @@ def _endless_wait_warnings(cycles, conditions, seq):
             if (isinstance(step, dict) and step.get("type") == "trigger" and endless(step)
                     and not checks_once(step, step.get("cond_index"))):
                 found.append(f"사이클 '{c.get('name', '')}'의 트리거('{cond_name(step.get('cond_index'))}')는 최대 대기가 0이라 "
-                             "'시간이 지나면' 동작이 일어나지 않습니다 — 맞을 때까지 끝없이 기다립니다")
+                             "'시간이 지나면' 동작이 일어나지 않습니다 — 맞을 때까지 끝없이 대기합니다")
     for item in seq:
         if isinstance(item, dict) and item.get("type") == "trigger" and not item.get("is_background") and endless(item):
             found.append(f"전체 실행의 트리거('{cond_name(item.get('condition_index'))}')는 최대 대기가 0이라 "
-                         "'시간이 지나면' 동작이 일어나지 않습니다 — 맞을 때까지 끝없이 기다립니다")
+                         "'시간이 지나면' 동작이 일어나지 않습니다 — 맞을 때까지 끝없이 대기합니다")
     return found
 
 
@@ -4821,8 +4897,8 @@ def check_state(state, runtime_inputs=None, known_secrets=None, locked_secrets=N
     오류가 아니므로 막지 않는다. 다만 이런 매크로는 사용자가 "왜 안 되지"로 한참을 쓰게 되고,
     AI 에이전트는 자기가 만든 것이 도는지 확인할 방법이 없어 그대로 넘어간다.
 
-    `runtime_inputs`: 이 워크플로를 실행할 때 **바깥에서 채워 주는** 입력 이름들 - 지금은
-    워크플로 카탈로그의 input_schema(run_workflow가 그 규칙대로 값을 받아 `${이름}`을 바꾼다).
+    `runtime_inputs`: 이 매크로를 실행할 때 **바깥에서 채워 주는** 입력 이름들 - 지금은
+    매크로 카탈로그의 input_schema(run_workflow가 그 규칙대로 값을 받아 `${이름}`을 바꾼다).
     부르는 쪽이 그 출처를 알 때만 넘긴다. 안 넘기면(편집기의 직접 실행처럼 입력을 채울 길이
     없는 경우) 예전과 똑같이 검사한다.
 
@@ -4859,14 +4935,14 @@ def check_state(state, runtime_inputs=None, known_secrets=None, locked_secrets=N
                 continue
             if count < 1:
                 label = item.get("name") or (f"{i + 1}번째" if kind == "실행 순서 줄" else f"사이클 {i + 1}")
-                warnings.append(f"{kind} '{label}'의 반복 횟수가 1보다 작아({count}) 한 번도 실행되지 않습니다 — 1 이상으로 적으세요")
+                warnings.append(f"{kind} '{label}'의 반복 횟수가 1보다 작아({count}) 한 번도 실행되지 않습니다 — 1 이상으로 입력하세요")
     if state.get("global_loop_mode") == "count":
         try:
             global_count = int(state.get("global_loop_count", 1))
         except (TypeError, ValueError, OverflowError):
             global_count = 1
         if global_count < 1:
-            warnings.append(f"전체 반복 횟수가 1보다 작습니다({global_count}) — 1 이상으로 적으세요")
+            warnings.append(f"전체 반복 횟수가 1보다 작습니다({global_count}) — 1 이상으로 입력하세요")
 
     # 조건이 어디에서도 안 쓰이면 만들어만 두고 잊은 것이다.
     used_cond = {s.get("condition_index") for s in seq if s.get("type") == "trigger"}
@@ -4886,11 +4962,11 @@ def check_state(state, runtime_inputs=None, known_secrets=None, locked_secrets=N
             used_cond.add(monitor.get("condition_index"))
     for i, c in enumerate(conditions):
         if i not in used_cond:
-            warnings.append(f"조건 '{c.get('name','')}'을(를) 아무 데서도 쓰지 않습니다")
+            warnings.append(f"조건 '{c.get('name','')}'을(를) 아무 데서도 사용하지 않습니다")
 
     # 찾을 것이 하나도 없는 조건은 **무슨 일이 있어도 안 맞는다.** 그런데 실행 중에는
     # "이미지를 찾지 못했습니다"로만 보여서, 사용자는 화면을 의심하며 시간을 쓴다.
-    # 여기서 미리 잡아야 AI가 만든 워크플로도 검증 단계에서 걸러진다.
+    # 여기서 미리 잡아야 AI가 만든 매크로도 검증 단계에서 걸러진다.
     for cond in conditions:
         kind = cond.get("cond_type") or "image"
         label = cond.get("name", "")
@@ -4899,7 +4975,7 @@ def check_state(state, runtime_inputs=None, known_secrets=None, locked_secrets=N
                 f"조건 '{label}'에 찾을 이미지가 하나도 없습니다 — 절대 감지되지 않습니다")
         if kind == "text" and not (cond.get("texts") or cond.get("text_target")):
             warnings.append(
-                f"조건 '{label}'에 찾을 글자가 하나도 없습니다 — 절대 감지되지 않습니다")
+                f"조건 '{label}'에 찾을 텍스트가 하나도 없습니다 — 절대 감지되지 않습니다")
 
     agent_condition_indexes = {
         i for i, cond in enumerate(conditions) if cond.get("cond_type") == "agent"}
@@ -4907,7 +4983,7 @@ def check_state(state, runtime_inputs=None, known_secrets=None, locked_secrets=N
         if (step.get("type") == "trigger"
                 and step.get("condition_index") in agent_condition_indexes
                 and step.get("is_background")):
-            warnings.append("AI 판단 조건은 백그라운드 감시에 사용할 수 없습니다 — 포그라운드 트리거로 바꾸세요")
+            warnings.append("AI 판단 조건은 백그라운드 감시에 사용할 수 없습니다 — 포그라운드 트리거로 변경하세요")
     for action in actions.values():
         if action.get("retry_enabled") and action.get("retry_cond_index") in agent_condition_indexes:
             warnings.append(
@@ -4918,14 +4994,14 @@ def check_state(state, runtime_inputs=None, known_secrets=None, locked_secrets=N
         # **없는 액션을 가리키는 스텝**은 실행할 때 조용히 건너뛴다 - 매크로는 "완료"로
         # 끝나는데 아무 일도 안 한 것이다. 예전에는 이 경우 엉뚱한 경고("액션이 어느
         # 사이클에도 들어 있지 않습니다")만 떠서, 사용자는 깨진 쪽이 아니라 멀쩡한 액션을
-        # 들여다보게 됐다(실측). 손으로 고친 .json이나 AI가 쓴 워크플로에서 실제로 난다.
+        # 들여다보게 됐다(실측). 손으로 고친 .json이나 AI가 쓴 매크로에서 실제로 난다.
         끊긴것 = [step.get("action_id") for step in (c.get("actions") or [])
                  if isinstance(step, dict) and step.get("action_id")
                  and step.get("action_id") not in actions]
         if 끊긴것:
             warnings.append(
-                f"사이클 '{c.get('name','')}'의 {len(끊긴것)}곳이 **지워진 액션**을 "
-                f"가리킵니다 — 실행하면 그 자리는 조용히 건너뜁니다")
+                f"사이클 '{c.get('name','')}'의 {len(끊긴것)}곳이 **삭제된 액션**과 "
+                f"연결되어 있습니다 — 실행하면 알림 없이 건너뜁니다")
         for step in (c.get("actions") or []):
             if isinstance(step, dict) and step.get("action_id"):
                 used_aid.add(step["action_id"])
@@ -4946,7 +5022,7 @@ def check_state(state, runtime_inputs=None, known_secrets=None, locked_secrets=N
     _refs(seq)
     for aid, a in actions.items():
         if aid not in used_aid:
-            warnings.append(f"액션 '{a.get('name','')}'이(가) 어디에서도 쓰이지 않습니다(사이클 액션·트리거 어디에도 없음)")
+            warnings.append(f"액션 '{a.get('name','')}'이(가) 어디에서도 사용되지 않습니다(사이클 액션·트리거 어디에도 없음)")
 
     warnings.extend(_check_variable_use(state, runtime_inputs, known_secrets, locked_secrets))
     warnings.extend(_check_costly_screen_reads(state))
@@ -4988,8 +5064,8 @@ def _check_time_units(state):
     # 감시에 적힌 모르는 단위만 아무 말 없이 지나갔다.
     훑기(state.get("global_monitors") or [], "백그라운드 감시")
     return [
-        f"시간 단위 '{unit}'을(를) 알아듣지 못합니다({어디}) — **초로 읽힙니다.** "
-        f"분은 m, 시간은 h, 밀리초는 ms로 적으세요"
+        f"시간 단위 '{unit}'을(를) 인식하지 못합니다({어디}) — **초로 읽힙니다.** "
+        f"분은 m, 시간은 h, 밀리초는 ms로 입력하세요"
         for unit, 어디 in sorted(발견.items())
     ]
 
@@ -5009,7 +5085,7 @@ def _expression_variable_names(text):
 def macro_filled_variable_names(state):
     """매크로가 **실행 중에 스스로 채우는** 변수 이름들.
 
-    화면을 읽어 담기(capture), 글자 손질, 명령 결과, 목록마다 반복의 항목·번호처럼
+    화면을 읽어 담기(capture), 텍스트 가공, 명령 결과, 목록마다 반복의 항목·번호처럼
     **액션이 만들어 내는** 값들이다. 미리 선언해 둘 필요가 없고, 실제로 SCRIPT_FORMAT.md가
     "이 문법의 본래 쓰임"이라고 적어둔 것이 바로 이것이다(읽어서 → 다음 액션이 꺼내 쓰기).
 
@@ -5031,6 +5107,8 @@ def macro_filled_variable_names(state):
                                    "process_ctl", "browser")
                 and action.get("var_name")):
             written.add(action["var_name"])
+        if action.get("type") == "ai_task" and action.get("output_var"):
+            written.add(action["output_var"])
         if action.get("type") == "run_command":
             for field in ("output_var", "exit_code_var"):
                 if action.get(field):
@@ -5062,7 +5140,7 @@ def macro_filled_variable_names(state):
 
 
 def _condition_text_variable_names(holder):
-    """조건과 찾아 클릭이 **찾을 글자**로 쓰는 칸들의 변수 이름.
+    """조건과 화면 인식 클릭이 **찾을 글자**로 쓰는 칸들의 변수 이름.
 
     둘은 같은 모양을 쓰고 엔진도 같은 함수로 펼친다(macro_core._get_condition_texts).
     찾을 대상이 실행할 때마다 달라지는 것이 이 기능의 본래 쓰임이라, 여기 변수가 들어
@@ -5078,7 +5156,7 @@ def _condition_text_variable_names(holder):
 # 자리와 짝이다 - 한쪽만 늘어나면 그 칸에 쓴 변수가 "아무 데서도 안 쓴다"로 잘못 보고되고,
 # 변수를 지울 때도 "쓰는 곳 없음"으로 보인다. 두 기능이 같은 표를 보게 여기 모아 둔다.
 #
-# 여기 없는 것: 글자 손질의 구분자(엔진이 안 펼친다), 값 담기의 화면·클립보드 출처(읽어
+# 여기 없는 것: 텍스트 가공의 구분자(엔진이 안 펼친다), 변수에 값 저장의 화면·클립보드 출처(읽어
 # 오는 것이지 적는 것이 아니다).
 VARIABLE_READ_FIELDS = {
     "paste": ("text", "path"),
@@ -5091,8 +5169,9 @@ VARIABLE_READ_FIELDS = {
     "process_ctl": ("title_pattern", "process_name"),
     "screenshot": ("path", "message"),
     "notify": ("path", "message"),
-    "file_op": ("path", "dest", "content", "name_pattern"),
+    "file_op": ("path", "dest", "content", "name_pattern", "find"),
     "run_command": ("command", "working_dir"),
+    "ai_task": ("prompt", "working_dir"),
     "text_edit": ("source_text", "find", "replace_with", "pattern"),
 }
 
@@ -5147,7 +5226,7 @@ def variable_usage_places(state, name):
             places.append(f"액션 '{액션이름(action)}'")
         elif any(str(action.get(f) or "").strip() == name
                  for f in ("var_name", "output_var", "exit_code_var")):
-            places.append(f"액션 '{액션이름(action)}'(결과를 담는 곳)")
+            places.append(f"액션 '{액션이름(action)}'(결과를 저장하는 곳)")
         elif action.get("var_edit_name") == name:
             places.append(f"액션 '{액션이름(action)}'(변수 조작)")
 
@@ -5188,10 +5267,10 @@ def variable_usage_places(state, name):
 def _check_variable_use(state, runtime_inputs=None, known_secrets=None, locked_secrets=None):
     """변수를 **읽기만 하고 아무도 안 채우는가**, 또는 **만들어만 두고 안 쓰는가**.
 
-    AI가 워크플로를 쓸 때 특히 잦다. 등록되지 않은 변수를 조건이 읽으면 엔진은 0으로
+    AI가 매크로를 쓸 때 특히 잦다. 등록되지 않은 변수를 조건이 읽으면 엔진은 0으로
     보고 조용히 계속 가므로, 실행해도 아무도 잘못을 눈치채지 못한다.
 
-    **실행 입력은 빼고 본다.** `${검색어}`가 워크플로 입력으로 선언돼 있으면 실행 전에
+    **실행 입력은 빼고 본다.** `${검색어}`가 매크로 입력으로 선언돼 있으면 실행 전에
     run_workflow가 값을 넣어 주므로 "아무도 안 채운다"가 아니다. 다만 그 이름만 뺀다 -
     선언되지 않은 `${...}`는 예전대로 알린다(모든 자리표시자를 입력으로 치면 진짜 빠진
     값이 조용히 통과한다). 같은 이름이 변수로도 선언돼 있으면 변수로 본다: 엔진에서 그
@@ -5203,7 +5282,7 @@ def _check_variable_use(state, runtime_inputs=None, known_secrets=None, locked_s
     warnings = []
     declared = set(state.get("variables") or {}) | set(state.get("variable_initial") or {})
     supplied = {str(name).strip() for name in (runtime_inputs or ()) if str(name).strip()}
-    # 워크플로 자체의 입력 선언(4.0b)이 첫째 출처다. 카탈로그(runtime_inputs)는 옛 워크플로용.
+    # 매크로 자체의 입력 선언(4.0b)이 첫째 출처다. 카탈로그(runtime_inputs)는 옛 매크로용.
     input_decls = [d for d in (state.get("inputs") or []) if isinstance(d, dict) and d.get("name")]
     supplied |= {d["name"] for d in input_decls}
     read, written = set(), macro_filled_variable_names(state)
@@ -5259,15 +5338,15 @@ def _check_variable_use(state, runtime_inputs=None, known_secrets=None, locked_s
         # 보관함은 `비밀:` 뒤의 글자를 그대로 이름으로 찾는다(credentials.REFERENCE_RE).
         for secret_name in sorted({ref[len(SECRET_PREFIX):] for ref in secret_refs} - known):
             warnings.append(
-                f"비밀값 '{secret_name}'이(가) 🔐 비밀 값에 없습니다 — 실행하면 그 자리에서 "
-                f"멈춥니다. ⚙️ 설정 → 🔐 비밀 값에 같은 이름으로 등록하세요")
+                f"보안 키 '{secret_name}'이(가) 🔐 보안 키 보관함에 없습니다 — 실행하면 이 보안 키를 사용하는 위치에서 "
+                f"정지합니다. ⚙️ 설정 → 🔐 보안 키 보관함에 같은 이름으로 등록하세요")
     if locked_secrets:
         # 이름은 있는데 이 PC(이 Windows 계정)에서 풀 수 없는 값 - 다른 PC·계정에서 저장한 파일을 옮겨 온 경우.
         locked = {str(name) for name in locked_secrets}
         for secret_name in sorted({ref[len(SECRET_PREFIX):] for ref in secret_refs} & locked):
             warnings.append(
-                f"비밀값 '{secret_name}'을(를) 이 PC에서 풀 수 없습니다(다른 PC나 다른 Windows 계정에서 저장한 값) — "
-                f"실행하면 그 자리에서 멈춥니다. ⚙️ 설정 → 🔐 비밀 값에서 같은 이름으로 다시 저장하세요")
+                f"보안 키 '{secret_name}'을(를) 이 PC에서 풀 수 없습니다(다른 PC나 다른 Windows 계정에서 저장한 값) — "
+                f"실행하면 이 보안 키를 사용하는 위치에서 정지합니다. ⚙️ 설정 → 🔐 보안 키 보관함에서 같은 이름으로 다시 저장하세요")
     for name in sorted(read - declared - written - supplied):
         # 어디서 읽는지 - 예전엔 이름만 알려 액션을 하나씩 열어 찾아야 했다(처음 쓰는 사람 시험 4차).
         token = "${" + name + "}"
@@ -5276,19 +5355,19 @@ def _check_variable_use(state, runtime_inputs=None, known_secrets=None, locked_s
                  if isinstance(a, dict) and token in json.dumps(a, ensure_ascii=False)]
         users += [f"조건 {c.get('name') or '이름 없음'}" for c in (state.get("conditions") or [])
                   if isinstance(c, dict) and (c.get("var_name") == name or token in json.dumps(c, ensure_ascii=False))]
-        where = f"(쓰는 곳: {', '.join(dict.fromkeys(u for u in users if u))})" if users else ""
+        where = f"(사용하는 곳: {', '.join(dict.fromkeys(u for u in users if u))})" if users else ""
         # '0으로 취급'은 옛말이다 - 지금은 그 값을 넣는 단계는 멈추고, 그 값을 보는 조건은 늘 '아님'이다(macro_core).
         warnings.append(
             f"변수 '{name}'을(를) 읽기만 하고 어디에도 만들어 두지 않았습니다{where} "
-            f"— 실행하면 그 값을 넣는 액션은 멈추고 그 값을 보는 조건은 늘 '아님'이 됩니다. "
-            f"📥 값을 변수에 담기나 🔢 변수 조작으로 먼저 값을 넣으세요")
+            f"— 실행하면 이 변수를 입력하는 액션은 정지하고, 이 변수를 확인하는 조건은 항상 '아님'이 됩니다. "
+            f"📥 변수에 값 저장이나 🔢 변수 조작으로 먼저 값을 입력하세요")
     for name in sorted(declared - (read | written)):
-        warnings.append(f"변수 '{name}'을(를) 아무 데서도 쓰지 않습니다")
+        warnings.append(f"변수 '{name}'을(를) 아무 데서도 사용하지 않습니다")
     for decl in input_decls:
         # 같은 이름 변수의 시작값이 되는 입력은 변수가 읽히면 쓰인 것이다.
         if decl["name"] not in read and decl["name"] not in declared:
-            warnings.append(f"입력 '{decl['name']}'을(를) 아무 데서도 쓰지 않습니다 — "
-                            f"실행할 때마다 묻기만 하고 쓰이지 않습니다")
+            warnings.append(f"입력 '{decl['name']}'을(를) 아무 데서도 사용하지 않습니다 — "
+                            f"실행할 때마다 입력받기만 하고 사용되지 않습니다")
     return warnings
 
 
@@ -5325,7 +5404,7 @@ def _check_costly_screen_reads(state):
         cond = conditions[index]
         if cond.get("cond_type") == "text" and whole_screen(cond):
             warnings.append(
-                f"조건 '{cond.get('name','')}'이(가) 반복 안에서 화면 전체를 글자로 읽습니다 "
+                f"조건 '{cond.get('name','')}'이(가) 반복 안에서 화면 전체를 텍스트로 읽습니다 "
                 f"— 검색 영역을 정하면 훨씬 빨라집니다")
 
     for aid in sorted(repeating_actions):
@@ -5334,11 +5413,11 @@ def _check_costly_screen_reads(state):
         if atype == "capture_value" and action.get("source") in ("screen_text", "qr", "barcode") \
                 and whole_screen(action):
             warnings.append(
-                f"액션 '{action.get('name','')}'이(가) 반복 안에서 화면 전체를 훑습니다 "
+                f"액션 '{action.get('name','')}'이(가) 반복 안에서 화면 전체를 검색합니다 "
                 f"— 읽을 영역을 정하면 훨씬 빨라집니다")
         if atype == "find_click" and action.get("target_type") == "text" and whole_screen(action):
             warnings.append(
-                f"액션 '{action.get('name','')}'이(가) 반복 안에서 화면 전체를 글자로 읽습니다 "
+                f"액션 '{action.get('name','')}'이(가) 반복 안에서 화면 전체를 텍스트로 읽습니다 "
                 f"— 검색 영역을 정하면 훨씬 빨라집니다")
     return warnings
 
@@ -5359,12 +5438,12 @@ def _describe_action_change(old, new):
     # 붙여넣을 글·알림 문구·실행할 프로그램 등 사람이 적는 칸도 무엇이 달라졌는지 쓴다 - 예전엔 '설정이 바뀜'뿐이라
     # 버전 미리보기에서 어느 판이 '출근 완료'인지 알 수 없었다(2026-11-22 처음 쓰는 사람 시험 13차 b).
     clip = lambda v: (repr(v) if len(str(v)) <= 40 else repr(str(v)[:39] + "…"))
-    for field, label in (("text", "글자"), ("message", "알림 문구"), ("path", "프로그램"), ("command", "명령"),
+    for field, label in (("text", "텍스트"), ("message", "알림 문구"), ("path", "프로그램"), ("command", "명령"),
                          ("url", "주소"), ("name", "이름")):
         if field in old or field in new:
             if (old.get(field) or "") != (new.get(field) or ""):
                 bits.append(f"{label} {clip(old.get(field) or '')} → {clip(new.get(field) or '')}")
-    for field, label in (("texts", "찾을 글자"), ("images", "찾을 이미지"),
+    for field, label in (("texts", "찾을 텍스트"), ("images", "찾을 이미지"),
                          ("key", "키"), ("threshold", "정확도")):
         if old.get(field) != new.get(field):
             if field == "images":   # base64 원문을 그대로 보여주면 읽을 수 없다
@@ -5378,7 +5457,7 @@ def _describe_action_change(old, new):
         if o != n:
             bits.append(f'{label} {"켜짐" if n else "꺼짐"}')
     if not bits and old != new:
-        bits.append("설정이 바뀜")
+        bits.append("설정이 변경됨")
     return " / ".join(bits) if bits else None
 
 
@@ -5421,7 +5500,7 @@ def diff_states(base, result):
         elif old != new:
             n_old, n_new = len(old.get("actions") or []), len(new.get("actions") or [])
             changed["사이클"].append({"이름": name, "무엇": f"액션 {n_old}개 → {n_new}개"})
-            warnings.append(f"기존 사이클 '{name}'의 내용을 통째로 바꿨습니다")
+            warnings.append(f"기존 사이클 '{name}'의 내용 전체를 변경했습니다")
     removed["사이클"] = [name for name in old_c if name not in new_c]
 
     for name, new in new_d.items():
@@ -5429,7 +5508,7 @@ def diff_states(base, result):
         if old is None:
             added["조건"].append(name)
         elif old != new:
-            changed["조건"].append({"이름": name, "무엇": "설정이 바뀜"})
+            changed["조건"].append({"이름": name, "무엇": "설정이 변경됨"})
             warnings.append(f"기존 조건 '{name}'을(를) 덮어썼습니다")
     removed["조건"] = [name for name in old_d if name not in new_d]
 
@@ -5446,10 +5525,10 @@ def diff_states(base, result):
     global_labels = {
         "hide_overlay": "오버레이 숨김",
         "use_antiban": "매번 조금씩 다르게 움직이기",
-        "stop_on_user_input": "마우스 잡으면 정지",
-        "takeover_pause": "잡으면 정지 대신 일시정지",
+        "stop_on_user_input": "마우스 조작 시 정지",
+        "takeover_pause": "조작 시 정지 대신 일시정지",
         "yield_to_others": "다른 실행에 비켜 주는 감시",
-        "skip_run_options_prompt": "시작할 때 실행 설정 묻지 않음",
+        "skip_run_options_prompt": "시작할 때 실행 설정 확인하지 않음",
         "variables": "변수 현재값",
         "variable_initial": "변수 초기값",
         "current_cycle_idx": "현재 사이클",
@@ -5500,14 +5579,14 @@ def _format_point(pair):
 
 
 def _format_find_click_line(name, action, assets_dir):
-    """🔍 찾아 클릭을 사람이 읽는 한 줄로. 이미지는 조건과 같은 방식으로 파일에 빼고 이름만 남긴다."""
+    """🔍 화면 인식 클릭을 사람이 읽는 한 줄로. 이미지는 조건과 같은 방식으로 파일에 빼고 이름만 남긴다."""
     target_type = action.get("target_type", "image")
     parts = [f'find_click "{name}" {target_type}']
 
     if target_type == "image":
         images = action.get("images") or ([action["image_b64"]] if action.get("image_b64") else [])
         filenames = _write_image_assets(images, name, assets_dir,
-                                        f'찾아 클릭 "{name}"')
+                                        f'화면 인식 클릭 "{name}"')
         parts[0] += " [" + " ".join(f'"{fn}"' for fn in filenames) + "]"
     else:
         texts = action.get("texts") or ([action["text"]] if action.get("text") else [])
@@ -5643,7 +5722,7 @@ def _format_action_line(name, action, assets_dir=None):
         op = action.get("op") or "focus"
         target = action.get("target") or "match"
         if op == "wait":
-            # ⏳ 창이 뜰 때까지 기다리기 - 늘 제목·프로그램으로 찾으므로 target은 적지 않는다.
+            # ⏳ 창 표시 대기 - 늘 제목·프로그램으로 찾으므로 target은 적지 않는다.
             line = f'window {_q(name)} op=wait'
             if action.get("title_pattern"):
                 line += f' title={_q(action["title_pattern"])}'
@@ -5739,6 +5818,18 @@ def _format_action_line(name, action, assets_dir=None):
         if action.get("on_error") and action["on_error"] != "continue":
             line += f' on_error={action["on_error"]}'
         return line
+    if atype == "ai_task":
+        line = (f'ai_task {_q(name)} {_q(action.get("prompt", ""))}'
+                f' ai={_AI_TASK_NAMES.get(action.get("provider"), action.get("provider") or "?")}'
+                f' dir={_q(action.get("working_dir", ""))}')
+        if action.get("allow_edits") is True:
+            line += " edits"
+        if action.get("output_var"):
+            line += f' into={_q(action["output_var"])}'
+        if action.get("timeout") is not None:
+            seconds = float(action["timeout"]) * unit_to_seconds_multiplier(action.get("timeout_unit", "s"))
+            line += f" timeout={seconds:g}s"
+        return line
     if atype == "text_edit":
         op = action.get("op") or "trim"
         line = (f'text_edit {_q(name)} into={_q(action.get("var_name", ""))} op={op}'
@@ -5754,7 +5845,7 @@ def _format_action_line(name, action, assets_dir=None):
                             ("all", "extract_all")):
             if field in allowed and action.get(field):
                 line += f" {flag}"
-        # 기본값(keep)은 생략한다 - 줄이 짧아야 읽힌다(찾아 클릭과 같은 규칙).
+        # 기본값(keep)은 생략한다 - 줄이 짧아야 읽힌다(화면 인식 클릭과 같은 규칙).
         if action.get("on_no_match") and action["on_no_match"] != "keep":
             line += f' on_no_match={action["on_no_match"]}'
         return line
@@ -5915,7 +6006,7 @@ def _is_alias_of(label, original):
 
     이름이 겹친 것들은 글 안에서 " (2)"처럼 구분해 적는다. 그 구분용 이름이 다시 읽을 때
     **진짜 이름으로 굳으면** 안 된다 - 조건 이름은 앱에서 원래 겹칠 수 있고, 이름으로 이어진
-    다른 것들(AI 체크포인트, 워크플로 메타데이터, 실행 기록)이 원래 이름을 가리키고 있다."""
+    다른 것들(AI 체크포인트, 매크로 메타데이터, 실행 기록)이 원래 이름을 가리키고 있다."""
     if not original or not isinstance(label, str) or label == original:
         return False
     m = re.fullmatch(re.escape(original) + r" \((\d+)\)", label)
@@ -5925,7 +6016,7 @@ def _is_alias_of(label, original):
 def _alias_comment(label, original):
     """구분용 이름으로 적은 줄 끝에 원래 이름을 밝혀 둔다(사람과 AI가 별개 이름으로 오해하지 않게)."""
     if original and label != original:
-        return f"  # 이 글 안에서만 쓰는 구분용 이름 — 원래 이름: {_q(original)}"
+        return f"  # 이 글 안에서만 사용하는 구분용 이름 — 원래 이름: {_q(original)}"
     return ""
 
 
@@ -6013,7 +6104,7 @@ def _format_condition_line(cond, name, assets_dir):
                 or cond.get("agent_photo_window")):
             # v1에는 형식 있는 판단·판단 실행기를 적을 자리가 없다. 예/아니오로 줄여 쓰면 뜻이 바뀐다.
             raise ScriptExportError(
-                f'AI 판단 "{name}"의 출력 형식·판단 실행기·굳힌 답은 Script v1으로 쓸 수 없습니다(v2로 저장하세요).')
+                f'AI 판단 "{name}"의 출력 형식·판단 실행기·고정한 답은 Script v1으로 사용할 수 없습니다(v2로 저장하세요).')
         prompt = json.dumps(cond.get("agent_prompt") or "이 조건이 충족되었습니까?", ensure_ascii=False)
         choices = cond.get("agent_choices") or ["예", "아니오"]
         choice_text = " ".join(json.dumps(str(value), ensure_ascii=False) for value in choices[:2])
@@ -6061,7 +6152,7 @@ def _after_loop_wait(item):
 
 
 def weekdays_suffix(cond):
-    """'매일' 시간 조건의 요일 표기(` days=mon,tue,wed,thu,fri`). 매일이면 빈 글자 - 예전 글과 똑같다."""
+    """'매일' 시간 조건의 요일 표기(` days=mon,tue,wed,thu,fri`). 매일이면 빈 텍스트 - 예전 글과 똑같다."""
     days = time_condition_weekdays(cond)
     return f' days={",".join(WEEKDAY_CODES[d] for d in days)}' if days else ""
 
@@ -6224,7 +6315,7 @@ def _format_steps(
             continue
 
         if step.get("type") == "record_group_start":
-            label = step.get("label", "화면녹화 분할")
+            label = step.get("label", "화면 녹화 분할")
             lines.append(f'{indent}{off}group {_q(label)}:')
             depth = 1
             j = i + 1
@@ -6379,10 +6470,10 @@ def generate_script(data, assets_dir=None, *, include_preserve=True, version=2,
     if version == 1:
         if (data or {}).get("inputs"):
             # v1에는 입력 선언 문법이 없다. 조용히 빼면 실행 계약이 사라진 파일이 나온다.
-            raise ValueError("입력 선언(input)이 있는 워크플로는 Script v1로 쓸 수 없습니다")
+            raise ValueError("입력 선언(input)이 있는 매크로는 Script v1로 사용할 수 없습니다")
         return _generate_script_v1(data, assets_dir, include_preserve=include_preserve)
     if version != 2:
-        raise ValueError(f"쓸 수 있는 형식은 1과 2뿐입니다: {version}")
+        raise ValueError(f"사용할 수 있는 형식은 1과 2뿐입니다: {version}")
     import script_v2_writer
     return script_v2_writer.render(data, assets_dir=assets_dir, comments_from=comments_from,
                                    fragment=comments_fragment)
@@ -6431,6 +6522,10 @@ def _generate_script_v1(data, assets_dir=None, *, include_preserve=True):
         "global_loop_duration": data.get("global_loop_duration", 60.0),
         "global_loop_duration_unit": data.get("global_loop_duration_unit", "s"),
     }
+    # 실행 중 동작의 '이 매크로만' 칸 - 글을 다녀와도 '모든 매크로 기본값을 따름'이 이 매크로만으로 바뀌지 않게.
+    if isinstance(data.get("run_overrides"), dict):
+        state_payload["run_overrides"] = dict(data["run_overrides"])
+        state_payload["run_values"] = {key: bool(data.get(key, RUN_BEHAVIOR_FACTORY[key])) for key in RUN_BEHAVIOR_KEYS}
     if include_preserve:
         lines.append(
             "state "

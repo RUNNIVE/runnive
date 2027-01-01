@@ -158,6 +158,10 @@ Ornel은 자기 안에서 웹 서버를 띄우고 창이 거기 붙는다. 전�
 > an AI program running on the same PC (e.g. Ollama, 127.0.0.1 only). (5) Answering from the
 > phone: questions a macro asks the user can also be sent to the user's own Telegram 1:1 chat,
 > and the pressed button is read back by polling Telegram (no inbound connection).
+> (6) Example image generation is hidden pending review. External generation is off by default.
+> For a reviewed, non-sensitive, non-confidential task, the user can approve one request to
+> OpenAI with their own synthetic text and image options. The API key stays in the credential
+> store and is used for authentication. Local generation never falls back to the API.
 >
 > Ornel sends nothing to the developer: no telemetry, no accounts, no ads, and no downloaded
 > program code. Its license (15-day trial) and update checks go only to the Microsoft Store
@@ -181,6 +185,9 @@ Ornel은 자기 안에서 웹 서버를 띄우고 창이 거기 붙는다. 전�
 > Claude Code·Codex 명령줄 도구(Anthropic·OpenAI로 전송) 또는 같은 PC의 AI 프로그램(Ollama 등, 127.0.0.1만)에
 > 보냅니다. (5) 휴대폰으로 답하기: 매크로가 사람에게 묻는 질문을 사용자 본인의 텔레그램 1:1 대화로도 보내고,
 > 누른 버튼을 텔레그램에 물어 받아 옵니다(들어오는 연결 없음).
+> (6) 예시 그림 만들기는 검수 중이라 숨겨 두었고 외부 생성은 기본으로 꺼져 있습니다.
+> 민감·기밀 정보가 없는 작업임을 확인하면 사람이 직접 쓴 가상 예시와 그림 옵션만 한 번 승인해
+> OpenAI에 보낼 수 있습니다. API 키는 보안 키 보관함에 저장해 인증에 씁니다. 로컬 실패 시 외부로 전환하지 않습니다.
 >
 > 개발자에게는 아무것도 보내지 않습니다: 사용 통계, 계정, 광고, 프로그램 코드 내려받기가 없습니다.
 > 업데이트 확인은 Windows 스토어 API로 Microsoft Store에만 묻습니다.

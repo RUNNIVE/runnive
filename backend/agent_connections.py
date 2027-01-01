@@ -420,7 +420,7 @@ class AgentConnectionManager:
         if re.search(r"(?m)^\s*(\[\s*mcp_servers\.ornel\s*[\].]|mcp_servers\.ornel\s*[.=]|ornel\s*=\s*\{)", outside):
             raise AgentConnectionError(
                 "existing_unmanaged_connection",
-                "Codex 설정에 사용자가 만든 RUNNIVE 항목이 이미 있어 자동으로 바꾸지 않았습니다.",
+                "Codex 설정에 사용자가 만든 RUNNIVE 항목이 이미 있어 자동으로 변경하지 않았습니다.",
                 409,
             )
         pattern = re.compile(
@@ -474,7 +474,7 @@ class AgentConnectionManager:
         if configured and not managed:
             raise AgentConnectionError(
                 "existing_unmanaged_connection",
-                "Claude Code에 사용자가 만든 'ornel' MCP 항목이 이미 있어 자동으로 바꾸지 않았습니다.", 409)
+                "Claude Code에 사용자가 만든 'ornel' MCP 항목이 이미 있어 자동으로 변경하지 않았습니다.", 409)
         if configured:
             self._run_claude_code(["mcp", "remove", "--scope", "user", "ornel"])
         entry = self._mcp_entry(client_id)
@@ -621,7 +621,7 @@ class AgentConnectionManager:
                 os.remove(path)
         except Exception as exc:
             cleanup_error = (
-                f"연결 키는 지웠지만 {paths[client_id]['label']} 설정 파일을 정리하지 "
+                f"연결 키는 삭제했지만 {paths[client_id]['label']} 설정 파일을 정리하지 "
                 f"못했습니다: {exc} (파일: {path})")
             print(f"[Ornel] {cleanup_error}")
 
@@ -793,16 +793,16 @@ class AgentConnectionManager:
     @staticmethod
     def _state_message(status: Dict[str, Any]) -> str:
         if status.get("bypassing_mcp"):
-            return ("AI가 RUNNIVE에 접근하고는 있지만 MCP 도구를 쓰지 않고 있습니다. "
-                    "AI 앱에서 RUNNIVE 도구가 보이는지 확인하세요 - 도구가 안 보이면 "
-                    "AI가 소스코드를 뒤지며 훨씬 느리게 우회합니다.")
+            return ("AI가 RUNNIVE에 접속했지만 RUNNIVE 도구를 사용하지 않고 있습니다. "
+                    "AI 앱에서 RUNNIVE 도구가 보이는지 확인하세요 - 도구가 보이지 않으면 "
+                    "작업이 훨씬 느려집니다.")
         if status.get("setup_lost"):
             return ("연결을 저장한 기록은 있지만 지금 AI 앱 설정 파일에는 RUNNIVE가 없습니다. "
                     "AI 앱을 종료한 뒤 [연결]을 다시 눌러 주세요.")
         if status.get("error"):
             return f"AI 앱 설정 파일을 확인할 수 없습니다: {status['error']}"
         if status.get("stale_bridge"):
-            return "AI 앱이 옛 버전의 RUNNIVE 연결로 돌고 있습니다. AI 앱을 다시 시작하세요."
+            return "AI 앱이 이전 버전의 RUNNIVE 연결로 실행 중입니다. AI 앱을 다시 시작하세요."
         if status.get("state") == "available":
             if not status.get("bridge_online"):
                 return ("전에는 정상으로 통신했지만 지금은 AI 앱과 연결이 끊겨 있습니다. "
@@ -814,8 +814,8 @@ class AgentConnectionManager:
             except (TypeError, ValueError):
                 configured_at = 0
             if configured_at and time.time() - configured_at > 600:
-                return ("연결을 걸어둔 지 한참 됐는데 아직 한 번도 통신하지 못했습니다. "
-                        "AI 앱에서 RUNNIVE 도구가 보이는지 확인하세요 - 안 보이면 "
+                return ("연결을 등록했지만 아직 통신하지 못했습니다. "
+                        "AI 앱에서 RUNNIVE 도구가 보이는지 확인하세요 - 보이지 않으면 "
                         "AI 앱을 완전히 종료했다가 다시 켜야 합니다.")
             return "등록됐습니다. AI 앱을 다시 시작하면 사용할 수 있습니다."
         return "아직 연결되지 않았습니다. [연결]을 눌러 AI 앱에 RUNNIVE를 등록하세요."

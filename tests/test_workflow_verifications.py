@@ -15,19 +15,19 @@ SCRIPT = '''version 2
 input "검색어" type=text required
 variable "결과" text=""
 cycle "찾기":
-    paste "넣기" text "${검색어}"
+    paste "추가" text "${검색어}"
 sequence repeat 1:
     run cycle "찾기"
 '''
 
-SCRIPT_COMMENTED = '''# 주문 찾기 매크로 - 사람이 단 설명
+SCRIPT_COMMENTED = '''# 주문 찾기 매크로 - 사용자가 단 설명
 version 2
 input "검색어" type=text required
 
-variable "결과" text=""   # 결과를 담는다
+variable "결과" text=""   # 결과를 저장한다
 cycle "찾기":
-    # 검색칸에 넣기
-    paste "넣기" text "${검색어}"
+    # 검색란에 추가
+    paste "추가" text "${검색어}"
 sequence repeat 1:
     run cycle "찾기"
 '''
@@ -67,7 +67,7 @@ def test_네_가지_상태():
     store.record("주문.ams", fp, status="completed")
     assert store.state_for("주문.ams", fp)["label"] == "끝까지만"
     store.record("주문.ams", fp, status="verification_failed",
-                 conditions=[{"name": "저장 완료", "passed": False, "error": "화면 글자 원문"}])
+                 conditions=[{"name": "저장 완료", "passed": False, "error": "화면 텍스트 원문"}])
     state = store.state_for("주문.ams", fp)
     assert state["state"] == "failed" and state["label"] == "최근 실패"
     assert state["conditions"] == [{"name": "저장 완료", "passed": False}]   # 오류 원문은 남기지 않는다

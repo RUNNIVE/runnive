@@ -20,7 +20,7 @@ def _rejects(call, *, message=None):
         if message is not None:
             assert message in str(exc), f"오류 문구에 '{message}'가 없다: {exc}"
         return
-    raise AssertionError("VariableExpressionError가 나야 하는데 그냥 통과했다")
+    raise AssertionError("VariableExpressionError가 나야 하는데 통과했다")
 
 
 def test_expression_supports_variables_arithmetic_functions_and_conditionals():
@@ -130,7 +130,7 @@ def test_반올림_함수들은_실수를_돌려준다():
     from variable_expressions import _FUNCTIONS
     for name in ("round", "floor", "ceil"):
         result = _FUNCTIONS[name](2.7)
-        assert isinstance(result, float), f"{name}이 {type(result).__name__}를 돌려줍니다"
+        assert isinstance(result, float), f"{name}이 {type(result).__name__}를 반환합니다"
 
 
 def test_거듭제곱_연산자_자체가_실수로_계산한다():
@@ -140,7 +140,7 @@ def test_거듭제곱_연산자_자체가_실수로_계산한다():
     import ast
     from variable_expressions import _BINARY_OPERATORS
     power = _BINARY_OPERATORS[ast.Pow]
-    assert isinstance(power(2, 3), float), "거듭제곱이 정수를 돌려줍니다"
+    assert isinstance(power(2, 3), float), "거듭제곱이 정수를 반환합니다"
     try:
         power(9, 9 ** 99)
     except OverflowError:
@@ -178,7 +178,7 @@ def test_깨진_변수를_실제로_쓰면_이유를_말해준다():
         except VariableExpressionError:
             pass
         else:
-            assert False, f"{expression} 을(를) 조용히 넘겼습니다"
+            assert False, f"{expression} 을(를) 알림 없이 넘겼습니다"
 
 
 # ── 내부 이름이 사용자 변수를 밀어내 조용히 틀리던 것 ────────────────────────

@@ -62,11 +62,11 @@ def test_0초짜리_실행은_시작하자마자_멈춘다():
         return stopped, notices
 
     stopped, notices = _run_with(0.0)
-    assert stopped, "0초로 두면 시작하자마자 멈춘다 - 그래서 0을 저장하면 안 된다"
+    assert stopped, "0초로 두면 시작하자마자 정지한다 - 그래서 0을 저장하면 안 된다"
     assert any("시간" in n for n in notices), notices
 
     stopped, _ = _run_with(-30.0)
     assert stopped, "음수도 마찬가지다"
 
     stopped, _ = _run_with(600.0)
-    assert not stopped, "제대로 된 값인데 곧바로 멈췄다"
+    assert not stopped, "제대로 된 값인데 곧바로 정지했다"

@@ -16,99 +16,102 @@
     'use strict';
 
     const CU = 'help-cu';
+    // help = [도움말 칸, 주제 제목, 그 주제에서 칠해 줄 줄의 굵은 낱말(없어도 된다)]
     const T = (tip, help) => ({ tip, help });
 
     const TIPS = {
-        // ── 🤖 실행 단위로 만들기: 머리 ──
-        'cu.rv.back': T('작업 목록으로 돌아갑니다. 지금까지 고른 것은 그대로 남습니다.', [CU, '실행 단위로 만들기']),
-        'cu.rv.title': T('AI가 한 작업을 검토해서 사이클이나 액션으로 만드는 화면입니다.', [CU, '실행 단위로 만들기']),
-        'cu.rv.steps': T('이번에 옮길 단계 수입니다. 접힌 단계와 실패한 동작은 세지 않습니다.', [CU, '옮기지 않는 것']),
-        'cu.rv.confirmed': T('기록에 근거가 있어서 그대로 옮기는 단계입니다. 손대지 않아도 됩니다.', [CU, '상태 표시']),
-        'cu.rv.review': T('그대로 옮기면 빗나갈 수 있는 단계입니다. 그대로 쓸지, 뺄지 골라 주세요.', [CU, '상태 표시']),
-        'cu.rv.unconvertible': T('RUNNIVE 동작으로 옮길 방법이 없는 단계입니다. 빼거나 다른 방법을 고릅니다.', [CU, '상태 표시']),
-        'cu.rv.removed': T('뺀 단계입니다. 되돌리기를 누르면 다시 들어갑니다.', [CU, '상태 표시']),
-        'cu.rv.input': T('실행할 때마다 값이 달라질 수 있는 입력입니다. 실행 입력과 고정값 가운데 하나를 고릅니다.', [CU, '입력값']),
-        'cu.rv.screen': T('바로 앞 화면에 보였던 글자를 넣은 단계입니다. 매번 화면에서 읽어야 하면 AI 판단이나 사람 확인을 넣으세요.', [CU, '입력값']),
-        'cu.rv.hint': T('AI가 화면을 여러 번 살핀 뒤에 한 동작입니다. 대개 확인이라 저장을 막지 않습니다.', [CU, '입력값']),
-        'cu.rv.remaining': T('아직 정하지 않은 단계 수입니다. 0이 돼야 리허설과 저장을 합니다.', [CU, '상태 표시']),
-        'cu.rv.done': T('모든 단계를 정했습니다. 리허설로 흐름을 보거나 바로 저장하세요.', [CU, '리허설과 저장']),
-        'cu.rv.next': T('아직 정하지 않은 다음 단계로 갑니다.', [CU, '결정 단추']),
-        'cu.rv.dropUnconv': T('아직 아무것도 고르지 않은 변환 불가 단계를 한꺼번에 뺍니다. 되돌리기로 하나씩 살립니다.', [CU, '결정 단추']),
-        'cu.rv.need': T('이 단계는 골라야 저장할 수 있습니다.', [CU, '결정 단추']),
-        'cu.rv.irreversible': T('보내기·지우기처럼 한 번 하면 되돌리기 어려운 동작일 수 있습니다. 리허설에서는 실제로 하지 않습니다.', [CU, '리허설과 저장']),
+        // ── 🤖 매크로로 만들기: 단계 이름 옆 상태 ──
+        'cu.rv.confirmed': T('기록대로 매크로에 들어가는 단계입니다.', [CU, '상태 표시']),
+        'cu.rv.review': T('클릭 위치가 빗나갈 수 있는 단계입니다. 아래의 [그대로 사용]이나 [이 단계 제외]를 누르세요.', [CU, '상태 표시', '확인 필요']),
+        'cu.rv.choose': T('사용자가 선택해야 하는 단계입니다. 아래 버튼 가운데 하나를 누르세요.', [CU, '상태 표시', '선택 필요']),
+        'cu.rv.unconvertible': T('RUNNIVE가 다시 할 수 없는 단계입니다. 필요 없으면 아래의 [이 단계 제외]를 누르세요.', [CU, '상태 표시', '변환 불가']),
+        'cu.rv.removed': T('매크로에 추가하지 않는 단계입니다. 추가하려면 이 줄의 [다시 추가]를 누르세요.', [CU, '상태 표시', '제외함']),
+        'cu.rv.irreversible': T('전송이나 삭제처럼 실행한 뒤 되돌리기 어려운 동작일 수 있습니다. 리허설에서는 실제로 실행하지 않습니다.', [CU, '상태 표시', '되돌리기 어려움']),
 
-        // ── 안내 줄 ──
-        'cu.rv.calMeasured': T('그 창을 실제로 재서 좌표를 맞췄습니다.', [CU, '창 보정·창 제목']),
-        'cu.rv.calGuess': T('창 배율과 제목 표시줄 높이를 짐작한 상태입니다. 그 창이 열려 있으면 보정을 눌러 재 주세요.', [CU, '창 보정·창 제목']),
-        'cu.rv.calBtn': T('지금 열린 그 창의 크기를 재서 좌표를 맞춥니다. 창을 옮기거나 누르지는 않습니다.', [CU, '창 보정·창 제목']),
-        'cu.rv.windows': T('‘창 안에서’가 찾을 창 제목이 매크로에 저장됩니다. 제목에 문서 이름이 들어 있을 수 있으니 한 번 보세요.', [CU, '창 보정·창 제목']),
-        'cu.rv.windowBtn': T('저장될 창 제목을 보고 고칩니다. 처음에는 프로그램 이름만 넣어 둡니다.', [CU, '창 보정·창 제목']),
-        'cu.rv.script': T('AI가 페이지 안 코드로 한 일은 다시 돌릴 수 없어서 옮기지 않습니다. 그 일이 페이지를 바꿨다면 뒤 단계에서 멈출 수 있으니 리허설로 보세요.', [CU, '옮기지 않는 것']),
-        'cu.rv.skipped': T('실패한 동작, 그리고 AI가 둘러보거나 다시 하기 전에 해 본 단계는 옮기지 않습니다. 지운 것은 아니고 목록에서 펼쳐 볼 수 있습니다.', [CU, '옮기지 않는 것']),
-        'cu.rv.warnings': T('옮기면서 알아 둘 점입니다. 저장을 막지는 않습니다.', [CU, '옮기지 않는 것']),
-
-        // ── 단계를 어떻게 다시 하나(단계 이름 옆) ──
-        'cu.how.window_relative': T('창 안의 같은 자리를 누릅니다. 창을 옮겨도 따라갑니다.', [CU, '상태 표시']),
-        'cu.how.desktop_point': T('기록할 때 화면의 그 자리를 그대로 누릅니다. 창을 옮기면 빗나갑니다.', [CU, '상태 표시']),
-        'cu.how.browser_locator': T('웹 페이지에서 그 단추나 칸을 찾아서 누릅니다. 자리가 바뀌어도 찾아갑니다.', [CU, '상태 표시']),
-        'cu.how.type_at_focus': T('지금 커서가 있는 칸에 글자를 넣습니다.', [CU, '상태 표시']),
+        // ── 단계를 다시 하는 방법([수정]을 누르면 보인다) ──
+        'cu.how.window_relative': T('창 안의 같은 위치를 누릅니다. 창을 이동해도 올바른 위치를 클릭합니다.', [CU, '창 보정·창 제목', '창에 맞추기']),
+        'cu.how.desktop_point': T('기록할 때와 같은 화면 위치를 누릅니다. 창을 이동하면 잘못된 위치를 누릅니다.', [CU, '상태 표시', '확인 필요']),
+        'cu.how.browser_locator': T('웹페이지에서 버튼이나 입력란을 찾아 클릭합니다. 위치가 변경돼도 찾습니다.', [CU, '상태 표시']),
+        'cu.how.type_at_focus': T('지금 커서가 있는 칸에 텍스트를 입력합니다.', [CU, '입력값']),
         'cu.how.key': T('키를 누릅니다.', [CU, '상태 표시']),
-        'cu.how.scroll': T('화면을 굴립니다.', [CU, '상태 표시']),
-        'cu.how.scroll_here': T('마우스가 있는 자리에서 화면을 굴립니다.', [CU, '상태 표시']),
-        'cu.how.drag': T('누른 채 끌어서 옮깁니다.', [CU, '상태 표시']),
-        'cu.how.launch': T('프로그램을 켭니다.', [CU, '상태 표시']),
-        'cu.how.browser_goto': T('웹 페이지를 엽니다.', [CU, '상태 표시']),
-        'cu.how.shell': T('명령을 돌리는 셸 단계가 됩니다.', [CU, '상태 표시']),
-        'cu.how.wait': T('잠시 기다립니다.', [CU, '상태 표시']),
-        'cu.how.desktop_element': T('앱 창 안의 단추나 칸을 종류와 이름으로 찾아서 누릅니다. 창을 옮겨도 찾아갑니다.', [CU, '상태 표시']),
-        'cu.how.desktop_element_value': T('앱 창 안의 입력칸을 종류와 이름으로 찾아서 값을 넣습니다.', [CU, '상태 표시']),
-        'cu.how.human_check': T('사람에게 확인을 받고 넘어갑니다.', [CU, '상태 표시']),
+        'cu.how.scroll': T('화면을 스크롤합니다.', [CU, '상태 표시']),
+        'cu.how.scroll_here': T('마우스가 있는 위치에서 화면을 스크롤합니다.', [CU, '상태 표시']),
+        'cu.how.drag': T('마우스를 누른 채 드래그해 이동합니다.', [CU, '상태 표시']),
+        'cu.how.launch': T('프로그램을 켭니다.', [CU, '결정 버튼', '프로그램 위치 입력']),
+        'cu.how.browser_goto': T('웹 페이지를 엽니다.', [CU, '결정 버튼', '웹 주소 입력']),
+        'cu.how.shell': T('AI가 실행한 명령을 똑같이 다시 실행합니다.', [CU, '결정 버튼', '내용 보고 추가']),
+        'cu.how.wait': T('잠시 대기합니다.', [CU, '상태 표시']),
+        'cu.how.desktop_element': T('프로그램 창 안의 버튼이나 입력란을 이름으로 찾아서 누릅니다. 창을 이동해도 찾습니다.', [CU, '창 보정·창 제목']),
+        'cu.how.desktop_element_value': T('프로그램 창 안의 입력란을 이름으로 찾아서 텍스트를 입력합니다.', [CU, '입력값']),
+        'cu.how.human_check': T('매크로가 정지하고 사용자에게 확인을 받습니다.', [CU, 'AI 판단·사용자 확인', '사용자에게 질문한 뒤 실행']),
 
-        // ── 결정 단추 ──
-        'cu.op.accept': T('이 단계를 지금 모습 그대로 넣습니다.', [CU, '결정 단추']),
-        'cu.op.drop': T('이 단계를 넣지 않습니다. 되돌리기로 다시 넣을 수 있습니다.', [CU, '결정 단추']),
-        'cu.op.agent': T('이 동작 앞에 AI에게 묻는 단계를 넣습니다. 누르면 질문을 적는 칸이 열립니다.', [CU, 'AI 판단·사람 확인']),
-        'cu.op.human': T('이 동작 앞에서 멈추고 사람에게 묻습니다. 누르면 질문을 적는 칸이 열립니다.', [CU, 'AI 판단·사람 확인']),
-        'cu.op.fixed': T('묻지 않고 기록대로 늘 같은 동작을 합니다.', [CU, 'AI 판단·사람 확인']),
-        'cu.op.human_check': T('AI가 사람에게 넘겼던 자리입니다. 실행하다 여기서 멈추고 사람 확인을 받습니다.', [CU, 'AI 판단·사람 확인']),
-        'cu.op.clear': T('이 단계에서 고른 것을 지우고 처음 상태로 돌립니다.', [CU, '결정 단추']),
-        'cu.op.launch': T('켤 프로그램의 위치를 적습니다. 적으면 그 프로그램을 켜는 단계가 됩니다.', [CU, '결정 단추']),
-        'cu.op.start_url': T('처음 열 웹 주소를 적습니다.', [CU, '결정 단추']),
-        'cu.op.continue_page': T('새 주소를 열지 않고 앞 단계가 연 페이지에서 이어 갑니다. 지금 열린 매크로에 넣을 때만 됩니다.', [CU, '결정 단추']),
-        'cu.op.input_run': T('실행할 때마다 값을 물어서 넣습니다.', [CU, '입력값']),
-        'cu.op.input_literal': T('기록 때 넣은 글자를 매크로에 저장해 두고 늘 그대로 넣습니다.', [CU, '입력값']),
-        'cu.op.shell': T('AI가 돌린 명령을 먼저 보여 주고, 확인하면 셸 단계로 옮깁니다.', [CU, '결정 단추']),
-        'cu.op.dialog_title': T('저장 창처럼 따로 뜬 창 안을 누른 단계입니다. 그 창 제목을 적으면 그 창을 기준으로 누릅니다.', [CU, '창 보정·창 제목']),
-        'cu.op.check_file': T('이 동작 뒤에 생겨야 할 파일 경로를 적습니다. 5초 안에 그 파일이 없으면 매크로가 멈춥니다.', [CU, '결과 확인']),
-        'cu.rv.confirm': T('AI가 이 동작 뒤에 확인했던 글자입니다. 고르면 매크로도 그 글자가 뜰 때까지 기다리고, 안 뜨면 멈춥니다. 안 골라도 됩니다.', [CU, '결과 확인']),
+        // ── 단계 단추: 이 글은 단추 옆에 그대로 보인다(main.js cuReviewRow) ──
+        'cu.op.accept': T('이 단계를 기록대로 매크로에 추가합니다.', [CU, '결정 버튼', '그대로 사용']),
+        'cu.op.drop': T('매크로가 이 단계를 실행하지 않고 다음 단계를 실행합니다.', [CU, '결정 버튼', '이 단계 제외']),
+        'cu.op.agent': T('이 단계를 하기 전에 AI에게 질문하고, 답에 따라 진행합니다. 실행할 때마다 AI에게 요청합니다.', [CU, 'AI 판단·사용자 확인', 'AI에게 질문한 뒤 실행']),
+        'cu.op.human': T('이 단계를 하기 전에 매크로가 정지하고 화면에 질문을 표시합니다.', [CU, 'AI 판단·사용자 확인', '사용자에게 질문한 뒤 실행']),
+        'cu.op.fixed': T('확인하지 않고 기록대로 합니다.', [CU, 'AI 판단·사용자 확인', '항상 똑같이 하기']),
+        'cu.op.human_check': T('매크로가 여기서 정지하고 화면에 질문을 표시합니다. 직접 할 작업을 완료한 뒤 질문에 답하면 계속 실행합니다.', [CU, 'AI 판단·사용자 확인', '사용자에게 질문한 뒤 실행']),
+        'cu.op.launch': T('실행할 프로그램 파일의 위치를 입력합니다. 매크로가 입력한 프로그램을 실행합니다.', [CU, '결정 버튼', '프로그램 위치 입력']),
+        'cu.op.start_url': T('매크로가 먼저 열 웹 페이지의 주소를 입력합니다.', [CU, '결정 버튼', '웹 주소 입력']),
+        'cu.op.continue_page': T('주소를 새로 열지 않고, 앞 단계에서 연 웹 페이지에서 합니다. 열려 있는 매크로에 추가할 때만 사용할 수 있습니다.', [CU, '결정 버튼', '웹 주소 입력']),
+        'cu.op.input_run': T('매크로를 시작할 때마다 텍스트를 직접 입력합니다.', [CU, '입력값', '실행할 때마다 입력받기']),
+        'cu.op.input_literal': T('AI가 입력한 텍스트를 매크로에 저장하고 항상 같은 텍스트를 입력합니다.', [CU, '입력값', '기록한 텍스트 그대로 입력']),
+        'cu.op.shell': T('AI가 실행한 명령과 수정한 파일의 내용을 표시합니다. 확인한 뒤 매크로에 추가할지 정합니다.', [CU, '결정 버튼', '내용 보고 추가']),
+        'cu.op.dialog_title': T('프로그램 위에 따로 표시된 창 안을 누른 단계입니다. 창의 제목을 입력하면 지정한 창 안의 같은 위치를 누릅니다.', [CU, '결정 버튼', '누를 창 제목 입력']),
+        'cu.op.check_file': T('이 단계 뒤에 생겨야 하는 파일의 위치를 입력합니다. 5초 안에 생기지 않으면 매크로가 정지합니다.', [CU, '결과 확인', '파일이 생겼는지 확인하기']),
+        'cu.how.file': T('AI가 수정한 파일을 똑같이 다시 수정합니다.', [CU, '상태 표시']),
+        'cu.how.reask': T('입력해 둔 글을 AI에게 전송해 같은 일을 다시 요청합니다. 전송하기 전에 매번 확인합니다.', [CU, 'AI에게 다시 요청']),
+        'cu.op.reask': T('AI에게 요청 내용의 초안을 엽니다. 수정해서 사용하면 이 단계가 AI에게 작업을 요청하는 단계가 됩니다.', [CU, 'AI에게 다시 요청']),
 
         // ── 질문 칸(AI 판단·사람 확인) ──
-        'cu.q.prompt': T('실행하다 이 자리에서 묻는 말입니다.', [CU, 'AI 판단·사람 확인']),
-        'cu.q.output': T('예/아니오는 아니오면 멈춥니다. 후보 고르기와 글자는 답을 변수에 담습니다.', [CU, 'AI 판단·사람 확인']),
-        'cu.q.ask': T('처음에는 연결된 AI에게 묻고, 답할 AI가 없으면 사람에게 묻습니다. 바로 앞에서 다룬 창만 사진으로 보냅니다. 창 없이 묻는 AI는 ⚙️ 설정에서 먼저 켜 두세요.', [CU, 'AI 판단·사람 확인']),
-        'cu.q.human': T('실행하다 이 자리에서 앱이 사람에게 묻습니다.', [CU, 'AI 판단·사람 확인']),
-        'cu.q.into': T('답을 담을 변수 이름입니다. 이 값은 웹 페이지 대상이나 입력할 글자에만 씁니다. 화면 좌표 클릭에는 예/아니오만 됩니다.', [CU, 'AI 판단·사람 확인']),
-        'cu.q.options': T('고를 수 있는 답을 한 줄에 하나씩 적습니다.', [CU, 'AI 판단·사람 확인']),
-        'cu.q.apply': T('이 질문을 이 단계 앞에 넣습니다.', [CU, 'AI 판단·사람 확인']),
+        'cu.q.prompt': T('매크로가 이 단계 앞에서 AI에게 전송하는 질문입니다.', [CU, 'AI 판단·사용자 확인', 'AI에게 질문한 뒤 실행']),
+        'cu.q.output': T('예/아니오는 ‘아니오’면 매크로가 정지합니다. 나머지 둘은 답을 변수에 저장합니다.', [CU, 'AI 판단·사용자 확인', '답의 종류']),
+        'cu.q.ask': T('선택하지 않으면 RUNNIVE에 연결된 AI에게 질문하고, 연결된 AI가 없으면 사용자에게 질문합니다. 바로 앞 단계에서 사용한 창만 스크린샷으로 전송합니다.', [CU, 'AI 판단·사용자 확인', '질문 대상']),
+        'cu.q.human': T('매크로가 이 단계 앞에서 정지하고 화면에 표시하는 질문입니다.', [CU, 'AI 판단·사용자 확인', '사용자에게 질문한 뒤 실행']),
+        'cu.q.into': T('답을 저장할 변수의 이름입니다. 이 값은 웹 페이지에서 누를 대상이나 입력할 텍스트에 사용합니다.', [CU, 'AI 판단·사용자 확인', '답의 종류']),
+        'cu.q.options': T('선택할 수 있는 답을 한 줄에 하나씩 입력합니다.', [CU, 'AI 판단·사용자 확인', '답의 종류']),
 
-        // ── 입력값 ──
-        'cu.in.head': T('AI가 넣은 글자를 어떻게 받을지 정합니다. 원래 글자는 ‘값 저장’을 고른 칸만 매크로에 남습니다.', [CU, '입력값']),
-        'cu.in.secret': T('비밀번호처럼 보이는 값이라 실행할 때마다 받고, 저장하지 않습니다.', [CU, '입력값']),
-        'cu.in.mode': T('실행 때 입력은 돌릴 때마다 값을 묻고, 값 저장은 기록 때 글자를 매크로에 넣어 둡니다.', [CU, '입력값']),
-
-        // ── 리허설·저장 ──
-        'cu.rh.head': T('마우스와 키보드를 움직이지 않고 흐름만 돌려 봅니다. 보내기·지우기 같은 동작도 실제로 하지 않습니다.', [CU, '리허설과 저장']),
-        'cu.rh.run': T('저장하기 전에 흐름만 돌려 봅니다. 마우스와 키보드는 움직이지 않습니다.', [CU, '리허설과 저장']),
-        'cu.sv.open': T('어디에, 무엇으로 넣을지 고르는 칸을 엽니다.', [CU, '리허설과 저장']),
-        'cu.sv.cycle': T('새 사이클로 만듭니다.', [CU, '리허설과 저장']),
-        'cu.sv.action': T('액션 목록에만 넣습니다. 창 기준 클릭이나 판단 조건이 있으면 사이클로만 넣습니다.', [CU, '리허설과 저장']),
-        'cu.sv.seq': T('전체 실행 순서 맨 끝에 넣습니다. 사이클이 여럿이거나 판단 조건이 있으면 꼭 넣습니다.', [CU, '리허설과 저장']),
-        'cu.sv.norehearsal': T('리허설을 안 해도 저장은 됩니다.', [CU, '리허설과 저장']),
-        'cu.sv.create': T('고른 곳에 만듭니다. 지금 열린 매크로에 넣었다면 💾 저장해야 파일에 남습니다.', [CU, '리허설과 저장']),
+        // ── 입력값·리허설 ──
+        'cu.in.secret': T('비밀번호처럼 보이는 텍스트라서 매크로에 저장하지 않고 실행할 때마다 입력받습니다.', [CU, '입력값', '비밀 입력']),
+        'cu.in.mode': T('[실행할 때마다 입력받기]는 매크로를 시작할 때 텍스트를 입력하고, [기록한 텍스트 그대로 입력]은 AI가 입력한 텍스트를 매크로에 저장합니다.', [CU, '입력값']),
+        'cu.rh.head': T('마우스와 키보드를 움직이지 않고 단계의 순서만 확인합니다. 전송·삭제도 실제로 실행하지 않습니다.', [CU, '리허설과 저장', '리허설']),
 
         // ── 액션 수정 창 ──
-        'act.irreversible': T('실행 중 AI가 길을 정했다면 이 액션 앞에서 멈추고 묻습니다. 자동은 이름의 보내기·삭제·결제 같은 말로 짐작합니다.',
+        'act.irreversible': T('실행 중 AI가 진행 방향을 정했다면 이 액션 앞에서 정지하고 확인합니다. 자동은 이름의 전송·삭제·결제 같은 말로 추정합니다.',
             ['help-action', '되돌릴 수 없는 액션']),
+
+        // ── 홈의 액션 추가 단추(2026-12-27): 하는 일만 한두 문장. 도움말 줄은 붙이지 않는다(짧게 읽고 바로 누르게) ──
+        'add.single': T('마우스 왼쪽 버튼으로 클릭합니다. 클릭할 위치에 마우스를 두고 F8을 누르면 추가됩니다.'),
+        'add.right': T('마우스 오른쪽 버튼으로 클릭합니다. 클릭할 위치에 마우스를 두고 F8을 누르면 추가됩니다.'),
+        'add.middle': T('마우스 휠을 눌러 클릭합니다. 링크를 새 탭으로 열 때 사용합니다.'),
+        'add.multi': T('여러 위치를 순서대로 클릭합니다. 위치마다 F8을 누르고, 모두 선택했으면 Esc를 누르세요.'),
+        'add.drag': T('마우스를 누른 채 이동합니다. 시작 위치와 끝 위치에서 F8을 한 번씩 누르세요.'),
+        'add.scroll': T('화면을 위아래로 스크롤합니다. 마우스 휠을 스크롤한 만큼 추가됩니다.'),
+        'add.key': T('Enter나 Ctrl+C 같은 키를 누릅니다. 문장을 입력하려면 텍스트 붙여넣기를 사용하세요.'),
+        'add.paste': T('미리 작성한 문장을 커서 위치에 붙여넣습니다.'),
+        'add.find': T('화면에서 지정한 이미지나 텍스트를 찾아 클릭합니다. 위치가 변경되는 버튼에 사용합니다.'),
+        'add.element': T('앱 창의 버튼이나 입력란을 이름으로 찾아 클릭하거나 값을 입력합니다.'),
+        'add.inspector': T('화면에서 선택한 창과 버튼의 이름, 종류, 위치를 확인합니다. 액션은 추가되지 않습니다.'),
+        'add.close': T('지정한 창을 닫습니다.'),
+        'add.window': T('지정한 창의 크기와 위치를 변경하거나 최대화·최소화합니다.'),
+        'add.window_wait': T('지정한 창이 화면에 나타날 때까지 다음 액션을 실행하지 않고 대기합니다.'),
+        'add.screenshot': T('현재 화면을 이미지 파일로 저장합니다.'),
+        'add.launch': T('프로그램이나 파일을 엽니다. 프로그램이 종료되기 전에 다음 액션을 실행합니다.'),
+        'add.process': T('프로그램이 실행 중인지 확인하거나 실행 중인 프로그램을 종료합니다.'),
+        'add.browser': T('웹페이지를 열고 버튼을 클릭하거나 텍스트를 입력하고 내용을 읽습니다.'),
+        'add.command': T('PowerShell 같은 명령을 실행하고, 명령이 종료될 때까지 대기합니다.'),
+        'add.value': T('화면이나 클립보드의 텍스트를 변수에 저장합니다. 저장한 값은 다음 액션에서 사용합니다.'),
+        'add.text': T('변수에 저장한 텍스트를 변환합니다. 예: "12,340원"에서 숫자만 추출'),
+        'add.file': T('파일과 폴더를 복사·이동·삭제하거나 이름을 변경합니다.'),
+        'add.notify': T('매크로 실행 중에 지정한 내용으로 알림을 전송합니다.'),
+        'add.seconds': T('마지막 액션을 실행한 뒤 대기할 시간을 초 단위로 설정합니다.'),
+        'add.condition': T('이미지·텍스트·시각 같은 조건을 만듭니다. 만든 조건은 조건 대기와 조건 분기에서 사용합니다.'),
+        'add.schedule': T('평일 9시처럼 지정한 시각마다 이 매크로를 자동으로 실행합니다.'),
+        'add.cycle': T('사이클은 함께 실행하는 액션의 묶음입니다. 새 액션은 선택한 사이클의 마지막에 추가됩니다.'),
+        'add.place': T('선택을 해제하면 새 액션을 액션 관리 탭에만 저장하고 실행하지 않습니다.'),
+        'add.wait_if': T('조건이 맞을 때까지 다음 액션을 실행하지 않고 대기합니다. 추가할 위치는 다음 창에서 선택합니다.'),
+        'add.branch': T('조건을 한 번 확인해 결과에 따라 다른 동작을 실행합니다. 추가할 위치는 다음 창에서 선택합니다.'),
     };
 
     function escAttr(text) {
@@ -141,18 +144,42 @@
         box.addEventListener('click', event => {
             const link = event.target.closest('[data-tip-help]');
             if (!link) return;
-            const [pane, title] = JSON.parse(link.dataset.tipHelp);
+            const [pane, title, focus] = JSON.parse(link.dataset.tipHelp);
             const anchor = current;
             hide();
             // 하던 작업(적던 글·스크롤·보던 낱말)을 잡아 두고 간다 - 돌아오면 그대로(main.js saveWorkSpot·returnToWork).
             window.api?.saveWorkSpot?.(anchor);
-            window.api?.openHelpTopicByTitle?.(pane, title, { fromWork: true });
+            window.api?.openHelpTopicByTitle?.(pane, title, { fromWork: true, focus });
         });
         document.body.appendChild(box);
         return box;
     }
 
+    /** 액션을 사용하는 사이클 이름 목록(data-tip-uses="액션 id"). 이름은 누를 수 있다. */
+    function fillUses(el) {
+        const info = window.api?.actionUsageTip?.(el.dataset.tipUses);
+        if (!info || !info.items.length) return false;
+        const b = ensureBox();
+        b.textContent = '';
+        const head = document.createElement('p');
+        head.className = 'term-tip-extra';
+        head.textContent = info.title;
+        const list = document.createElement('div');
+        list.className = 'term-tip-uses';
+        info.items.forEach(item => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'term-tip-help';
+            btn.textContent = item.label + (item.count ? ` · ${item.count}` : '');
+            btn.addEventListener('click', () => { hide(); item.go(); });
+            list.appendChild(btn);
+        });
+        b.append(head, list);
+        return true;
+    }
+
     function fill(el) {
+        if (el.dataset.tipUses) return fillUses(el);
         const entry = TIPS[el.dataset.tip];
         if (!entry) return false;
         const b = ensureBox();
@@ -178,7 +205,7 @@
             // 도움말을 보러 가면 하던 것이 날아갈까 봐 망설이지 않게.
             const note = document.createElement('p');
             note.className = 'term-tip-note';
-            note.textContent = '도움말로 가도 하던 작업은 임시저장돼서 사라지지 않아요. 안심하고 읽고 오세요.';
+            note.textContent = '도움말을 열어도 입력 중이던 내용은 유지됩니다.';
             b.appendChild(note);
         }
         return true;
@@ -221,7 +248,7 @@
     }
 
     function targetOf(event) {
-        return event.target && event.target.closest ? event.target.closest('[data-tip]') : null;
+        return event.target && event.target.closest ? event.target.closest('[data-tip], [data-tip-uses]') : null;
     }
 
     document.addEventListener('mouseover', event => {
@@ -244,7 +271,24 @@
         const byKeyboard = el && (() => { try { return el.matches(':focus-visible'); } catch (e) { return false; } })();
         if (byKeyboard) show(el); else if (current && !(box && box.contains(event.target))) hide();
     });
-    document.addEventListener('keydown', event => { if (event.key === 'Escape' && current) hide(); });
+    document.addEventListener('keydown', event => {
+        if (event.key !== 'Escape' || !current) return;
+        const back = box && box.contains(document.activeElement) ? current : null;
+        hide();
+        if (!back) return;
+        // 그사이 목록을 다시 그렸으면 같은 액션의 새 버튼으로 간다. 돌아간 포커스가 목록을 다시 열지 않게 한 번 더 닫는다.
+        const to = back.isConnected ? back : document.querySelector(`[data-tip-uses="${CSS.escape(back.dataset.tipUses || '')}"]`);
+        to?.focus();
+        hide();
+    });
+    // 이름 목록은 눌러도 바로 열린다. 키보드(Enter)로 열면 첫 이름으로 간다.
+    document.addEventListener('click', event => {
+        const el = event.target?.closest?.('[data-tip-uses]');
+        if (!el) return;
+        clearTimeout(showTimer);
+        show(el);
+        if (event.detail === 0) box?.querySelector('.term-tip-uses button')?.focus();
+    });
     // 보던 낱말이 함께 움직이는 스크롤일 때만 닫는다 - 다른 목록이 저절로 넘어가는 것으로 닫히면 도움말 줄을 누를 틈이 없다.
     document.addEventListener('scroll', event => {
         if (!current) return;

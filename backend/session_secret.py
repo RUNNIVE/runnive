@@ -30,12 +30,19 @@ def enable() -> str:
     """새 비밀값을 만들어 요구를 켠다. 데스크톱 앱이 서버를 열기 **전에** 한 번 부른다."""
     global _secret
     _secret = secrets.token_urlsafe(32)
+    _expire_previews()
     return _secret
 
 
 def disable():
     global _secret
     _secret = None
+    _expire_previews()
+
+
+def _expire_previews():
+    from . import recording_media
+    recording_media.reset_viewers()
 
 
 def enforced() -> bool:
@@ -49,7 +56,7 @@ def matches(value) -> bool:
 
 
 def fragment() -> str:
-    """앱 창 주소 끝에 붙일 `#s=…`. 요구가 꺼져 있으면 빈 글자."""
+    """앱 창 주소 끝에 붙일 `#s=…`. 요구가 꺼져 있으면 빈 텍스트."""
     return f"#s={_secret}" if _secret else ""
 
 

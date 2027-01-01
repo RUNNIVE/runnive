@@ -49,7 +49,7 @@ def test_칸이_없으면_멈추고_이유를_말한다(tmp_path):
     try:
         _engine()._append_csv_row(str(tmp_path / "a.csv"), {"content": ""}, "t")
     except ValueError as exc:
-        assert "한 줄에 한 칸" in str(exc)
+        assert "한 줄에 한 열" in str(exc)
     else:
         raise AssertionError("빈 칸을 받아 줬다")
     assert not os.path.exists(tmp_path / "a.csv")

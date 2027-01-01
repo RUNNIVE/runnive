@@ -40,7 +40,7 @@ def test_시각_보기는_엔진이_만드는_글과_같다():
     for fmt, label in options:
         if fmt:
             assert time.strftime(fmt, fixed) == label, (fmt, label)
-    assert ("", "직접 적기…") in options
+    assert ("", "직접 입력") in options
     # 화면의 미리 보기도 같은 규칙(앞의 0 빼기 %#m 포함)
     body = _method("renderCaptureFormatPreview")
     script = "const d = new Date(2026, 0, 5, 9, 7, 3); globalThis.Date = class extends Date { constructor() { super(2026, 0, 5, 9, 7, 3); } };" \
@@ -48,7 +48,7 @@ def test_시각_보기는_엔진이_만드는_글과_같다():
              "const document = { getElementById: id => id === 'capture-format' ? box : el };" \
              "const o = {" + body.strip() + "}; o.renderCaptureFormatPreview(); console.log(el.textContent);"
     out = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=30)
-    assert out.stdout.strip() == "지금 담으면: 2026년 1월 5일 09:07.", out.stderr + out.stdout
+    assert out.stdout.strip() == "지금 저장하면: 2026년 1월 5일 09:07.", out.stderr + out.stdout
     assert "<b>모양</b>에서 2026-11-11" in HTML
 
 

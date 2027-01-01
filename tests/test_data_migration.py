@@ -52,7 +52,7 @@ def test_옛_폴더에서_매크로와_이미지자산을_복사해_온다():
     os.makedirs(os.path.join(옛폴더, "script_assets"), exist_ok=True)
     with open(os.path.join(옛폴더, "포켓몬고 배틀봇.json"), "w", encoding="utf-8") as f:
         json.dump({"cycles": [{"name": "사냥"}]}, f, ensure_ascii=False)
-    with open(os.path.join(옛폴더, "script_assets", "그림.png"), "wb") as f:
+    with open(os.path.join(옛폴더, "script_assets", "이미지.png"), "wb") as f:
         f.write(b"\x89PNG fake")
 
     새폴더 = os.path.join(tempfile.mkdtemp(prefix="ornel_test_new_"), "saves")
@@ -70,11 +70,11 @@ def test_옛_폴더에서_매크로와_이미지자산을_복사해_온다():
 
     옮겨온 = sorted(os.listdir(새폴더))
     assert "포켓몬고 배틀봇.json" in 옮겨온, f"매크로가 안 따라왔다: {옮겨온}"
-    assert os.path.isfile(os.path.join(새폴더, "script_assets", "그림.png")), \
+    assert os.path.isfile(os.path.join(새폴더, "script_assets", "이미지.png")), \
         "스크립트 이미지 자산이 안 따라왔다"
     with open(os.path.join(새폴더, "포켓몬고 배틀봇.json"), encoding="utf-8") as f:
         assert json.load(f)["cycles"][0]["name"] == "사냥"
-    assert os.path.isfile(os.path.join(옛폴더, "포켓몬고 배틀봇.json")), "원본을 지웠다"
+    assert os.path.isfile(os.path.join(옛폴더, "포켓몬고 배틀봇.json")), "원본을 삭제했다"
 
 
 def test_새_폴더에_이미_쓰던_것이_있으면_옛_파일로_덮지_않는다():

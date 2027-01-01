@@ -24,13 +24,13 @@ import irreversible
 import judgment
 from macro_core import MacroEngine, MacroTriggerException
 
-SEND = {"type": "browser", "op": "click", "name": "메일 보내기", "target_value": "보내기"}
+SEND = {"type": "browser", "op": "click", "name": "메일 전송", "target_value": "전송"}
 PLAIN = {"type": "browser", "op": "click", "name": "목록 열기", "target_value": "받은편지함"}
 
 
 # ---------------------------------------------------------------- 짐작
 @pytest.mark.parametrize("action, hit", [
-    ({"type": "single", "name": "메일 보내기"}, True),
+    ({"type": "single", "name": "메일 전송"}, True),
     ({"type": "browser", "name": "웹", "target_value": "결제하기"}, True),
     ({"type": "find_click", "name": "찾기", "texts": ["Submit"]}, True),
     ({"type": "ui_element", "name": "요소", "element_name": "Delete"}, True),
@@ -45,7 +45,7 @@ def test_이름과_종류로_짐작한다(action, hit):
 
 
 def test_사용자_설정이_짐작보다_먼저다():
-    action = {"type": "single", "name": "메일 보내기"}
+    action = {"type": "single", "name": "메일 전송"}
     irreversible.apply_setting(action, "no")
     assert action["irreversible"] is False and irreversible.reason(action) is None
     irreversible.apply_setting(action, "yes")
@@ -96,12 +96,12 @@ def test_AI가_길을_정한_뒤_보내기_앞에서_사람에게_묻는다():
     eng, asked, _ = _engine(answer="진행")
     eng._ai_steered = {"what": "스팸인가?", "by": "연결된 AI"}
     eng._guard_irreversible(PLAIN)
-    assert asked == [], "되돌릴 수 있는 액션은 묻지 않는다"
+    assert asked == [], "되돌릴 수 있는 액션은 확인하지 않는다"
     eng._guard_irreversible(SEND)
     cond, output = asked[0]
     assert cond["agent_executors"] == ["human"]
-    assert set(cond["remote_exclude"]) == {"진행", "이번 실행은 모두 진행"}, "휴대폰으로는 멈추기만"
-    assert output["options"] == ["진행", "이번 실행은 모두 진행", "멈추기"]
+    assert set(cond["remote_exclude"]) == {"진행", "이번 실행은 모두 진행"}, "휴대폰으로는 정지만"
+    assert output["options"] == ["진행", "이번 실행은 모두 진행", "정지"]
     assert "스팸인가?" in cond["agent_prompt"] and eng.is_running
 
 
@@ -113,7 +113,7 @@ def test_이번_실행은_모두_진행이면_다시_묻지_않는다():
     assert len(asked) == 1
 
 
-@pytest.mark.parametrize("human, answer", [(True, "멈추기"), (True, None), (False, None)])
+@pytest.mark.parametrize("human, answer", [(True, "정지"), (True, None), (False, None)])
 def test_멈추기를_고르거나_물을_사람이_없으면_하지_않고_멈춘다(human, answer):
     eng, asked, said = _engine(human=human, answer=answer)
     eng._ai_steered = {"what": "판단", "by": "Claude Code"}
@@ -122,11 +122,11 @@ def test_멈추기를_고르거나_물을_사람이_없으면_하지_않고_멈�
     assert eng.is_running is False
     assert eng.last_failure and eng.last_failure.get("kind") == "irreversible_hold"
     if not human:
-        assert asked == [], "사람이 없으면 묻지 않고 바로 멈춘다"
+        assert asked == [], "사용자가 없으면 확인하지 않고 바로 정지한다"
 
 
 def test_리허설은_묻지_않는다():
-    eng, asked, _ = _engine(answer="멈추기")
+    eng, asked, _ = _engine(answer="정지")
     eng._ai_steered = {"what": "판단", "by": "연결된 AI"}
     eng.dry_run = True
     eng._guard_irreversible(SEND)
@@ -157,15 +157,15 @@ def _judging_engine(executor):
 @pytest.mark.parametrize("executor, steered", [("connected_agent", True), ("human", False)])
 def test_AI가_답하면_길을_정했다고_적는다(executor, steered):
     eng = _judging_engine(executor)
-    res = eng._request_judgment({"name": "실패 처리: 보내기", "agent_executors": [executor]}, 0.0,
-                                internal_output={"type": "choice", "options": ["다시 시도", "건너뛰기", "멈추기"]})
+    res = eng._request_judgment({"name": "실패 처리: 전송", "agent_executors": [executor]}, 0.0,
+                                internal_output={"type": "choice", "options": ["다시 시도", "건너뛰기", "정지"]})
     assert res["status"] == "decided"
     assert bool(eng._ai_steered) is steered
 
 
 def test_굳힌_답은_AI가_정한_것이_아니다():
     eng = _judging_engine("connected_agent")
-    eng._request_judgment({"name": "굳힘", "agent_fixed": {"value": True}})
+    eng._request_judgment({"name": "고정됨", "agent_fixed": {"value": True}})
     assert eng._ai_steered is None
 
 
@@ -178,7 +178,7 @@ def test_되돌릴_수_없는_액션의_실패는_AI에게_묻지_않는다(monk
     eng.human_judgment_callback = lambda payload: None
     asked = []
     monkeypatch.setattr(eng, "_request_judgment", lambda cond, wait, internal_output=None:
-                        asked.append(cond) or {"status": "decided", "value": "멈추기"})
+                        asked.append(cond) or {"status": "decided", "value": "정지"})
     eng._on_error_choice(dict(SEND, on_error="ask"), "실패")
     eng._on_error_choice(dict(PLAIN, on_error="ask"), "실패")
     assert asked[0]["agent_executors"] == ["human"]

@@ -3,7 +3,7 @@
 """웹 단계에서 이름을 모르는 것도 읽는다 - 종류로 찾는 읽기·있는지 확인·기다리기는 이름을 비우면 '그 종류의 첫 번째 것'
 (2026-11-08 처음 쓰는 사람 시험: 넘어간 페이지의 큰 제목을 읽으려는데 제목 글을 미리 적으라고 해 CSS로 돌아갔다).
 누르기·넣기는 엉뚱한 것을 건드리지 않게 이름이 꼭 필요하다. 규칙은 한 곳(managed_browser.name_optional)이고,
-스크립트·서버·화면·AI 워크플로가 같은 규칙을 쓴다.
+스크립트·서버·화면·AI 매크로가 같은 규칙을 쓴다.
 """
 import os
 import tempfile
@@ -54,7 +54,7 @@ def runner():
     try:
         page = r._page()
     except Exception as exc:
-        pytest.skip(f"브라우저를 띄우지 못함: {exc}")
+        pytest.skip(f"브라우저를 표시하지 못함: {exc}")
     path = os.path.join(tempfile.mkdtemp(prefix="ornel_nameless_page_"), "p.html")
     with open(path, "w", encoding="utf-8") as handle:
         handle.write('<!doctype html><meta charset="utf-8"><h1>더 알아보기</h1><h2>둘째 제목</h2><button>확인</button>')

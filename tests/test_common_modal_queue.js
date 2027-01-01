@@ -35,7 +35,7 @@ const tick = () => new Promise(r => setTimeout(r, 0));
     get('common-modal-cancel').click();          // 첫 창은 '닫기'
     await tick(); await tick();
     assert.deepStrictEqual(answers, [['crash', false]], '누름 하나가 두 창에 답했다');
-    assert.strictEqual(get('common-modal-ok').textContent, '같이 끄기', '앞 창이 닫힌 뒤 다음 창이 뜬다');
+    assert.strictEqual(get('common-modal-ok').textContent, '같이 끄기', '앞 창이 닫힌 뒤 다음 창이 표시된다');
     get('common-modal-ok').click();
     await Promise.all([first, second]);
     assert.deepStrictEqual(answers, [['crash', false], ['signin', true]]);

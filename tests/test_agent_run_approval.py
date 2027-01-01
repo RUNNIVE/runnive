@@ -101,7 +101,7 @@ def test_연결된_AI가_처음_돌리는_매크로는_사람_확인_전에는_�
     time.sleep(0.4)
     assert clicks == [], f"확인도 없이 실제 입력이 나갔다: {clicks}"
     assert srv.agent_run_approvals.pending() is not None, \
-        "막기만 하고 사람에게 물어볼 요청을 안 만들면 영영 실행할 수 없다"
+        "차단만 하고 사용자에게 질문할 요청을 안 만들면 영영 실행할 수 없다"
     _stop(srv)
 
 
@@ -115,7 +115,7 @@ def test_승인_창에_무엇을_하는_매크로인지_함께_보인다():
         srv._agent_connection_context.reset(token)
 
     대기 = srv.agent_run_approvals.pending()
-    assert 대기 is not None, "사람에게 물어볼 요청이 만들어지지 않았다"
+    assert 대기 is not None, "사용자에게 질문할 요청이 만들어지지 않았다"
     assert 대기["macro"] == "결제.json"
     assert 대기["connection"] == "codex-1"
     요약 = 대기["summary"]
@@ -144,7 +144,7 @@ def test_사람이_허락하면_그_다음부터_실행된다():
         srv._agent_connection_context.reset(token)
     assert 결과.get("status") == "running", 결과
     time.sleep(0.8)
-    assert clicks, "허락했는데도 실행되지 않았다"
+    assert clicks, "승인했는데도 실행되지 않았다"
     _stop(srv)
 
 
@@ -171,9 +171,9 @@ def test_내용이_바뀌면_허락이_풀린다():
             srv.AgentRunRequest(macro="결제.json", wait=False)))
     finally:
         srv._agent_connection_context.reset(token)
-    assert 결과.get("code") == "user_approval_required", f"내용이 바뀌었는데 그냥 돌았다: {결과}"
+    assert 결과.get("code") == "user_approval_required", f"내용이 변경됐는데 실행됐다: {결과}"
     time.sleep(0.4)
-    assert clicks == [], f"바뀐 내용이 확인 없이 실행됐다: {clicks}"
+    assert clicks == [], f"변경된 내용이 확인 없이 실행됐다: {clicks}"
     _stop(srv)
 
 
@@ -192,7 +192,7 @@ def test_명령줄_실행도_처음엔_허락을_받고_같은_내용이면_계�
         결과 = _as_dict(srv.agent_start_run(srv.AgentRunRequest(macro="결제.json", wait=False)))
         assert 결과.get("status") == "running", 결과
         time.sleep(0.8)
-        assert clicks, "허락한 뒤에도 명령줄 실행이 막혔다"
+        assert clicks, "승인한 뒤에도 명령줄 실행이 차단됐다"
         _stop(srv)
         clicks.clear()
 
@@ -204,17 +204,17 @@ def test_허락_기록은_앱을_껐다_켜도_남는다():
     path = os.path.join(folder, "approvals.json")
 
     store = AgentRunApprovalStore(path)
-    assert not os.path.exists(path), "허락하기도 전에 파일이 생겼다"
+    assert not os.path.exists(path), "승인하기도 전에 파일이 생겼다"
     요청 = store.request("업무.ams", "fp-1", connection="codex-1", summary={})
     store.answer(요청["request_id"], True)
     assert os.path.exists(path)
 
     다시켬 = AgentRunApprovalStore(path)
-    assert 다시켬.is_approved("업무.ams", "fp-1"), "앱을 껐다 켜니 허락이 사라졌다"
-    assert not 다시켬.is_approved("업무.ams", "fp-2"), "다른 내용까지 허락된 것으로 본다"
+    assert 다시켬.is_approved("업무.ams", "fp-1"), "앱을 껐다 켜니 승인이 사라졌다"
+    assert not 다시켬.is_approved("업무.ams", "fp-2"), "다른 내용까지 승인된 것으로 본다"
 
     assert 다시켬.revoke("업무.ams") == 1
-    assert not 다시켬.is_approved("업무.ams", "fp-1"), "거뒀는데도 허락이 남아 있다"
+    assert not 다시켬.is_approved("업무.ams", "fp-1"), "거뒀는데도 승인이 남아 있다"
 
 
 def test_confirmation_required_셸은_AI_실행마다_일회성_승인을_요구한다():
@@ -247,7 +247,7 @@ def test_confirmation_required_셸은_AI_실행마다_일회성_승인을_요구
         srv._agent_connection_context.reset(token)
     assert running.get("status") == "running", running
     time.sleep(0.5)
-    assert clicks, "일회성 승인 뒤에도 셸 워크플로가 실행되지 않았다"
+    assert clicks, "일회성 승인 뒤에도 셸 매크로가 실행되지 않았다"
     _stop(srv)
 
     clicks.clear()
@@ -298,8 +298,8 @@ def test_영구_삭제는_셸처럼_AI_실행마다_사람_확인을_받는다()
     srv, clicks, _path, _macro = _setup(tmpdir)
     saves = os.path.join(tmpdir, "saves")
     이름 = _save_macro(saves, "영구삭제.json", {
-        "name": "사진 지우기", "type": "file_op", "op": "delete",
-        "path": "C:/임시/사진", "permanent": True})
+        "name": "스크린샷 삭제", "type": "file_op", "op": "delete",
+        "path": "C:/임시/스크린샷", "permanent": True})
 
     assert _ask(srv, 이름).get("code") == "user_approval_required"
     대기 = srv.agent_run_approvals.pending()
@@ -315,7 +315,7 @@ def test_영구_삭제는_셸처럼_AI_실행마다_사람_확인을_받는다()
     _stop(srv)
 
     # 그 다음 실행은 다시 물어봐야 한다.
-    assert _ask(srv, 이름).get("code") == "user_approval_required",         "영구 삭제인데 한 번 허락이 다음 실행까지 남았다"
+    assert _ask(srv, 이름).get("code") == "user_approval_required",         "영구 삭제인데 한 번 승인이 다음 실행까지 남았다"
     _stop(srv)
 
 
@@ -326,7 +326,7 @@ def test_휴지통_삭제는_한_번_허락으로_계속_돈다():
     srv, _clicks, _path, _macro = _setup(tmpdir)
     saves = os.path.join(tmpdir, "saves")
     이름 = _save_macro(saves, "휴지통삭제.json", {
-        "name": "사진 버리기", "type": "file_op", "op": "delete",
+        "name": "스크린샷 버리기", "type": "file_op", "op": "delete",
         "path": "C:/임시", "permanent": False})
 
     assert _ask(srv, 이름).get("code") == "user_approval_required"
@@ -345,7 +345,7 @@ def test_휴지통_삭제는_한_번_허락으로_계속_돈다():
     _stop(srv)
 
 
-def test_이름으로_찾아_실행해도_셸워크플로는_사람승인을_우회하지_않는다():
+def test_이름으로_찾아_실행해도_셸매크로는_사람승인을_우회하지_않는다():
     """run_workflow는 run_macro와 같은 저장본을 실행한다. 이름 검색을 거쳤다는
     이유로 승인 문을 건너뛰면 AI가 도구만 바꿔 셸을 바로 실행할 수 있다."""
     srv, clicks, _path, _macro = _setup(tempfile.mkdtemp(prefix="ornel_test_catalog_appr_"))
@@ -362,13 +362,13 @@ def test_이름으로_찾아_실행해도_셸워크플로는_사람승인을_우
 
     assert blocked.get("code") == "user_approval_required", blocked
     time.sleep(0.3)
-    assert clicks == [], f"run_workflow가 승인 없이 셸 워크플로를 실행했다: {clicks}"
+    assert clicks == [], f"run_workflow가 승인 없이 셸 매크로를 실행했다: {clicks}"
     pending = srv.agent_run_approvals.pending()
     assert pending is not None and pending["confirmation_required"] is True
     _stop(srv)
 
 
-def test_다른_워크플로의_복구방법_id로_실행통계를_오염시킬수없다():
+def test_다른_매크로의_복구방법_id로_실행통계를_오염시킬수없다():
     """실행 대상과 무관한 recipe id를 허용하면 그 실행 결과가 엉뚱한 복구법의
     성공·실패 횟수에 기록되어 이후 추천 순위가 조용히 틀어진다."""
     from backend.agent_recovery import RecoveryRecipeStore

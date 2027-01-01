@@ -7,7 +7,7 @@
 current_macro.json에도 담긴다. 그래서 별도 보관함을 둔다.
 
 (예전 주석은 "변수는 숫자라서 비밀번호가 들어갈 자리가 없다"고 적혀 있었다. 글자
-변수가 생기면서 그 전제가 깨졌고, `${비밀:...}`이 값 담기·글자 담기를 통해 변수로
+변수가 생기면서 그 전제가 깨졌고, `${비밀:...}`이 변수에 값 저장·글자 담기를 통해 변수로
 들어가 매크로 파일에 평문으로 저장됐다. 지금은 macro_core가 그 두 길을 거절한다 -
 _refuses_secret_into_variable.)
 
@@ -126,7 +126,7 @@ class CredentialStore:
                 payload = json.load(handle)
         except (OSError, ValueError) as exc:
             raise CredentialError("credentials_unreadable",
-                                  f"비밀 값 파일을 읽을 수 없습니다: {exc}") from exc
+                                  f"보안 키 보관함 파일을 읽을 수 없습니다: {exc}") from exc
         entries = payload.get("credentials") if isinstance(payload, dict) else None
         return entries if isinstance(entries, dict) else {}
 
@@ -149,11 +149,14 @@ class CredentialStore:
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(handle.name, self.path)
-        except Exception:
+        except Exception as exc:
             try:
                 os.remove(handle.name)
             except OSError:
                 pass
+            if isinstance(exc, OSError):
+                raise CredentialError("credentials_unwritable", "보안 키 보관함 파일을 저장하지 못했습니다. "
+                                      f"저장된 보안 키는 그대로입니다: {exc}", 500) from exc
             raise
         # 다른 사용자가 읽지 못하게 한다. DPAPI가 이미 막지만, 파일 권한도 좁혀둔다.
         try:
@@ -165,9 +168,9 @@ class CredentialStore:
     def set(self, name: str, secret: str, *, note: str = "") -> Dict[str, Any]:
         name = str(name or "").strip()
         if not name or len(name) > 64:
-            raise CredentialError("invalid_name", "비밀 값 이름은 1~64자여야 합니다.")
+            raise CredentialError("invalid_name", "보안 키 이름은 1~64자여야 합니다.")
         if "}" in name or "{" in name:
-            raise CredentialError("invalid_name", "이름에 중괄호는 쓸 수 없습니다.")
+            raise CredentialError("invalid_name", "이름에 중괄호는 사용할 수 없습니다.")
         if not str(secret or ""):
             raise CredentialError("empty_secret", "값이 비어 있습니다.")
         protected = _protect(str(secret))
@@ -192,7 +195,7 @@ class CredentialStore:
             entry = self._load().get(str(name))
         if entry is None:
             raise CredentialError("credential_not_found",
-                                  f"비밀 값을 찾을 수 없습니다: {name}", 404)
+                                  f"보안 키 보관함에 없는 이름입니다: {name}", 404)
         if not entry.get("protected"):
             return str(entry.get("value") or "")
         value = _unprotect(str(entry.get("value") or ""))
@@ -207,7 +210,7 @@ class CredentialStore:
             entry = self._load().get(str(name))
         if entry is None:
             raise CredentialError("credential_not_found",
-                                  f"비밀 값을 찾을 수 없습니다: {name}", 404)
+                                  f"보안 키 보관함에 없는 이름입니다: {name}", 404)
         return {"name": entry["name"], "note": entry.get("note", ""),
                 "protected": bool(entry.get("protected")),
                 "updated_at": entry.get("updated_at"), "masked": MASK}
@@ -404,7 +407,7 @@ def _typed_presses(action: Any, held: dict, combo: set) -> list:
 
 
 def _mask_presses(presses: list, secrets: List[str]) -> int:
-    """이어 친 글자에서 비밀 값과 같은 자리를 ●로 → 새로 가린 누름 수.
+    """이어 친 글자에서 저장한 보안 키와 같은 자리를 ●로 → 새로 가린 누름 수.
 
     친 그대로와 지우개로 지운 결과를 둘 다 본다. 단축키(Ctrl+C의 c)는 뺀 것과 넣은 것을 둘 다 본다 - Ctrl을 뗀
     기록이 빠진 녹화도 있다. 맞은 첫 글자부터 끝 글자까지, 사이에 지운 글자도 함께 가린다."""
@@ -543,7 +546,7 @@ def _same_owner(item: Any, pairs: list) -> list:
 
 def _restore_text(value: Any, owners: list, unsure: Exception, depth: int = 0) -> Any:
     """가린 글자(MASK)가 든 자리에, 같은 것의 같은 칸(owners: [(원래, 가린 모습)])에 있던 원래 글을 되돌린 사본.
-    다른 칸에 옮겨 적은 가린 글자는 되돌리지 않는다 - 비밀 값이 사용자가 정하지 않은 곳(주소·다른 창)으로 간다."""
+    다른 칸에 옮겨 적은 가린 글자는 되돌리지 않는다 - 저장한 보안 키가 사용자가 정하지 않은 곳(주소·다른 창)으로 간다."""
     if isinstance(value, str):
         if MASK not in value:
             return value
@@ -600,7 +603,7 @@ def _changed_texts(raw: Any, shown: Any) -> list:
 def restore_masked(data: Any, before: Any, mask) -> Any:
     """가린 사본을 보고 고친 매크로(data)의 ● 자리에 고치기 전 매크로(before)의 원래 값을 되돌린 사본.
 
-    AI는 비밀 값을 가린 글을 읽고 그 글을 통째로 돌려보낸다. 그대로 저장하면 진짜 키가 ●로 덮인다.
+    AI는 저장한 보안 키를 가린 글을 읽고 그 글을 통째로 돌려보낸다. 그대로 저장하면 진짜 키가 ●로 덮인다.
     이름이 같은 액션(이름만 바꿨으면 내용이 똑같은 액션)의 같은 차례 칸으로 하나씩 맞을 때만 되돌리고, 하나라도
     확실하지 않으면 MaskedValueError. 되돌린 뒤 다시 가렸을 때(mask) 안 가려지는 자리가 생겨도 거절한다 - 가린 글자
     사이에 다른 키를 끼우면 저장한 뒤 AI가 읽는 원문에 진짜 글자가 나온다. 원래부터 ●를 키로 쓰던 매크로는 그대로 둔다."""
@@ -609,8 +612,8 @@ def restore_masked(data: Any, before: Any, mask) -> Any:
     import copy as _copy
     hidden = mask(before)
     unsure = MaskedValueError(
-        "가린 글자(●)가 원래 어느 값이었는지 확실하지 않아 저장하지 않았습니다. 가린 자리는 읽은 그대로 두고 다른 곳만 고치거나, "
-        "그 키 입력을 모두 지우고 ${비밀:이름} 붙여넣기로 바꾸세요.")
+        "가린 텍스트(●)가 원래 어느 값이었는지 확실하지 않아 저장하지 않았습니다. 가린 위치는 읽은 그대로 두고 다른 곳만 수정하거나, "
+        "그 키 입력을 모두 삭제하고 ${비밀:이름} 붙여넣기로 변경하세요.")
     if hidden == before:                            # 가려서 준 것이 없다 - ●는 사용자가 쓴 글자다
         return data
     masked_text = any(MASK in text for text in _changed_texts(before, hidden))

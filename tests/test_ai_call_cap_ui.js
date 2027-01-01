@@ -35,7 +35,7 @@ const c = Object.create(context.ApiClient.prototype);
     // 설정의 AI 연결 칸 안에만 있다(홈·첫 화면에는 없다).
     const agentsPane = html.slice(html.indexOf('<section class="settings-pane" data-pane="agents">'),
         html.indexOf('</section>', html.indexOf('<section class="settings-pane" data-pane="agents">')));
-    assert(agentsPane.includes('id="ai-cap-run"') && agentsPane.includes('<span class="ui-icon ui-icon-quota" aria-hidden="true"></span> AI에게 묻는 횟수 상한'));
+    assert(agentsPane.includes('id="ai-cap-run"') && agentsPane.includes('<span class="ui-icon ui-icon-quota" aria-hidden="true"></span> AI에게 질문하는 횟수 상한'));
     assert.strictEqual((html.match(/id="ai-cap-run"/g) || []).length, 1);
     assert(source.includes("this.loadAiCallLimits?.();"));
     // 도움말: 💳 회사 한도와 다르다는 것.

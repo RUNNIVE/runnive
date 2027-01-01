@@ -7,7 +7,7 @@
   - 설정 창 액션(create_*)은 전부 _place_new_action_step 한 관문으로 사이클에 붙는다 - 새 만들기 길이 관문을
     건너뛰면 이 시험이 실패한다
   - 좌표 캡처(add_action)·녹화 확정·키 캡처도 엔진의 should_place_new_action을 본다
-  - 끄면 찾아 클릭의 '뜰 때까지 대기' 트리거도 걸지 않는다(붙일 액션이 없는데 트리거만 남는다)
+  - 끄면 화면 인식 클릭의 '뜰 때까지 대기' 트리거도 걸지 않는다(붙일 액션이 없는데 트리거만 남는다)
   - 켜면 예전과 같다, 저장 파일에 남지 않는다, 블록 모드(자리를 정해 넣기)는 영향 없음
   - 트리거 창의 '＋ 새 액션 만들기'는 스위치를 건드리지 않고 요청마다 place=False를 싣는다(2026-11-22 시험).
     만들기 창 전부가 프런트의 post 한 곳에서 표시를 받는다 - 새 만들기 길이 생기면 고르기 종류도 늘려야 한다
@@ -86,7 +86,7 @@ def test_끄면_액션_탭에만_생기고_켜면_예전과_같다():
     eng = server.engine
     before = len(eng.cycles[0]["actions"])
     assert server.set_action_placement(server.ActionPlacementRequest(place=False))["place"] is False
-    res = server.create_notify(server.NotifyCreateRequest(cycle_index=0, message="실패했어요"))
+    res = server.create_notify(server.NotifyCreateRequest(cycle_index=0, message="실패했습니다"))
     assert res["status"] == "created" and res["action_id"] in eng.actions
     assert len(eng.cycles[0]["actions"]) == before
     aid = eng.add_action("single", [(1, 1)])
@@ -107,7 +107,7 @@ def test_트리거_창에서_만들면_스위치와_상관없이_넣지_않는�
     eng = server.engine
     assert eng.should_place_new_action() is True
     before = len(eng.cycles[0]["actions"])
-    res = server.create_notify(server.NotifyCreateRequest(cycle_index=0, message="46이 없어요", place=False))
+    res = server.create_notify(server.NotifyCreateRequest(cycle_index=0, message="46이 없습니다", place=False))
     assert res["status"] == "created" and res["action_id"] in eng.actions
     key = server.create_key(server.KeyCreateRequest(cycle_index=0, text="enter", place=False))
     assert key["status"] == "created" and key["action_id"] in eng.actions
@@ -144,4 +144,4 @@ def test_화면():
     assert "if (steps || any('conditions', 'place_new_actions', 'global_sequence', 'global_cycles', 'global_settings')) this.renderHomeOrder(s);" in JS
     assert "mode === 'simple' && this.appState && this.appState.place_new_actions === false" in JS
     start = HTML.index('id="help-start-pane"')
-    assert "새 액션을 목록에 넣기" in HTML[start:HTML.index('id="help-simple-pane"')]
+    assert "새 액션을 목록에 추가" in HTML[start:HTML.index('id="help-simple-pane"')]

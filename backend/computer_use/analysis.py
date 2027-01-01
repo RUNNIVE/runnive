@@ -23,13 +23,15 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import irreversible
 
+from . import outside
 from .ir import media
-from .ir.model import SECRET_WORDS, TraceIR
+from .ir.model import SECRET_HINT, TraceIR, typed_field
 
-SEGMENTER_VERSION = 2          # 2: 제어·코드 실행(op control·script)을 접힌 tool 단계로 묶는다(IR 0.4)
+SEGMENTER_VERSION = 3          # 3: 접는 재시도는 같은 대상에 같은 동작만  2: 제어·코드 실행(op control·script)을 접힌 tool 단계로 묶는다(IR 0.4)
 LONG_GAP = 30 * 60            # 같은 턴 안이라도 이만큼 쉬면 자른다(세션 재개·다른 날)
 SHORT_TASK = 4                # 실행 단계가 이 이하인 턴은 자르지 않는다
 MAX_TASK = 12                 # 작업 하나의 실행 단계 상한
+MAX_WORK_STEP = 10             # 화면 조작이 없는 요청에서 한 단계로 묶는 명령·파일 고치기 수(추측 - 한 창에서 읽을 만한 양)
 CUT_SCORE = 3
 UNCHANGED_BITS = 3            # 지각 해시 거리 이하면 '안 바뀜'
 HUMAN_CHANGE_BITS = 18        # AI 동작 없이 이만큼 바뀌면 '사람이 했을 수 있음'
@@ -76,9 +78,7 @@ def contains_value(haystack_norm: str, value: str) -> bool:
 
 
 def secret_like(value: str, context: str = "") -> bool:
-    low = norm(value)
-    ctx = norm(context)
-    if any(w in low for w in SECRET_WORDS) or any(w in ctx for w in SECRET_WORDS):
+    if SECRET_HINT.search(value) or SECRET_HINT.search(context):
         return True
     if " " in value or len(value) < 8:
         return False
@@ -113,7 +113,7 @@ def _is_tool(e: dict) -> bool:
     return op == "script" or (op == "control" and e["kind"] not in _WAIT_CONTROLS)
 
 
-def build_steps(ir: TraceIR, events: List[dict]) -> List[Dict[str, Any]]:
+def build_steps(ir: TraceIR, events: List[dict], work: bool = False) -> List[Dict[str, Any]]:
     steps: List[Dict[str, Any]] = []
     i, n = 0, len(events)
     while i < n:
@@ -132,7 +132,8 @@ def build_steps(ir: TraceIR, events: List[dict]) -> List[Dict[str, Any]]:
             # 이어진 Ornel 밖 도구 호출은 한 단계로(실측: CU 사이에 셸 명령 수십~수천 개가 이어진다 -
             # 하나씩 단계로 두면 화면 작업이 그 속에 묻히고 작업이 수백 개로 쪼개진다).
             j = i + 1
-            while j < n and events[j]["cls"] == "context":
+            # 화면 조작이 없는 요청은 이것들이 곧 작업이다 - 사람이 내용을 보고 고를 수 있는 크기로 끊는다.
+            while j < n and events[j]["cls"] == "context" and not (work and j - i >= MAX_WORK_STEP):
                 j += 1
             steps.append(_new_step("external", events[i:j], "external"))
             i = j
@@ -184,6 +185,27 @@ def _signature(step: dict) -> Tuple:
     keys = next((x.get("keys") for x in step["events"] if x.get("keys")), None)
     times = next((x.get("repeat") for x in step["events"] if x.get("keys")), None) or 1     # Tab 5번 ≠ Tab 1번
     return (step["type"], bucket, step.get("app"), (keys or "").lower(), ev.get("target_name"), times)
+
+
+def _retried(prev: dict, step: dict) -> bool:
+    """step이 prev를 다시 해 본 것인가. 접힌 동작은 매크로에서 빠지므로 확실할 때만 참이다."""
+    if prev.get("_sig") != step.get("_sig"):
+        return False
+    if prev["outcome"] == "error":
+        return True
+    if prev["effect"] != "unchanged" or any(e["kind"] in ("text.input", "key.press", "clipboard.write")
+                                            for st in (prev, step) for e in st["events"]):
+        return False                    # 화면이 거의 안 바뀌어도 글과 키는 들어갔을 수 있다
+    return _aims(prev) == _aims(step)
+
+
+def _aims(step: dict) -> List[Tuple]:
+    """동작마다 무엇을 어떻게 했나. 번호로 고른 요소는 이름까지, 좌표는 그대로 견준다."""
+    def at(p):
+        return (p.get("x"), p.get("y")) if p else None
+    return [(e["kind"], at(e.get("point")), at(e.get("point2")), str(e.get("element")), str(e.get("ax")), e.get("element_index"),
+             e.get("target_name"), e.get("button"), e.get("count"), e.get("modifiers"), e.get("direction"), str(e.get("amount")),
+             e.get("url"), e.get("target_app"), str(e.get("window"))) for e in step["events"]]
 
 
 def _hash_of(step: dict, last: bool = True) -> Optional[dict]:
@@ -240,7 +262,7 @@ def assign_roles(ir: TraceIR, steps: List[dict]):
             for s in run:
                 s["role"] = "explore"
         i = j
-    # 재시도·실패: 같은 서명의 동작을 다시 했고 앞 시도가 오류였거나 화면이 안 바뀌었으면 앞 시도를 접는다.
+    # 재시도·실패: 앞 시도가 오류였거나, 같은 대상에 같은 동작을 했는데 화면이 안 바뀌었으면 앞 시도를 접는다(_retried).
     prev_act = None
     for st in steps:
         if st["role"] == "external":
@@ -254,8 +276,7 @@ def assign_roles(ir: TraceIR, steps: List[dict]):
             st["role"] = "retry"
             prev_act = None
             continue
-        if prev_act is not None and prev_act.get("_sig") == st.get("_sig") and (
-                prev_act["outcome"] == "error" or prev_act["effect"] == "unchanged"):
+        if prev_act is not None and _retried(prev_act, st):
             prev_act["role"] = "retry"
         prev_act = st
     for st in steps:
@@ -263,20 +284,39 @@ def assign_roles(ir: TraceIR, steps: List[dict]):
             st["role"] = "failed"
 
 
+def _field_names(e: dict) -> Tuple[str, str]:
+    """(요소 종류, 칸을 가리키는 이름들)."""
+    spot = {**(e.get("element") or {}), **(e.get("ax") or {})}
+    return str(spot.get("role") or ""), " ".join(str(x) for x in (e.get("target_name"), *spot.values()) if x)
+
+
+def _into_secret(ev: dict, acts: List[dict], places: Dict[int, int]) -> bool:
+    """비밀번호 같은 칸에 넣은 글인가. 칸 이름을 알면 창 제목은 보지 않는다('토큰 이코노미.pptx' 창의 보통 글).
+    모르는 칸이면 창 제목과, 그 앱 화면에 비밀번호 칸이 있었는지까지 본다."""
+    at = places.get(ev["seq"])
+    names, known, chosen = typed_field(acts, at, _field_names, lambda e: e.get("keys")) if at is not None else (_field_names(ev)[1], False, None)
+    context = " ".join(str(x) for x in (names, ev.get("description"), (chosen or {}).get("description"),
+                                        None if known else (ev.get("window") or {}).get("title")) if x)
+    return secret_like(ev["text"], context) or not known and bool(ev.get("secret_near"))
+
+
 def value_sources(ir: TraceIR, steps: List[dict]):
     observed = ir.observed
+    acts = [e for st in steps for e in st["events"] if e["cls"] == "action"]
+    places = {e["seq"]: k for k, e in enumerate(acts)}
     for st in steps:
         inputs = [e for e in st["events"] if e["kind"] in ("text.input", "clipboard.write")]
         if not inputs:
+            continue
+        secret = [e for e in inputs if isinstance(e.get("text"), str) and _into_secret(e, acts, places)]
+        if secret:                              # 여러 칸을 한 번에 채운 단계는 하나라도 비밀이면 모두 가린다
+            ir.secrets.update(e["text"] for e in secret if e["text"].strip())
+            st["value_source"] = "secret_like"
             continue
         ev = inputs[0]
         value = ev.get("text")
         if not isinstance(value, str) or ev.get("text_unknown"):
             st["value_source"] = "unknown"
-            continue
-        context = " ".join(filter(None, [ev.get("description"), ev.get("target_name")]))
-        if secret_like(value, context):
-            st["value_source"] = "secret_like"
             continue
         request = norm(ir.turns.get(st["turn_id"], {}).get("request", ""))
         if contains_value(request, value):
@@ -518,12 +558,24 @@ def _p95(steps_by_turn: List[List[dict]]) -> float:
 
 
 # ---------------------------------------------------------------- 전체
-def analyze(ir: TraceIR) -> Dict[str, Any]:
-    """IR → 턴·작업·단계. 이름은 labels.py, 사용자 편집은 overlay.py가 그 뒤에 한다."""
+def _is_work(e: dict) -> bool:
+    """명령을 돌리거나 파일을 고친 사건(읽기 제외)."""
+    return e["cls"] == "context" and not e.get("readonly") and outside.replayable(e) \
+        and not (e.get("command") and outside.reads_only(e["command"]))
+
+
+def analyze(ir: TraceIR, include_work: Optional[bool] = None) -> Dict[str, Any]:
+    """IR → 턴·작업·단계. 이름은 labels.py, 사용자 편집은 overlay.py가 그 뒤에 한다.
+
+    include_work: 화면 조작 없이 명령·파일 고치기만 한 요청도 작업으로 넣나. None이면 화면 조작이 하나도 없는
+    기록에서만 넣는다(그런 기록은 그것이 전부다)."""
+    if include_work is None:
+        include_work = not any(e.get("cu") and e.get("op") == "act" for e in ir.events)
     turns_out = []
     per_turn_steps = []
     hidden_turns = 0
     observe_turns = 0
+    work_turns = 0                  # 화면 조작 없이 명령·파일 고치기만 해서 뺀 요청(켜면 보인다)
     prev_turn = None
     by_turn: Dict[str, List[dict]] = {}
     for e in ir.events:
@@ -531,15 +583,18 @@ def analyze(ir: TraceIR) -> Dict[str, Any]:
     for turn_id in ir.turn_order:
         events = by_turn.get(turn_id, [])
         cu = [e for e in events if e.get("cu")]
-        if not cu:
+        only_work = not any(e.get("op") == "act" for e in cu) and any(map(_is_work, events))
+        work = only_work and include_work
+        work_turns += int(only_work and not include_work)
+        if not cu and not work:
             hidden_turns += 1           # CU 없는 요청(코딩·대화)은 이 기록의 작업이 아니다
             continue
-        if not any(e.get("op") == "act" for e in cu):
+        if not work and not any(e.get("op") == "act" for e in cu):
             # 화면을 살펴보기·준비·코드 실행만 한 요청(실측: 개발 미리보기 확인). 옮길 화면 조작이 없다 -
             # 4.1이 '관찰만 한 기록'을 기본으로 숨기는 것과 같은 원칙으로 요청 단위에서 접는다.
             observe_turns += 1
             continue
-        steps = build_steps(ir, events)
+        steps = build_steps(ir, events, work)
         assign_roles(ir, steps)
         value_sources(ir, steps)
         mark_irreversible(steps)
@@ -564,7 +619,7 @@ def analyze(ir: TraceIR) -> Dict[str, Any]:
                           "task_ids": [t["id"] for t in turn_tasks]})
     for n, task in enumerate(tasks, 1):
         finish_task(task, n)
-    return {"turns": turns_out, "tasks": tasks, "hidden_turns": hidden_turns, "observe_turns": observe_turns,
+    return {"turns": turns_out, "tasks": tasks, "hidden_turns": hidden_turns, "observe_turns": observe_turns, "work_turns": work_turns,
             "p95_gap": p95}
 
 

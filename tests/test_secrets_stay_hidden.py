@@ -34,7 +34,7 @@ def _workflow():
                    "remote": False, "coords": []},
             "a2": {"id": "a2", "name": "없는 프로그램", "type": "launch",
                    "path": "C:/없는폴더_ornel_test/${비밀:사내}.exe", "coords": []},
-            "a3": {"id": "a3", "name": "꼭 닫기", "type": "close_window", "on_error": "stop", "coords": []},
+            "a3": {"id": "a3", "name": "반드시 닫기", "type": "close_window", "on_error": "stop", "coords": []},
         },
         "action_order": ["a1", "a2", "a3"],
         "cycles": [{"name": "업무", "actions": [{"action_id": a} for a in ("a1", "a2", "a3")]}],

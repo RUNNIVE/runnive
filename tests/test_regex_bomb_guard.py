@@ -64,7 +64,7 @@ def _받아들이나(패턴):
 def test_폭주하는_식은_전부_막는다():
     새는것 = [p for p in 폭탄 if _받아들이나(p)]
     assert not 새는것, (
-        "이 식들은 앱을 통째로 얼립니다(F10도 안 먹습니다). 실행 전에 막아야 합니다:\n  "
+        "이 식들은 앱 전체를 얼립니다(F10도 안 먹습니다). 실행 전에 차단해야 합니다:\n  "
         + "\n  ".join(새는것))
 
 
@@ -72,22 +72,22 @@ def test_멀쩡한_식은_하나도_막지_않는다():
     """헛거절은 조용한 고장이 아니라 '쓸 수 없음'이다 - 사용자는 이유도 모른 채 막힌다."""
     막힌것 = [p for p in 멀쩡한것 if not _받아들이나(p)]
     assert not 막힌것, (
-        "실측에서 멀쩡했던 식을 막습니다 - 사용자가 이 식을 쓸 수 없게 됩니다:\n  "
+        "실측에서 멀쩡했던 식을 차단합니다 - 사용자가 이 식을 사용할 수 없게 됩니다:\n  "
         + "\n  ".join(막힌것))
 
 
 def test_거절할_때_고치는_법을_알려준다():
     """"정규식 오류"만 띄우면 자기 식의 어디가 문제인지 알 방법이 없다."""
-    for 패턴, 있어야할말 in (("(a+)+$", "반복"), ("(a|a)*$", "갈래")):
+    for 패턴, 있어야할말 in (("(a+)+$", "반복"), ("(a|a)*$", "선택지")):
         try:
             MacroEngine()._compile_user_pattern(패턴, {"case_sensitive": True})
-            raise AssertionError("%s 를 막지 않았습니다" % 패턴)
+            raise AssertionError("%s 를 차단하지 않았습니다" % 패턴)
         except AssertionError:
             raise
         except Exception as exc:
             말 = str(exc)
             assert 있어야할말 in 말, "%s: %s" % (패턴, 말)
-            assert "예:" in 말, "고치는 예를 안 보여줍니다: %s" % 말
+            assert "예:" in 말, "수정하는 예를 표시하지 않습니다: %s" % 말
 
 
 def test_바깥이_횟수로_묶여_있으면_통과시킨다():

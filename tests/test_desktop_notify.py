@@ -55,7 +55,7 @@ def test_못_띄우면_한_번만_알리고_계속_간다():
     for _ in range(2):
         engine._notify_action({"type": "notify", "name": "끝", "message": "x", "remote": False, "desktop": True})
     assert warned and all("PC 화면 알림" in c for c, _ in warned), warned
-    assert len({k for _, k in warned}) == 1, "같은 액션의 경고는 한 열쇠로 묶여야 한 번만 센다"
+    assert len({k for _, k in warned}) == 1, "같은 액션의 경고는 한 키로 묶여야 한 번만 센다"
 
 
 def test_콜백이_없거나_터져도_매크로를_멈추지_않는다():
@@ -78,7 +78,7 @@ def test_리허설에서는_띄우지_않는다():
     engine.dry_run = True
     action = {"type": "notify", "name": "a", "message": "끝", "desktop": True}
     label = engine._describe_action_for_dry_run(action)
-    assert "[PC 화면]" in label and "보내지 않습니다" in label, label
+    assert "[PC 화면]" in label and "전송하지 않습니다" in label, label
     engine._dry_run_simulate_action(action)
     assert shown == []
 

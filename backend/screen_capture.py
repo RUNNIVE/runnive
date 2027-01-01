@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ORNel
 # SPDX-License-Identifier: GPL-3.0-only
 import tkinter as tk
+from backend.recording_media import outside_capture
 from PIL import ImageGrab, Image
 import base64
 import io
@@ -23,7 +24,7 @@ class ScreenCaptureTool:
     def __init__(self):
         self.root = tk.Tk()
         # 예전에는 '-fullscreen'이었는데 그건 **주 모니터만** 덮는다. 그래서 보조 모니터의
-        # 영역은 아예 고를 수가 없었다(조건의 검색 범위, 찾아 클릭의 범위 모두). 가상 화면
+        # 영역은 아예 고를 수가 없었다(조건의 검색 범위, 화면 인식 클릭의 범위 모두). 가상 화면
         # 전체를 덮는 창을 직접 만들어 어느 모니터든 드래그할 수 있게 한다.
         #
         # 여기서 고른 좌표는 **화면 좌표**로 돌려준다 - 캔버스 좌표에 창 원점을 더한다.
@@ -95,6 +96,7 @@ class ScreenCaptureTool:
             except Exception:
                 pass
 
+@outside_capture
 def capture_region_base64():
     tool = ScreenCaptureTool()
     bbox = tool.run()
@@ -119,6 +121,7 @@ def capture_region_coords():
     return bbox
 
 
+@outside_capture
 def grab_screen(region=None):
     """Capture once and return the image plus its absolute desktop origin.
 
@@ -147,7 +150,7 @@ def grab_screen(region=None):
             if right <= vx or bottom <= vy or left >= vx + vw or top >= vy + vh:
                 raise ValueError(
                     f"캡처 영역이 화면 밖입니다: ({left}, {top})-({right}, {bottom}). "
-                    f"지금 화면은 ({vx}, {vy})-({vx + vw}, {vy + vh})입니다.")
+                    f"현재 화면은 ({vx}, {vy})-({vx + vw}, {vy + vh})입니다.")
         image = ImageGrab.grab(bbox=(left, top, right, bottom), all_screens=True)
         return image.convert("RGB"), (left, top)
     image = ImageGrab.grab(all_screens=True)

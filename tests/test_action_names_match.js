@@ -22,7 +22,7 @@ assert(panelStart > 0, '홈 탭의 액션 추가 판을 찾지 못했습니다.'
 const panel = html.slice(panelStart, html.indexOf('</div>\n                </div>', panelStart) + 1 || panelStart + 8000);
 
 // 단추 안에는 선 아이콘 span이 먼저 온다(2026-11-29) - 태그를 걷어 낸 글만 이름으로 본다.
-const homeButtons = [...panel.matchAll(/onclick="api\.(open\w+)\(\)">(.*?)<\/button>/g)]
+const homeButtons = [...panel.matchAll(/onclick="api\.(open\w+)\(\)"[^>]*>(.*?)<\/button>/g)]
     .map(m => ({ fn: m[1], label: m[2].replace(/<[^>]+>/g, '').trim() }));
 assert(homeButtons.length >= 10, '홈 탭 버튼을 거의 못 읽었습니다: ' + homeButtons.length);
 
@@ -52,11 +52,11 @@ for (const { fn, label } of homeButtons) {
     if (!pal) problems.push(`${label}: Ctrl+K 명령 팔레트에 없습니다`);
     else if (base(pal) !== base(label)) problems.push(`${label}: 명령 팔레트에서는 "${pal}"`);
 }
-assert(checkedModals >= 8, '창 제목을 붙이는 액션을 거의 못 찾았습니다 - 읽는 규칙이 낡았습니다: ' + checkedModals);
+assert(checkedModals >= 8, '창 제목을 붙이는 액션을 거의 찾지 못했습니다 - 읽는 규칙이 낡았습니다: ' + checkedModals);
 assert.deepStrictEqual(problems, [], '같은 액션이 곳마다 다른 이름입니다:\n  ' + problems.join('\n  '));
 
 // 옛 이름이 사용자 눈에 띄는 곳에 남아 있지 않은가(바꾼 이름을 되돌려 쓰는 실수 방지).
-const OLD = ['창 다루기', '프로그램 다루기', '브라우저 다루기', '글자 다루기', '파일·폴더 다루기', '파일 다루기'];
+const OLD = ['창 다루기', '프로그램 다루기', '브라우저 다루기', '텍스트 다루기', '파일·폴더 다루기', '파일 다루기'];
 const flow = fs.readFileSync('frontend/flowchart.js', 'utf8');
 const leftovers = [];
 for (const [file, text] of [['index.html', html], ['main.js', js], ['flowchart.js', flow]]) {

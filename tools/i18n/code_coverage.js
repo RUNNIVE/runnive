@@ -24,20 +24,16 @@ const EMOJI = /[\u{1F000}-\u{1FAFF}☀-➿⬀-⯿⌀-⏿️‍]/gu;
 const norm = s => String(s).replace(/\s+/g, ' ').trim();
 const blocks = dict.blocks || {};
 const blockPatterns = (dict.blockPatterns || []).map(([s]) => new RegExp(s));
-const SUBS = ['3', 'Name', '3.5', '12:30', 'A'];
+const { everyFill, translated } = require('./fills.js');
 const INLINE = /^(b|strong|em|i|u|small|br|span|kbd|mark|sup|sub|code|a)$/i;
-const ok = o => o !== null && o !== undefined && !HANGUL.test(String(o).replace(/항목|비밀|메모장|반복횟수/g, ''));
+const ok = o => translated(o) || translated(String(o ?? '가').replace(/항목|비밀|메모장|반복횟수/g, ''));
 
 function covered(piece) {
     const k = norm(piece);
     if (!HANGUL.test(k)) return true;
     for (const v of [k, norm(k.replace(EMOJI, ''))]) {
         if (Object.prototype.hasOwnProperty.call(blocks, v)) return true;
-        const subs = /\{\d+\}/.test(v) ? SUBS.map(s => v.replace(/\{\d+\}/g, s)) : [v];
-        for (const t of subs) {
-            if (ok(tr.translateText(t))) return true;
-            if (blockPatterns.some(re => re.test(t))) return true;
-        }
+        if (everyFill(v, t => ok(tr.translateText(t)) || blockPatterns.some(re => re.test(t)))) return true;
     }
     return false;
 }

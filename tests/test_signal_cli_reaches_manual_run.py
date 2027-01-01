@@ -65,4 +65,4 @@ def test_AI_실행이_있으면_그쪽으로_보낸다(monkeypatch):
     server.engine.is_running = True
     res = _body(server.agent_send_signal(server.AgentSignalRequest(name="백업완료")))
     assert res["run_id"] == "r1" and sent == ["백업완료"]
-    assert server.engine._signal_inbox == {}, "일반 엔진에도 같이 넣었습니다"
+    assert server.engine._signal_inbox == {}, "일반 엔진에도 같이 추가했습니다"

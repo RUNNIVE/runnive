@@ -24,12 +24,13 @@ def test_첫_실패에서만_실패_카드와_상태줄에_짚는다():
     said = []
     eng = MacroEngine(update_status_callback=said.append)
     eng.saved_with = ""                 # 판 기록이 없는 옛 매크로
+    eng.macro_name = "정산"
     eng.dry_run = False
     eng._behavior_hint_given = False
     eng._record_failure("action_failed", "기호가 다르게 들어감", action={"type": "key_down", "name": "@ 누르기"})
     first = eng.last_failure
-    assert first["behavior_changes"] and "기호 한 글자" in first["detail"]["바뀐 규칙"]
-    assert any("바뀐 규칙 때문일 수 있습니다" in s for s in said)
+    assert first["behavior_changes"] and "기호 한 글자" in first["detail"]["변경된 규칙"]
+    assert any("변경된 규칙 때문일 수 있습니다" in s for s in said)
     eng._record_failure("action_failed", "또 실패", action={"type": "key_down", "name": "@ 누르기"})
     assert "behavior_changes" not in eng.last_failure                # 실행마다 한 번
 
@@ -37,6 +38,7 @@ def test_첫_실패에서만_실패_카드와_상태줄에_짚는다():
 def test_상관없는_단계의_실패는_짚지_않는다():
     eng = MacroEngine()
     eng.saved_with = ""
+    eng.macro_name = "정산"
     eng.dry_run = False
     eng._behavior_hint_given = False
     eng._record_failure("action_failed", "창 없음", action={"type": "launch", "name": "열기"})
@@ -51,7 +53,8 @@ def test_새_실행은_다시_한_번_짚을_수_있다():
 def test_글로_된_실패_내용도_그대로_남긴다():
     eng = MacroEngine()
     eng.saved_with = ""
+    eng.macro_name = "정산"
     eng.dry_run = False
     eng._behavior_hint_given = False
-    eng._record_failure("text_edit_no_match", "못 찾음", detail="찾을 글자: 원", action={"type": "text_edit", "name": "손질"})
-    assert eng.last_failure["detail"]["내용"] == "찾을 글자: 원" and "바뀐 규칙" in eng.last_failure["detail"]
+    eng._record_failure("text_edit_no_match", "찾지 못함", detail="찾을 텍스트: 원", action={"type": "text_edit", "name": "손질"})
+    assert eng.last_failure["detail"]["내용"] == "찾을 텍스트: 원" and "변경된 규칙" in eng.last_failure["detail"]

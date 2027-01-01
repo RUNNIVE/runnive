@@ -29,7 +29,7 @@ class _FakeGui:
         self.events.append(("up", time.perf_counter()))
 
     def dragTo(self, *a, **k):
-        raise AssertionError("dragTo는 중간에 멈출 수 없어 쓰지 않습니다")
+        raise AssertionError("dragTo는 중간에 정지할 수 없어 사용하지 않습니다")
 
 
 def test_정지는_플로팅_바를_닫기_전에_매크로부터_멈춘다():
@@ -42,7 +42,7 @@ def test_정지는_플로팅_바를_닫기_전에_매크로부터_멈춘다():
         time.sleep(0.2)                    # 실제 플로팅 바 창을 닫는 데 걸리는 시간
     engine.overlay_hide_callback = slow_hide
     engine.stop_macro()
-    assert seen == [False], "플로팅 바를 닫는 동안에도 매크로가 돌고 있었습니다"
+    assert seen == [False], "플로팅 바를 닫는 동안에도 매크로가 실행되고 있었습니다"
 
 
 def test_드래그는_도중에_정지하면_바로_멈추고_버튼을_놓는다():
@@ -99,7 +99,7 @@ def _slow_trigger_engine(check_seconds, background):
     engine.action_order = ["t"]
     engine.cycles = [{"name": "c", "loop_mode": "once", "actions": [
         {"action_id": "t", "interval": 0.05, "interval_unit": "s", "loop_mode": "once"}]}]
-    engine.conditions = [{"name": "글자", "cond_type": "text", "text": "HP",
+    engine.conditions = [{"name": "텍스트", "cond_type": "text", "text": "HP",
                           "search_regions": [[0, 0, 10, 10]]}]
     trigger = {"type": "trigger", "condition_index": 0, "is_background": background,
                "after_trigger": "resume", "timeout": 30, "not_detected_action": "resume"}
@@ -132,7 +132,7 @@ def test_조건_확인_도중_정지해도_화면은_곧바로_정지됨이_된�
     t0 = time.perf_counter()
     engine.stop_macro()
     took = time.perf_counter() - t0
-    assert took < 0.5, f"정지가 조건 확인이 끝나기를 {took:.2f}초 기다렸습니다"
+    assert took < 0.5, f"정지가 조건 확인이 끝나기를 {took:.2f}초 대기했습니다"
     assert calls == [False], "정지하자마자 본 창 복원(정지 콜백)이 불려야 합니다"
     engine.macro_thread.join(3)
     assert not engine.macro_thread.is_alive()

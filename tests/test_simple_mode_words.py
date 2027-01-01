@@ -3,7 +3,7 @@
 """간단 모드의 만들기 창은 '사이클' 대신 '실행 순서'라고 말한다(2026-11-07 실제 화면).
 
 간단 모드 화면은 '실행 순서'라는 말만 쓰는데, '+ 붙여넣기'로 연 만들기 창의 단추가 '현재 사이클에 추가'라 고급 모드
-용어가 드러났다. 만들기 창 12종과 찾아 클릭 창이 단추 이름을 _addToFlowLabel 한 곳에서 받는다.
+용어가 드러났다. 만들기 창 12종과 화면 인식 클릭 창이 단추 이름을 _addToFlowLabel 한 곳에서 받는다.
 """
 import os
 import subprocess
@@ -32,7 +32,7 @@ def test_간단_모드면_실행_순서에_추가():
               "o.uiMode = 'advanced'; o.appState = { place_new_actions: true }; const e = o.f();"
               "console.log(JSON.stringify([a, b, c, d, e]));")
     out = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=30)
-    assert out.stdout.strip() == ('["실행 순서에 추가","현재 사이클에 추가","액션 만들기 (사이클에 넣지 않음)",'
+    assert out.stdout.strip() == ('["실행 순서에 추가","현재 사이클에 추가","액션 만들기 (사이클에 추가하지 않음)",'
                                   '"실행 순서에 추가","현재 사이클에 추가"]'), out.stdout + out.stderr
 
 

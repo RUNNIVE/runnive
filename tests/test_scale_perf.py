@@ -25,7 +25,7 @@ def test_실행_취소_기록은_칸을_압축해_들고_되돌리기는_그대�
     history = UndoHistory()
     before = _big_state(2000)
     after = json.loads(json.dumps(before))
-    after["actions"]["a5"]["name"] = "바뀜"
+    after["actions"]["a5"]["name"] = "변경됨"
     entry = history.record(before, after, "action")
     raw = len(json.dumps(before["actions"], ensure_ascii=False)) * 2
     assert entry.size < raw / 4                                   # 칸 두 벌을 그대로 들고 있지 않는다
@@ -39,7 +39,7 @@ def test_기록_전체에_크기_상한이_있다():
     state = _big_state(1500)
     for i in range(40):
         nxt = json.loads(json.dumps(state))
-        nxt["actions"][f"a{i}"]["name"] = f"고침 {i}"
+        nxt["actions"][f"a{i}"]["name"] = f"수정함 {i}"
         history.record(state, nxt, "action")
         state = nxt
     assert history.total_bytes() <= 200_000
@@ -140,7 +140,7 @@ def test_두번째_방송부터는_바뀐_칸과_바뀐_액션만_보낸다(monk
     _threading.Thread(target=loop.run_forever, daemon=True).start()
     states = iter([
         {"state_revision": 1, "actions": {f"a{i}": {"name": f"클릭 {i}"} for i in range(3)}, "variables": {"x": 1}},
-        {"state_revision": 2, "actions": {"a0": {"name": "바뀜"}, "a1": {"name": "클릭 1"}}, "variables": {"x": 1}},
+        {"state_revision": 2, "actions": {"a0": {"name": "변경됨"}, "a1": {"name": "클릭 1"}}, "variables": {"x": 1}},
     ])
     monkeypatch.setattr(server, "_loop", loop)
     monkeypatch.setattr(server, "get_full_state", lambda: next(states))
@@ -156,5 +156,5 @@ def test_두번째_방송부터는_바뀐_칸과_바뀐_액션만_보낸다(monk
     assert sent[0]["type"] == "state_update"
     patch = sent[1]
     assert patch["type"] == "state_patch" and patch["base_revision"] == 1 and patch["state_revision"] == 2
-    assert patch["actions"] == {"set": {"a0": {"name": "바뀜"}}, "delete": ["a2"]}
+    assert patch["actions"] == {"set": {"a0": {"name": "변경됨"}}, "delete": ["a2"]}
     assert "variables" not in patch["data"] and patch["data"]["state_revision"] == 2

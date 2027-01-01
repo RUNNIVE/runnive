@@ -343,7 +343,7 @@ def test_simple_mode_조건을_빼도_나머지_순서가_그대로다():
 
     assert result is not None and result["compatible"] is True
     assert [item["type"] for item in engine.global_sequence] == ["trigger", "cycle"]
-    assert engine.global_sequence[0]["condition_index"] == kept, "다른 조건이 지워졌습니다"
+    assert engine.global_sequence[0]["condition_index"] == kept, "다른 조건이 삭제됐습니다"
     assert result["trigger_sequence_indices"] == [0]
     assert result["cycle_sequence_index"] == 1
 
@@ -354,7 +354,7 @@ def test_simple_mode_조건을_빼도_조건_자체는_남는다():
     engine = _engine_with_two_triggers()
     before = copy.deepcopy(engine.conditions)
     simple_mode.remove_trigger(engine, 0)
-    assert engine.conditions == before, "실행 순서에서 뺐을 뿐인데 조건이 사라졌습니다"
+    assert engine.conditions == before, "실행 순서에서 제외했을 뿐인데 조건이 사라졌습니다"
 
 
 def test_simple_mode_실행묶음을_조건인_줄_알고_지우지_않는다():
@@ -366,7 +366,7 @@ def test_simple_mode_실행묶음을_조건인_줄_알고_지우지_않는다():
     before = copy.deepcopy(engine.global_sequence)
 
     assert simple_mode.remove_trigger(engine, cycle_position) is None
-    assert engine.global_sequence == before, "실행 묶음을 지웠습니다"
+    assert engine.global_sequence == before, "실행 묶음을 삭제했습니다"
     assert any(item.get("type") == "cycle" for item in engine.global_sequence)
 
 
@@ -388,4 +388,4 @@ def test_simple_mode_고급_매크로에서는_조건을_빼주지_않는다():
     before = copy.deepcopy(engine.global_sequence)
 
     assert simple_mode.remove_trigger(engine, 0) is None
-    assert engine.global_sequence == before, "읽기 전용인데 실행 순서를 바꿨습니다"
+    assert engine.global_sequence == before, "읽기 전용인데 실행 순서를 변경했습니다"

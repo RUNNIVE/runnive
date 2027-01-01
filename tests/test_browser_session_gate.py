@@ -117,7 +117,7 @@ def test_로그인_창이나_웹_고르기가_열려_있으면_AI_브라우저_�
     try:
         monkeypatch.setitem(getattr(server, store_name), "thread", holder)
         response = server.agent_hybrid_start()
-        assert not started, "같은 Edge 저장소를 쓰는 창이 열려 있는데 AI 브라우저 작업을 시작했다"
+        assert not started, "같은 Edge 저장소를 사용하는 창이 열려 있는데 AI 브라우저 작업을 시작했다"
         assert response.status_code == 409
         monkeypatch.setitem(getattr(server, store_name), "thread", None)
         server.agent_hybrid_start()

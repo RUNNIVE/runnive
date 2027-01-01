@@ -50,7 +50,7 @@ def _item(**fields):
 def _render(items):
     node = shutil.which("node")
     if node is None:
-        pytest.skip("node가 없어 화면 규칙을 돌릴 수 없다")
+        pytest.skip("node가 없어 화면 규칙을 실행할 수 없다")
     payload = json.dumps([{k: _js(v) for k, v in it.items()} for it in items], ensure_ascii=False)
     out = subprocess.run([node, "-e", NODE_SCRIPT], cwd=ROOT, input=payload, text=True, encoding="utf-8",
                          capture_output=True, timeout=60)
@@ -107,7 +107,7 @@ def _check(item, info):
     label = json.dumps({k: (str(v) if isinstance(v, float) and not math.isfinite(v) else v) for k, v in item.items()},
                        ensure_ascii=False, default=str)
     if info["issues"]:
-        assert runs == 0 and notices, f"화면은 '건너뜀'인데 엔진이 돌았다: {label}"
+        assert runs == 0 and notices, f"화면은 '건너뜀'인데 엔진이 실행됐다: {label}"
         return
     assert runs > 0, f"엔진은 건너뛰는데({notices}) 화면은 멀쩡하다: {label} → {info['summary']}"
     parts = info["summary"].split(" · ")
@@ -129,8 +129,8 @@ def _check(item, info):
         lo, hi = (_seconds(x) for x in re.fullmatch(r"실행 후 (.+)~(.+) 무작위 대기", wait).groups())
         # 뽑힌 값이 0 이하이면 엔진은 기다리지 않는다(0으로 깎음) - 그럴 수 있는 범위(최소 0)일 때만 허용.
         assert (waits and all(lo - 1e-9 <= w <= hi + 1e-9 for w in waits)) or (not waits and lo == 0), f"{label}: {wait} / {waits}"
-    elif "바퀴마다" in wait:
-        first = _seconds(re.fullmatch(r"실행 후 (.+)부터 바퀴마다 바뀌는 대기", wait).group(1))
+    elif "회차마다" in wait:
+        first = _seconds(re.fullmatch(r"실행 후 (.+)부터 회차마다 변경되는 대기", wait).group(1))
         assert (waits[0] if waits else 0.0) == pytest.approx(first), f"{label}: {wait} / {waits}"
     else:
         w = _seconds(re.fullmatch(r"실행 후 (.+) 대기", wait).group(1))

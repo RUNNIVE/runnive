@@ -29,8 +29,8 @@ WINDOW = 10             # 제안에 쓰는 최근 답 수
 MIN_FOR_SUGGESTION = 5  # 이만큼 쌓여야 제안한다
 # 모든 제안 끝에 붙인다(테스터 점검 L3). 판단할 대상이 실행마다 바뀌어도 같은 답이 몇 번 이어질 수 있다
 # (연습 메모 7개 중 4개가 '환불 아님'이면 다섯 번 연속은 약 6%). 그때 굳히면 그 뒤로 판단 없이 같은 답 → 조용히 다른 결과.
-CHANGING_TARGET_NOTE = (" 단, 판단하는 대상(메모·주문·화면 내용)이 실행마다 바뀌면 우연히 같은 답이 이어진 것일 수 있으니 "
-                        "굳히지 마세요.")
+CHANGING_TARGET_NOTE = (" 단, 판단하는 대상(메모·주문·화면 내용)이 실행마다 변경되면 우연히 같은 답이 이어진 것일 수 있으니 "
+                        "고정하지 마세요.")
 
 
 def value_hash(value: Any) -> str:
@@ -146,7 +146,7 @@ def summarize(answers: List[Dict[str, Any]], cond: Dict[str, Any]) -> Dict[str, 
     if same and "${" in str(cond.get("agent_prompt") or ""):
         # 묻는 대상이 실행마다 바뀌는 질문이다(`${상품}`이 품절인가?). 지금까지 답이 같았던 것은 우연일 수
         # 있어 '굳혀도 된다'고 하면 위험하다.
-        note = "질문에 ${변수}가 들어 있어 묻는 대상이 실행마다 달라질 수 있습니다 - 답이 같아도 굳히기를 권하지 않습니다."
+        note = "질문에 ${변수}가 포함되어 있어 확인하는 대상이 실행마다 달라질 수 있습니다 - 답이 같아도 고정을 권하지 않습니다."
         same_for_suggestion = False
     else:
         same_for_suggestion = same
@@ -162,18 +162,18 @@ def summarize(answers: List[Dict[str, Any]], cond: Dict[str, Any]) -> Dict[str, 
                 fixable = {"value": label, "label": label}
         if kind == "boolean":
             if recent[-1].get("value") is True:
-                suggestion = (f"최근 {n}번 모두 '{label}'였습니다. 늘 같다면 이 판단 없이 진행해도 됩니다 - 실행 순서에서 빼거나, "
-                              "화면에서 확인할 수 있는 것이면 이미지·글자 조건으로 바꾸면 AI를 부르지 않습니다.")
+                suggestion = (f"최근 {n}번 모두 '{label}'였습니다. 항상 같다면 이 판단 없이 진행해도 됩니다 - 실행 순서에서 제외하거나, "
+                              "화면에서 확인할 수 있는 것이면 이미지·텍스트 조건으로 변경하면 AI에게 요청하지 않습니다.")
             else:
-                suggestion = (f"최근 {n}번 모두 '{label}'였습니다. 이 판단 뒤의 동작이 늘 건너뛰어지고 있습니다 - "
+                suggestion = (f"최근 {n}번 모두 '{label}'였습니다. 이 판단 뒤의 동작이 항상 건너뛰어지고 있습니다 - "
                               "필요 없는 판단인지, 질문이 맞는지 확인해 보세요.")
         elif kind == "choice" and label is not None:
             into = ((cond.get("agent_output") or {}).get("into")) or "답 변수"
-            suggestion = (f"최근 {n}번 모두 '{label}'을(를) 골랐습니다. 늘 같다면 이 판단 대신 변수 {into}에 그 값을 "
-                          "넣는 액션으로 바꾸면 AI를 부르지 않습니다.")
+            suggestion = (f"최근 {n}번 모두 '{label}'을(를) 선택했습니다. 항상 같다면 이 판단 대신 변수 {into}에 그 값을 "
+                          "입력하는 액션으로 변경하면 AI에게 요청하지 않습니다.")
         else:
-            suggestion = (f"최근 {n}번 모두 같은 답이었습니다. 늘 같다면 이 판단 대신 고정값을 넣는 액션으로 바꾸면 "
-                          "AI를 부르지 않습니다.")
+            suggestion = (f"최근 {n}번 모두 같은 답이었습니다. 항상 같다면 이 판단 대신 고정값을 입력하는 액션으로 변경하면 "
+                          "AI에게 질문하지 않습니다.")
     if suggestion:
         suggestion += CHANGING_TARGET_NOTE
     return {"count": len(answers), "recent": len(recent), "last_at": answers[-1].get("at"), "kind": kind,

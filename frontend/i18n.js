@@ -22,6 +22,10 @@
         'BUTTON', 'SUMMARY', 'A', 'B', 'SMALL', 'DT', 'DD']);
     const SAFE_INLINE = new Set(['B', 'STRONG', 'EM', 'I', 'U', 'SMALL', 'BR', 'SPAN', 'KBD', 'MARK', 'SUP', 'SUB', 'CODE', 'A']);
 
+    function hangulLeft(text) {
+        return (text.match(/[가-힣]/g) || []).length;
+    }
+
     function norm(text) {
         return String(text).replace(/\s+/g, ' ').trim();
     }
@@ -67,10 +71,17 @@
             if (Object.prototype.hasOwnProperty.call(text, key)) return text[key];
             // 여러 줄 글(엔진의 실패 알림 등)은 줄바꿈을 살린 모양으로도 맞춰 본다 - 틀에 줄바꿈이 든 것은 이쪽으로만 맞는다.
             const lines = String(raw).trim();
+            // 여러 틀이 맞으면 한국어가 가장 덜 남는 것을 쓴다(같으면 먼저 적힌 것). '조건 (…)' 같은 넓은 틀이 먼저 적혀 있으면
+            // '조건 이름이 중복되었습니다: …'가 'Condition 이름이 중복되었습니다'로 반만 옮겨졌다(2026-12-31). native_text.py와 짝.
+            let best = null, bestLeft = Infinity;
             for (const [re, to] of patterns) {
                 const m = key.match(re) || (lines !== key ? lines.match(re) : null);
-                if (m) return fill(to, m);
+                if (!m) continue;
+                const out = fill(to, m), left = hangulLeft(out);
+                if (left < bestLeft) { best = out; bestLeft = left; }
+                if (!left) break;
             }
+            if (best !== null) return best;
             // 엔진 글은 앞에 그림 글자가 붙거나('⚠️ …') 뒤에 ': 오류 내용'이 붙어 온다 - 사전에는 그 둘이 없는 모양으로 있다.
             const lead = key.match(/^[^\p{L}\p{N}'‘"“(\[·]+(?=\S)/u);
             if (lead && lead[0].length < key.length) {
@@ -110,8 +121,7 @@
                     changed = true;
                     return one;
                 }).join(' · ');
-                const left = s => (s.match(/[가-힣]/g) || []).length;
-                if (changed && left(joined) <= left(out)) return joined;
+                if (changed && hangulLeft(joined) <= hangulLeft(out)) return joined;
             }
             return out === key ? null : out;
         }
@@ -171,7 +181,11 @@
             if (!value || !HANGUL.test(value)) return;
             const out = translateText(value);
             if (out === null) return;
-            const lead = value.match(/^\s*/)[0] ? ' ' : '';
+            // 한국어는 '<b>F8</b>을'처럼 굵은 글씨 뒤에 조사를 붙여 쓰지만 영어 낱말은 띄어 쓴다.
+            const before = node.previousSibling;
+            const joined = before && SAFE_INLINE.has(before.tagName) && /[\p{L}\p{N})%]$/u.test(before.textContent)
+                && /^[A-Za-z0-9(]/.test(out);
+            const lead = value.match(/^\s*/)[0] || joined ? ' ' : '';
             const tail = value.match(/\s*$/)[0] ? ' ' : '';
             node.nodeValue = lead + out + tail;
         }
@@ -226,6 +240,9 @@
         if (document.title && HANGUL.test(document.title)) document.title = t(document.title);
         new MutationObserver(records => {
             for (const r of records) {
+                // 사용자가 지은 이름은 처음 그릴 때처럼 나중에 바뀐 글·속성도 옮기지 않는다.
+                const el = r.target.nodeType === 1 ? r.target : r.target.parentElement;
+                if (el?.closest('[data-no-i18n]')) continue;
                 if (r.type === 'characterData') tr.translateTextNode(r.target);
                 else if (r.type === 'attributes') tr.translateAttrs(r.target);
                 else if (!(r.addedNodes.length && tr.translateChanged(r.target))) r.addedNodes.forEach(node => tr.translateTree(node));

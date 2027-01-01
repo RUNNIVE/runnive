@@ -28,7 +28,7 @@ PICKER_JS = r"""
     'font:13px/1.4 sans-serif;padding:3px 8px;border-radius:4px;display:none;max-width:420px;';
   const bar = document.createElement('div');
   bar.id = '__ornel_pick_bar';
-  bar.textContent = '🎯 고를 곳을 누르세요 — 실제로 누르지는 않습니다 (취소: Esc)';
+  bar.textContent = '🎯 선택할 곳을 누르세요 — 실제로 누르지는 않습니다 (취소: Esc)';
   bar.style.cssText = 'position:fixed;z-index:2147483647;top:8px;left:50%;transform:translateX(-50%);' +
     'background:#1e3a8a;color:#fff;font:14px/1.4 sans-serif;padding:6px 14px;border-radius:6px;pointer-events:none;';
   document.documentElement.append(box, tip, bar);
@@ -92,8 +92,8 @@ PICKER_JS = r"""
   };
   const describe = el => {
     const role = roleOf(el), name = nameOf(el, role) || norm(el.getAttribute('placeholder')) || el.tagName.toLowerCase();
-    const word = {link: '링크', button: '버튼', textbox: '입력칸', searchbox: '검색칸', checkbox: '체크 상자', radio: '선택 단추',
-      combobox: '목록 상자', heading: '제목', img: '그림', option: '목록 안 항목'}[role] || '부분';
+    const word = {link: '링크', button: '버튼', textbox: '입력란', searchbox: '검색란', checkbox: '체크 상자', radio: '선택 버튼',
+      combobox: '목록 상자', heading: '제목', img: '이미지', option: '목록 안 항목'}[role] || '부분';
     return `${word} “${name.slice(0, 40)}”`;
   };
   let current = null;
@@ -113,7 +113,7 @@ PICKER_JS = r"""
     if (window.__ornelPick) window.__ornelPick({label: describe(el), candidates: candidates(el)});
   };
   const onKey = e => { if (e.key === 'Escape') { block(e); finish(); if (window.__ornelPick) window.__ornelPick(null); } };
-  // 굴리면 테두리가 옛 자리에 남았다(실제 화면) - 가리키던 것을 따라간다.
+  // 굴리면 테두리가 옛 위치에 남았다(실제 화면) - 가리키던 것을 따라간다.
   const onScroll = () => { if (current && current.isConnected) show(current); };
   const finish = () => {
     window.__ornelPickerOn = false;

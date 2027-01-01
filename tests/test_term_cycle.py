@@ -28,4 +28,6 @@ def test_실행_묶음이라는_말도_쓰지_않는다():
 
 def test_처음_보는_곳에서_사이클을_한_줄로_푼다():
     html = open(os.path.join(ROOT, "frontend", "index.html"), encoding="utf-8").read()
-    assert "사이클 = 줄 몇 개를 묶은 덩어리" in html
+    tips = open(os.path.join(ROOT, "frontend", "term_tips.js"), encoding="utf-8").read()
+    assert "사이클은 함께 실행하는 액션의 묶음입니다" in html                         # 도움말
+    assert "사이클은 함께 실행하는 액션의 묶음입니다" in tips      # 홈의 '추가할 사이클'에 마우스를 올리면

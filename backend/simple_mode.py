@@ -132,7 +132,7 @@ def inspect_engine(engine):
             current = getattr(engine, "current_cycle_idx", 0)
             cycle_index = current if isinstance(current, int) and 0 <= current < len(cycles) else 0
         elif len(nonempty) > 1:
-            reasons.append("서로 다른 사이클에 동작이 들어 있습니다.")
+            reasons.append("서로 다른 사이클에 동작이 있습니다.")
 
     if cycle_index is not None:
         cycle = cycles[cycle_index]
@@ -143,7 +143,7 @@ def inspect_engine(engine):
             reasons.append("동작이 화면 순서와 다른 사용자 지정 순서로 실행됩니다.")
         for index, cycle in enumerate(cycles):
             if index != cycle_index and cycle.get("actions"):
-                reasons.append("다른 사이클에도 동작이 들어 있습니다.")
+                reasons.append("다른 사이클에도 동작이 있습니다.")
                 break
         steps = cycles[cycle_index].get("actions", [])
         for step in steps:
@@ -166,7 +166,7 @@ def inspect_engine(engine):
                         reasons.append("실패 시 조건부 재시도가 설정된 동작이 있습니다.")
                 continue
             if isinstance(step, dict) and step.get("type") == "trigger":
-                reasons.append("동작 사이에 조건 분기가 들어 있습니다.")
+                reasons.append("동작 사이에 조건 분기가 있습니다.")
             else:
                 reasons.append("간단 모드에서 편집할 수 없는 고급 액션이 있습니다.")
             break
@@ -362,7 +362,7 @@ def duplicate_step(engine, step_index):
     if isinstance(new_step, dict):
         new_step["action_id"] = new_id
     steps.insert(step_index + 1, new_step)
-    return {"action_id": new_id, **inspect_engine(engine)}
+    return {"action_id": new_id, "source_id": action_id, **inspect_engine(engine)}
 
 
 def remove_step(engine, step_index):
@@ -421,7 +421,7 @@ def update_wait(engine, step_index, interval, interval_unit):
     return inspect_engine(engine)
 
 
-def commit_recording(engine, drop_indices=None):
+def commit_recording(engine, drop_indices=None, *, committed_ids=None):
     """Commit the normal recorder, then losslessly expand ordinary input for Simple Mode."""
     if not engine._pending_record_steps_after_exclusion(drop_indices):
         status = inspect_engine(engine)
@@ -445,6 +445,12 @@ def commit_recording(engine, drop_indices=None):
     splitter = getattr(engine, "split_record_action_simple", None)
     result = splitter(cycle_index, step_index) if callable(splitter) else None
     split = bool(result)
+    # 분할 결과의 실제 단계만 호출자에게 넘긴다.
+    if committed_ids is not None:
+        if split:
+            committed_ids.extend(step["action_id"] for step in steps[step_index:step_index + result["step_count"]])
+        else:
+            committed_ids.append(action_id)
     if split:
         engine.actions.pop(action_id, None)
         if action_id in engine.action_order:

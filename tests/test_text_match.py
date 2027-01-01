@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ORNel
 # SPDX-License-Identifier: GPL-3.0-only
-"""글자 조건·찾아 클릭이 '포함'으로만 맞추던 것 - '완료'가 '미완료'에, '확인'이 '미확인'에 걸렸다(4차 점검 A3).
+"""글자 조건·화면 인식 클릭이 '포함'으로만 맞추던 것 - '완료'가 '미완료'에, '확인'이 '미확인'에 걸렸다(4차 점검 A3).
 
 새 글자 조건은 낱말 시작부터(text_match=word), 칸이 없는 옛 조건은 예전처럼 포함(contains)으로 돈다 -
 업데이트가 잘 돌던 매크로의 동작을 말없이 바꾸지 않게(4차 점검 F2).
@@ -25,7 +25,7 @@ def test_낱말_시작부터는_앞에_다른_글자가_붙은_곳을_뺀다():
     assert not text_appears("완료", "미완료 3건", "word")
     assert not text_appears("확인", "미확인 주문", "word")
     assert not text_appears("complete", "incomplete", "word")
-    assert text_appears("저장", "(저장)", "word"), "괄호·문장 부호 뒤는 낱말의 시작이다"
+    assert text_appears("저장", "(저장)", "word"), "괄호·문장 부호 뒤는 단어의 시작이다"
     assert text_appears("다음단계", "다음 단계", "word"), "OCR이 띄어 쓴 것은 예전처럼 붙여서 본다"
 
 
@@ -39,7 +39,7 @@ def _engine_with_text_condition(text_match, ocr_text, monkeypatch):
     engine = MacroEngine()
     engine.update_status = lambda *a, **k: None
     monkeypatch.setattr(macro_core, "perform_ocr", lambda img: ocr_text)
-    cond = {"name": "완료 기다리기", "cond_type": "text", "texts": ["완료"],
+    cond = {"name": "완료 대기", "cond_type": "text", "texts": ["완료"],
             "search_regions": [[0, 0, 100, 50]], "match_mode": "any"}
     if text_match:
         cond["text_match"] = text_match
@@ -53,7 +53,7 @@ def test_새_조건은_미완료에_안_걸리고_옛_조건은_예전처럼_걸
     engine, cond = _engine_with_text_condition("word", "저장 완료되었습니다", monkeypatch)
     assert engine._evaluate_single_condition(cond, shot, "", (0, 0)) is True
     engine, old = _engine_with_text_condition(None, "미완료 3건", monkeypatch)
-    assert engine._evaluate_single_condition(old, shot, "", (0, 0)) is True, "옛 조건의 동작은 바꾸지 않는다"
+    assert engine._evaluate_single_condition(old, shot, "", (0, 0)) is True, "옛 조건의 동작은 변경하지 않는다"
 
 
 def test_찾아_클릭은_낱말_그대로인_곳을_먼저_누르고_여러_곳이면_알린다(monkeypatch):
@@ -107,6 +107,6 @@ def test_앱과_AI가_새로_만드는_글자_조건은_낱말_시작부터다()
     assert server.CONDITION_TEXT_MATCH == ("contains", "word")
     from backend.simple_workflows import SimpleWorkflowCompiler
     compiled = SimpleWorkflowCompiler(os.path.join(ROOT, "script_assets")).compile(
-        "기다리기", [{"do": "wait_for_text", "text": "완료", "timeout_seconds": 5}])
+        "대기", [{"do": "wait_for_text", "text": "완료", "timeout_seconds": 5}])
     texts = [c for c in compiled["data"]["conditions"] if c.get("cond_type") == "text"]
     assert texts and all(c.get("text_match") == "word" for c in texts)

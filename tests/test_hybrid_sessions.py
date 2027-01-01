@@ -115,7 +115,7 @@ def test_승인이나_최신_관찰이_없으면_클릭하지_않는다():
             except HybridSessionError as exc:
                 assert exc.code == code
             else:
-                raise AssertionError("허락 또는 최신 관찰 없이 클릭했습니다")
+                raise AssertionError("승인 또는 최신 관찰 없이 클릭했습니다")
         assert not browser.calls
         manager.stop(sid, owner="agent-1")
 
@@ -371,7 +371,7 @@ def test_사람이_제때_답하지_않은_판단은_세션을_멈춰_세우지_
         except HybridSessionError as exc:
             assert exc.code == "decision_pending"
         else:
-            raise AssertionError("사람 판단을 기다리는 동안 AI가 계속 진행했습니다")
+            raise AssertionError("사용자 판단을 기다리는 동안 AI가 계속 진행했습니다")
         manager._active["pending"]["expires_at"] -= 1000  # 제한 시간이 지남
         assert manager.pending_human_decision() is None
         again = manager.observe(sid, owner="agent-1")

@@ -55,7 +55,7 @@ def _url_ok(url):
 def _normalize_url(raw):
     url = str(raw or "").strip()
     if not url:
-        raise WebServerError("bad_url", "주소를 적어 주세요. 예: http://localhost:3000")
+        raise WebServerError("bad_url", "주소를 입력해 주세요. 예: http://localhost:3000")
     if url.isdigit():
         url = f"http://localhost:{url}"
     elif "://" not in url:
@@ -108,7 +108,7 @@ class WebServerManager:
         state = run.get("state") or ("site" if not item.get("command") else "stopped")
         if proc is not None and proc.poll() is not None and state in ("starting", "running"):
             run["state"] = state = "error"
-            run["error"] = run.get("error") or f"서버가 스스로 꺼졌습니다(종료 코드 {proc.returncode})."
+            run["error"] = run.get("error") or f"서버가 종료됐습니다(종료 코드 {proc.returncode})."
         return {**item, "state": state, "error": run.get("error", ""),
                 "log": list(run.get("log") or [])[-40:]}
 
@@ -119,7 +119,7 @@ class WebServerManager:
     def save(self, entry):
         name = str(entry.get("name") or "").strip()
         if not name:
-            raise WebServerError("bad_name", "이름을 적어 주세요.")
+            raise WebServerError("bad_name", "이름을 입력해 주세요.")
         url = _normalize_url(entry.get("url"))
         command = str(entry.get("command") or "").strip()
         cwd = str(entry.get("cwd") or "").strip()
@@ -132,7 +132,7 @@ class WebServerManager:
                 raise WebServerError("bad_id", "서버 항목의 id가 올바르지 않습니다.")
             existing = next((s for s in servers if s["id"] == sid), None)
             if existing is not None and self._is_live(sid):
-                raise WebServerError("running", "켜져 있는 서버는 끈 다음 고쳐 주세요.")
+                raise WebServerError("running", "켜져 있는 서버는 끈 다음 수정해 주세요.")
             item = {"id": sid, "name": name[:60], "url": url, "command": command, "cwd": cwd}
             if existing is None:
                 servers.append(item)

@@ -363,7 +363,7 @@ def test_값_하나를_바꾸면_그_줄만_바뀌고_주석이_남는다():
     base = _load(_state())
     text = _write(base)
     commented = text.replace('    click "아이디 입력" at (500, 300)',
-                             '    # 아이디 칸은 늦게 뜬다\n    click "아이디 입력" at (500, 300)  # 1080p', 1)
+                             '    # 아이디 칸은 늦게 표시된다\n    click "아이디 입력" at (500, 300)  # 1080p', 1)
     commented = "# 로그인 매크로\n" + commented
     assert sf.canonical_for_storage(commented, assets_dir=ASSETS) == commented   # 이미 정식 모양
     changed = copy.deepcopy(base)
@@ -389,7 +389,7 @@ def test_자리를_못_찾은_주석도_지우지_않는다():
 # ---------------------------------------------------------------- 8. 앱이 만들 수 있는 이름·글자는 모두 적힌다
 # 변수 관리 탭·블록 모드·트리거의 변수 조작·변수 조건은 띄어쓰기가 든 이름을 받는다. 키 녹화는 키보드가 주는
 # 이름("page up", "#", '"')을 그대로 쓴다. 다른 이름처럼 필요할 때만 따옴표로 감싸 손실 없이 적는다.
-BOUNDARY_NAMES = ["남은 횟수", 'q"uote', "샵#1", "끝\\", "탭\t이름", "줄\n바꿈", "=같음", "[괄호]", "@1", "a=b"]
+BOUNDARY_NAMES = ["남은 횟수", 'q"uote', "샵#1", "끝\\", "탭\t이름", "줄\n변경함", "=같음", "[괄호]", "@1", "a=b"]
 BOUNDARY_KEYS = ["page up", "caps lock", "#", '"', "\\", "=", "right shift"]
 
 

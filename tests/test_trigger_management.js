@@ -114,12 +114,12 @@ const tick = () => new Promise(r => setTimeout(r, 5));
     assert.strictEqual(trigCards.length, 4, '트리거 줄 수');
     const [t0, t1, tOff, tBad] = trigCards;
     assert(t0.innerHTML.includes('로그인 버튼') && t0.innerHTML.includes('>이미지</span>'), '조건 이름·종류가 안 보인다');
-    assert(t0.innerHTML.includes('‘확인 누르기’ 전에 기다림'), '기다리는 자리가 안 보인다');
-    assert(t0.innerHTML.includes('감지되면 다음 액션으로 계속') && t0.innerHTML.includes('맞을 때까지 기다림'));
-    assert(t1.innerHTML.includes('‘저장’ 전에 기다림'));
+    assert(t0.innerHTML.includes('‘확인 누르기’ 전에 대기'), '대기하는 위치가 안 보인다');
+    assert(t0.innerHTML.includes('감지되면 다음 액션으로 계속') && t0.innerHTML.includes('맞을 때까지 대기'));
+    assert(t1.innerHTML.includes('‘저장’ 전에 대기'));
     assert(tOff.classList.contains('is-off') && tOff.innerHTML.includes('꺼짐'), '꺼둔 트리거 표시');
     assert(tOff.innerHTML.includes('최대 5초 · 시간이 지나면 건너뛰고 다음 액션으로'));
-    assert(tOff.innerHTML.includes('사이클 맨 끝에서 기다림') || tOff.innerHTML.includes('전에 기다림'));
+    assert(tOff.innerHTML.includes('사이클 맨 끝에서 대기') || tOff.innerHTML.includes('전에 대기'));
     assert(tBad.className.includes('has-issue') && tBad.innerHTML.includes('⚠ 문제') && tBad.innerHTML.includes('없는 조건 (43번)'), '없는 조건 문제 표시');
     assert(!t0.className.includes('has-issue'), '정상 트리거에 문제 표시');
     for (const k of list.children) {
@@ -128,7 +128,7 @@ const tick = () => new Promise(r => setTimeout(r, 5));
     // 줄 자체는 누름 처리기가 없다(버튼만 동작) - 단추에서 줄로 번지지 않는다
     assert(!/ondblclick|onclick="api\.openCycleStepModal[^"]*"[^>]*class="action-card/.test(t0.innerHTML));
     assert(/onclick="api\.openCycleStepModal\(0, 1\)"/.test(t0.innerHTML), '✏️ 수정 버튼');
-    assert(t0.innerHTML.includes('조건은 남습니다'), '빼기가 조건까지 지우는 것처럼 보인다');
+    assert(t0.innerHTML.includes('조건은 삭제되지 않습니다'), '제외가 조건까지 삭제하는 것처럼 보인다');
 
     // ── A2. 같은 목록의 일반 액션 줄: 대기·반복 꼬리에 내부 값이 새지 않는다 ──────────────
     {
@@ -144,7 +144,7 @@ const tick = () => new Promise(r => setTimeout(r, 5));
         for (const s of [FULL, { ...FULL, interval: 2.5, interval_unit: '초', loop_mode: 'once' },
                          { ...FULL, interval_mode: 'random', interval_min: 1, interval_max: 3, interval_max_unit: 'm', loop_count: 5 },
                          { ...FULL, loop_mode: 'duration', loop_duration: 30, loop_duration_unit: 'm' }]) {
-            assert.strictEqual(t(s), old(s), `정상 액션의 문장이 바뀌었다: ${JSON.stringify(s)}`);
+            assert.strictEqual(t(s), old(s), `정상 액션의 문장이 변경됐다: ${JSON.stringify(s)}`);
         }
         assert.strictEqual(t(FULL), ' | 대기: 1s | 반복: 1회');
         // 2·4. 칸이 없는 옛 스텝 → 엔진 기본값(대기 1·s, 반복 count 1, 시간 60·s)
@@ -156,7 +156,7 @@ const tick = () => new Promise(r => setTimeout(r, 5));
         assert.strictEqual(t({ action_id: 'a1', interval: null, interval_unit: null, loop_mode: null, loop_count: null }), '');
         assert.strictEqual(t({ action_id: 'a1', interval: 2, interval_unit: null }), ' | 대기: 2s | 반복: 1회', '단위가 비면 엔진은 초');
         assert.strictEqual(t({ action_id: 'a1', loop_mode: 'count', loop_count: null }), ' | 대기: 1s | 반복: 1회', '횟수가 비면 엔진은 한 번 실행');
-        assert.strictEqual(t({ action_id: 'a1', interval_mode: 'random', interval_min: null, interval_max: 2 }), ' | 반복: 1회', '랜덤 범위가 비면 대기 조각만 뺀다');
+        assert.strictEqual(t({ action_id: 'a1', interval_mode: 'random', interval_min: null, interval_max: 2 }), ' | 반복: 1회', '랜덤 범위가 비면 대기 조각만 제외한다');
         // 5. 0은 정상 값 - 비어 있는 것으로 보지 않는다
         assert.strictEqual(t({ ...FULL, interval: 0 }), ' | 대기: 0s | 반복: 1회', 'wait=0 → 대기: 0s');
         assert.strictEqual(t({ ...FULL, interval: 0, loop_count: 3 }), ' | 대기: 0s | 반복: 3회');
@@ -166,23 +166,23 @@ const tick = () => new Promise(r => setTimeout(r, 5));
         for (const bad of [-2, 2.5, true, NaN, Infinity, 'abc', '2.0', '', {}, [5], '1__0'])
             assert.strictEqual(t({ ...FULL, loop_count: bad }), ' | 대기: 1s | 반복: 1회', `엔진이 잘못된 값으로 보는 횟수: ${String(bad)}`);
         assert.strictEqual(t({ ...FULL, loop_count: 2.0 }), ' | 대기: 1s | 반복: 2회');
-        assert.strictEqual(t({ ...FULL, loop_count: '4' }), ' | 대기: 1s | 반복: 4회', '엔진은 정수 글자를 받는다');
+        assert.strictEqual(t({ ...FULL, loop_count: '4' }), ' | 대기: 1s | 반복: 4회', '엔진은 정수 텍스트를 받는다');
         assert.strictEqual(t({ ...FULL, loop_count: '1_0' }), ' | 대기: 1s | 반복: 10회', '엔진은 1_0을 10으로 읽는다');
         // 반복 시간: 엔진이 초로 바꿔 0 이하이거나 못 읽으면 한 번 실행(1회), 맞는 값은 예전 문장 그대로
         const DUR = { ...FULL, loop_mode: 'duration', loop_duration: 30, loop_duration_unit: 'm' };
-        assert.strictEqual(t(DUR), ' | 대기: 1s | 반복: 30m', '정상 시간 반복 문장이 바뀌었다');
+        assert.strictEqual(t(DUR), ' | 대기: 1s | 반복: 30m', '정상 시간 반복 문장이 변경됐다');
         assert.strictEqual(t({ ...DUR, loop_duration: 0.5, loop_duration_unit: 's' }), ' | 대기: 1s | 반복: 0.5s');
         assert.strictEqual(t({ ...DUR, loop_duration: 0 }), ' | 대기: 1s | 반복: 1회', 'duration 0 → 반복: 1회');
         assert.strictEqual(t({ ...DUR, loop_duration: -5 }), ' | 대기: 1s | 반복: 1회', 'duration 음수 → 반복: 1회');
         assert.strictEqual(t({ ...DUR, interval: 0, loop_duration: 0 }), ' | 대기: 0s | 반복: 1회', 'wait 0 + duration 0을 섞지 않는다');
         assert.strictEqual(t({ ...DUR, interval: 0, loop_duration: null }), ' | 대기: 0s | 반복: 1회', 'wait 0 + duration 빈 값');
         for (const bad of [null, NaN, Infinity, -Infinity, 'abc', '', ' ', '0x10', '1__0', {}, [], [5], false])
-            assert.strictEqual(t({ ...DUR, loop_duration: bad }), ' | 대기: 1s | 반복: 1회', `엔진이 못 쓰는 반복 시간: ${String(bad)}`);
-        assert.strictEqual(t({ ...DUR, loop_duration: '2.5' }), ' | 대기: 1s | 반복: 2.5m', '엔진은 숫자 글자를 받는다');
+            assert.strictEqual(t({ ...DUR, loop_duration: bad }), ' | 대기: 1s | 반복: 1회', `엔진이 못 사용하는 반복 시간: ${String(bad)}`);
+        assert.strictEqual(t({ ...DUR, loop_duration: '2.5' }), ' | 대기: 1s | 반복: 2.5m', '엔진은 숫자 텍스트를 받는다');
         assert.strictEqual(t({ ...DUR, loop_duration: true }), ' | 대기: 1s | 반복: 1m', '파이썬 float(True) = 1');
         assert.strictEqual(t({ ...DUR, loop_duration: undefined }), ' | 대기: 1s | 반복: 60m', '칸이 없으면 엔진 기본 60');
         assert.strictEqual(t({ ...FULL, interval_mode: 'random', interval_min: 0, interval_max: 0 }), ' | 대기: 0s~0s | 반복: 1회');
-        assert.strictEqual(t('a1'), '', '옛 글자 액션은 꼬리가 없다(예전과 같다)');
+        assert.strictEqual(t('a1'), '', '옛 텍스트 액션은 꼬리가 없다(예전과 같다)');
         // 6. 칸마다 빈 값·이상한 값을 넣어 봐도 문장 어디에도 내부 값이 없다
         const BAD = [undefined, null, NaN, '', ' ', 'abc', true, Infinity, {}, [], 0, 1.5];
         const FIELDS = ['interval', 'interval_unit', 'interval_mode', 'interval_min', 'interval_max', 'interval_min_unit',
@@ -220,33 +220,33 @@ const tick = () => new Promise(r => setTimeout(r, 5));
 
     // ── B. 동작 문장 ────────────────────────────────────────────────────
     const legacyBg = { type: 'trigger', condition_index: 1, is_background: true };     // target_type 없음 = 사이클 0번 실행
-    assert.strictEqual(c.triggerBehaviorText(legacyBg, 'bg', state), '맞아 있는 동안 반복해서 → 사이클 ‘로그인’ 실행 → 하던 실행 계속');
+    assert.strictEqual(c.triggerBehaviorText(legacyBg, 'bg', state), '맞아 있는 동안 반복해서 → 사이클 ‘로그인’ 실행 → 기존 실행 계속');
     const wait = { type: 'trigger', condition_index: 2, is_background: false, target_type: 'none', after_trigger: 'stop', timeout: 3, not_detected_action: 'restart', remote_alert_on_trigger: true };
-    assert.strictEqual(c.triggerBehaviorText(wait, 'wait', state), '감지되면 매크로 즉시 정지 · 최대 3초 · 시간이 지나면 처음부터 다시 시작 · 알림 보냄');
+    assert.strictEqual(c.triggerBehaviorText(wait, 'wait', state), '감지되면 매크로 즉시 정지 · 최대 3초 · 시간이 지나면 처음부터 다시 시작 · 알림 전송');
     const appearBg = { type: 'trigger', condition_index: 0, is_background: true, trigger_mode: 'appear', target_type: 'action', action_id: 'a3' };
-    assert.strictEqual(c.triggerBehaviorText(appearBg, 'bg', state), '나타날 때마다 → 액션 ‘저장’ 실행 → 하던 실행 계속');
+    assert.strictEqual(c.triggerBehaviorText(appearBg, 'bg', state), '나타날 때마다 → 액션 ‘저장’ 실행 → 기존 실행 계속');
     // 문제 판정: 백그라운드의 AI 판단, 대기의 '사이클 빠져나가기'
     assert(c.triggerIssues({ condition_index: 5 }, 'bg', state).issues.some(m => m.includes('백그라운드')));
-    assert(c.triggerIssues({ condition_index: 0, after_trigger: 'break_cycle' }, 'wait', state).issues.some(m => m.includes('빠져나가기')));
+    assert(c.triggerIssues({ condition_index: 0, after_trigger: 'break_cycle' }, 'wait', state).issues.some(m => m.includes('중단')));
     assert.strictEqual(c.triggerIssues({ condition_index: 0, after_trigger: 'break_cycle' }, 'bg', state).issues.length, 0);
 
     // ── C. 조건 고르개 ──────────────────────────────────────────────────
     const bgItems = c.conditionPickerItems(state, 'bg');
-    assert.strictEqual(bgItems.length, state.conditions.length, '고를 수 없는 조건을 지웠다');
+    assert.strictEqual(bgItems.length, state.conditions.length, '선택할 수 없는 조건을 삭제했다');
     assert(bgItems[5].disabled && bgItems[5].reason === '백그라운드 감시에서는 사용할 수 없음');
     assert(!c.conditionPickerItems(state, 'wait')[5].disabled && !c.conditionPickerItems(state, 'cycle')[5].disabled);
     c._pickerItems = { 'trigger-block': bgItems };
     get('trigger-block-cond-select').value = '0';
     c.selectPickerCondition('trigger-block', 5);
-    assert.strictEqual(get('trigger-block-cond-select').value, '0', '막힌 조건을 골랐다');
+    assert.strictEqual(get('trigger-block-cond-select').value, '0', '차단된 조건을 선택했다');
     // 200개: 검색어로 좁힌다(순수 모델)
-    const big = { conditions: Array.from({ length: 200 }, (_, i) => ({ cond_type: ['image', 'text', 'variable', 'time', 'signal', 'agent'][i % 6], name: `조건 이름 ${i}`, images: ['A'], texts: [`글자${i}`], var_name: `v${i}`, var_operator: '==', var_value: i, signal_name: `s${i}`, agent_prompt: `질문 ${i}?` })) };
+    const big = { conditions: Array.from({ length: 200 }, (_, i) => ({ cond_type: ['image', 'text', 'variable', 'time', 'signal', 'agent'][i % 6], name: `조건 이름 ${i}`, images: ['A'], texts: [`텍스트${i}`], var_name: `v${i}`, var_operator: '==', var_value: i, signal_name: `s${i}`, agent_prompt: `질문 ${i}?` })) };
     const t = Date.now();
     const bigItems = c.conditionPickerItems(big, 'bg');
     const hit = bigItems.filter(it => it.search.includes('이름 137'));
     assert.strictEqual(hit.length, 1);
     assert(Date.now() - t < 300, '200개 고르개 모델이 느리다');
-    assert.strictEqual(bigItems.filter(it => it.disabled).length, 33, '백그라운드에서 AI 판단 33개가 막혀야 한다');
+    assert.strictEqual(bigItems.filter(it => it.disabled).length, 33, '백그라운드에서 AI 판단 33개가 차단돼야 한다');
 
     // ── D. 실제 값 보이기 · 바꾸지 않은 값은 저장 안 함 ────────────────────────
     state.global_sequence[2] = { type: 'trigger', condition_index: 0, is_background: true };   // 감지 기준·대상 저장 안 됨(옛 파일)
@@ -259,7 +259,7 @@ const tick = () => new Promise(r => setTimeout(r, 5));
     assert.strictEqual(get('trigger-block-bg-note').hidden, false);
     await g.saveTriggerSetupModal();
     const saved = g.posts.pop().b.sequence[2];
-    assert(!('trigger_mode' in saved), '바꾸지 않은 감지 기준을 박아 넣었다');
+    assert(!('trigger_mode' in saved), '변경하지 않은 감지 기준을 박아 추가했다');
     assert.strictEqual(saved.target_type, 'cycle');
     assert.strictEqual(saved.target_index, 0, '실행 대상이 그대로가 아니다');
     // 대기로 바꾸면 시간 제한이 보이고, '빠져나가기'는 이유와 함께 막힌다
@@ -268,7 +268,7 @@ const tick = () => new Promise(r => setTimeout(r, 5));
     g.onTriggerBlockKindChange();
     assert.strictEqual(get('trigger-block-timeout-section').style.display, 'block');
     assert.strictEqual(options['#trigger-block-after option[value="break_cycle"]'].disabled, true);
-    assert(options['#trigger-block-after option[value="break_cycle"]'].textContent.includes('대기 트리거에서는 쓸 수 없음'));
+    assert(options['#trigger-block-after option[value="break_cycle"]'].textContent.includes('대기 트리거에서는 사용할 수 없음'));
     g.closeTriggerSetupModal();
 
     // ── E. 만들기 ──────────────────────────────────────────────────────
@@ -280,7 +280,7 @@ const tick = () => new Promise(r => setTimeout(r, 5));
     assert.strictEqual(get('cycle-trigger-modal').style.display, 'flex');
     assert(get('cycle-trigger-title').textContent.includes('추가'));
     await m.saveCycleTriggerSettings();
-    assert.strictEqual(m.posts.length, 0, '조건을 고르기 전에 트리거를 만들었다');
+    assert.strictEqual(m.posts.length, 0, '조건을 선택하기 전에 트리거를 만들었다');
     m._pickerItems = { trigger: m.conditionPickerItems(s2, 'cycle') };
     m.selectPickerCondition('trigger', 2);
     get('trigger-after').value = 'stop';
@@ -293,7 +293,7 @@ const tick = () => new Promise(r => setTimeout(r, 5));
     // 수정에서 조건을 바꾸면 condition_index를, 안 바꾸면 보내지 않는다
     m.openCycleTriggerModal(0, 1, s2.cycles[0].actions[1]);
     await m.saveCycleTriggerSettings();
-    assert(!('condition_index' in m.posts.pop().b), '안 바꾼 조건을 보냈다');
+    assert(!('condition_index' in m.posts.pop().b), '안 변경한 조건을 전송했다');
     m.openCycleTriggerModal(0, 1, s2.cycles[0].actions[1]);
     m._pickerItems = { trigger: m.conditionPickerItems(s2, 'cycle') };
     m.selectPickerCondition('trigger', 3);
@@ -319,7 +319,7 @@ const tick = () => new Promise(r => setTimeout(r, 5));
     const newIdx = s2.conditions.length;
     m.getAppState = async () => { s2.conditions.push({ cond_type: 'variable', name: '새 조건', var_name: 'ready', var_operator: '==', var_value: 0 }); };
     await m.saveCondition();
-    assert.strictEqual(get('trigger-block-cond-select').value, String(newIdx), '새 조건이 골라지지 않았다');
+    assert.strictEqual(get('trigger-block-cond-select').value, String(newIdx), '새 조건이 선택되지 않았다');
     assert.strictEqual(m._afterConditionCreated, null);
     m.closeTriggerSetupModal();
 
@@ -330,19 +330,19 @@ const tick = () => new Promise(r => setTimeout(r, 5));
     assert.strictEqual(context.isDirty(get('trigger-setup-modal')), false);
     f._pickerItems = { 'trigger-block': f.conditionPickerItems(f.appState, 'wait') };
     f.selectPickerCondition('trigger-block', 3);
-    assert.strictEqual(context.isDirty(get('trigger-setup-modal')), true, '조건을 바꿨는데 바뀐 것으로 안 본다');
+    assert.strictEqual(context.isDirty(get('trigger-setup-modal')), true, '조건을 변경했는데 변경된 것으로 안 본다');
     f.selectPickerCondition('trigger-block', 0);
-    assert.strictEqual(context.isDirty(get('trigger-setup-modal')), false, '되돌렸는데 바뀐 것으로 본다');
+    assert.strictEqual(context.isDirty(get('trigger-setup-modal')), false, '되돌렸는데 변경된 것으로 본다');
     get('trigger-block-kind-bg').checked = true; get('trigger-block-kind-wait').checked = false;
-    assert.strictEqual(context.isDirty(get('trigger-setup-modal')), true, '감시 방식을 바꿨는데 바뀐 것으로 안 본다');
+    assert.strictEqual(context.isDirty(get('trigger-setup-modal')), true, '감시 방식을 변경했는데 변경된 것으로 안 본다');
     confirmAnswer = false;
     context.closeTopModalOnEscape();
     await tick();
-    assert.strictEqual(confirms.length, 1, 'ESC에서 묻지 않았다');
+    assert.strictEqual(confirms.length, 1, 'ESC에서 확인하지 않았다');
     assert.strictEqual(get('trigger-setup-modal').style.display, 'flex');
     confirmAnswer = true;
     await f.requestCloseTriggerSetupModal();
-    assert.strictEqual(confirms.length, 2, '취소에서 묻지 않았다');
+    assert.strictEqual(confirms.length, 2, '취소에서 확인하지 않았다');
     assert.strictEqual(get('trigger-setup-modal').style.display, 'none');
     assert.strictEqual(f.posts.length, 0, '버렸는데 저장했다');
 
@@ -352,11 +352,11 @@ const tick = () => new Promise(r => setTimeout(r, 5));
     const before = l.conditionUsageMap(lib)[3].length;
     lib.cycles[1].actions.push({ type: 'trigger', cond_index: 3 }, { type: 'trigger_end' });
     lib.global_sequence.push({ type: 'trigger', condition_index: 3, is_background: false, target_type: 'none' });
-    assert.strictEqual(l.conditionUsageMap(lib)[3].length, before + 2, '트리거를 넣었는데 사용처가 안 늘었다');
+    assert.strictEqual(l.conditionUsageMap(lib)[3].length, before + 2, '트리거를 추가했는데 사용처가 안 늘었다');
     lib.cycles[1].actions.splice(-2, 2);
-    assert.strictEqual(l.conditionUsageMap(lib)[3].length, before + 1, '트리거를 뺐는데 사용처가 안 줄었다');
+    assert.strictEqual(l.conditionUsageMap(lib)[3].length, before + 1, '트리거를 제외했는데 사용처가 안 줄었다');
     lib.conditions[3].name = '아침 9시(새 이름)';
-    assert(l.triggerConditionHtml(lib.conditions[3], 3).includes('아침 9시(새 이름)'), '이름 바꾼 것이 트리거에 안 보인다');
+    assert(l.triggerConditionHtml(lib.conditions[3], 3).includes('아침 9시(새 이름)'), '이름 변경한 것이 트리거에 안 보인다');
 
     // ── 저장 뒤 포커스: 목록이 다시 그려져도 같은 줄의 새 ✏️로 돌아온다(키보드 사용자) ──────
     {
@@ -390,7 +390,7 @@ const tick = () => new Promise(r => setTimeout(r, 5));
     assert.strictEqual((html.match(/onclick="api\.addCycleTrigger\(\)"[^>]*><span class="ui-icon ui-icon-add" aria-hidden="true"><\/span> 트리거 추가</g) || []).length, 1, '사이클 트리거 추가 버튼 이름이 다르다');
     assert(/onclick="api\.addGlobalTrigger\(\)"><span class="ui-icon ui-icon-add" aria-hidden="true"><\/span> 대기 트리거 추가</.test(html), '대기 트리거 추가 버튼이 없다');
     assert(/onclick="api\.addGlobalTrigger\(true\)"><span class="ui-icon ui-icon-add" aria-hidden="true"><\/span> 백그라운드 감시 추가</.test(html), '백그라운드 감시 추가 버튼이 없다');
-    assert(/\.trig-line2\s*\{[^}]*white-space:\s*nowrap[^}]*text-overflow:\s*ellipsis/.test(css), '둘째 줄이 넘치면 줄임표가 아니다');
+    assert(/\.trig-line2\s*\{[^}]*overflow-wrap:\s*anywhere/.test(css), '둘째 줄이 넘치면 줄을 변경하지 않는다');
     assert(/\.trig-main\s*\{[^}]*min-width:\s*0/.test(css), '줄이 좁아져도 줄어들지 않는다');
     assert(/#condition-modal\s*\{\s*z-index:\s*1010/.test(css), '+ 새 조건 창이 트리거 창 아래에 깔린다');
 

@@ -26,9 +26,9 @@ def _answers(n, **entry):
 
 
 def test_늘_같은_예아니오와_적힌_후보만_굳힐_수_있다():
-    yes = summarize(_answers(5, kind="boolean", value=True, label="예"), {"agent_prompt": "팝업이 떴나?"})
+    yes = summarize(_answers(5, kind="boolean", value=True, label="예"), {"agent_prompt": "팝업이 표시됐나?"})
     assert yes["fixable"] == {"value": True, "label": "예"}
-    cond = {"agent_prompt": "고를 것", "agent_output": {"type": "choice", "options": ["A", "B"]}}
+    cond = {"agent_prompt": "선택할 것", "agent_output": {"type": "choice", "options": ["A", "B"]}}
     assert summarize(_answers(6, kind="choice", label="B"), cond)["fixable"] == {"value": "B", "label": "B"}
     # 굳히면 안 되는 것: 아직 적다 / 답이 갈렸다 / 질문에 ${변수} / 지문만 남긴 답 / 후보가 바뀌어 없다
     assert summarize(_answers(4, kind="boolean", value=True, label="예"), {})["fixable"] is None
@@ -77,7 +77,7 @@ def test_리허설도_굳힌_답으로_가고_묻지_않는다():
         (cond,) = [c for c in eng.conditions if c.get("cond_type") == "agent"]
 
         def must_not_ask(_cond):
-            raise AssertionError("굳힌 판단을 리허설에서 물었습니다")
+            raise AssertionError("고정한 판단을 리허설에서 확인했습니다")
         eng._dry_run_ask_condition = must_not_ask
         eng._emit_dry_run = lambda *a, **k: None
         eng.dry_run = True
@@ -88,18 +88,18 @@ def test_리허설도_굳힌_답으로_가고_묻지_않는다():
 
 def test_ams_v2에_fixed로_적히고_다시_읽힌다():
     text = ('version 2\n'
-            'condition "팝업" agent "팝업이 떴나?" choices ["있음" "없음"] fixed="없음"\n'
-            'condition "고르기" agent "어느 쪽?" output=choice options ["A" "B"] into=답 fixed="B"\n'
+            'condition "팝업" agent "팝업이 표시됐나?" choices ["있음" "없음"] fixed="없음"\n'
+            'condition "선택" agent "어느 쪽?" output=choice options ["A" "B"] into=답 fixed="B"\n'
             'variable "답" text=""\n'
             'cycle "c":\n    launch "열기" "notepad.exe"\n')
     data = script_format.parse_script(text, assets_dir=None)
     by_name = {c["name"]: c for c in data["conditions"]}
     assert by_name["팝업"]["agent_fixed"] == {"value": False}
-    assert by_name["고르기"]["agent_fixed"] == {"value": "B"}
+    assert by_name["선택"]["agent_fixed"] == {"value": "B"}
     written = script_format.generate_script(data, assets_dir=None)
     assert 'fixed="없음"' in written and 'fixed="B"' in written
     again = script_format.parse_script(written, assets_dir=None)
-    assert {c["name"]: c.get("agent_fixed") for c in again["conditions"]} == {"팝업": {"value": False}, "고르기": {"value": "B"}}
+    assert {c["name"]: c.get("agent_fixed") for c in again["conditions"]} == {"팝업": {"value": False}, "선택": {"value": "B"}}
 
 
 @pytest.mark.parametrize("line", [
@@ -108,7 +108,7 @@ def test_ams_v2에_fixed로_적히고_다시_읽힌다():
     'condition "x" agent "q" output=number into=n fixed="3"',              # 숫자 판단은 굳히지 않는다
 ])
 def test_ams_잘못된_fixed는_거절한다(line):
-    with pytest.raises(script_format.ScriptParseError, match="굳힌 답"):
+    with pytest.raises(script_format.ScriptParseError, match="고정한 답"):
         script_format.parse_script(f'version 2\n{line}\nvariable "n" value=0\ncycle "c":\n    launch "열기" "notepad.exe"\n', assets_dir=None)
 
 
@@ -127,12 +127,12 @@ def fix_server(monkeypatch):
     from macro_core import MacroEngine
     folder = tempfile.mkdtemp(prefix="ornel_fix_")
     eng = MacroEngine()
-    eng.conditions = [{"name": "팝업", "cond_type": "agent", "agent_prompt": "팝업이 떴나?",
+    eng.conditions = [{"name": "팝업", "cond_type": "agent", "agent_prompt": "팝업이 표시됐나?",
                        "agent_checkpoint_id": "팝업"}]
     eng.macro_name = "주간"
     history = JudgmentHistory(folder)
     for i in range(5):
-        history.record({"macro": "주간", "condition": "팝업", "prompt_sha": prompt_hash("팝업이 떴나?"),
+        history.record({"macro": "주간", "condition": "팝업", "prompt_sha": prompt_hash("팝업이 표시됐나?"),
                         "kind": "boolean", "value": True, "label": "예", "at": float(i)})
     snapshots = []
     monkeypatch.setattr(srv, "SAVES_DIR", folder)
@@ -175,7 +175,7 @@ def test_저장_안_한_변경이나_다른_파일이면_굳히지_않는다(fix
 
 def test_답이_갈린_판단은_굳히지_않는다(fix_server):
     srv, eng, folder, _snapshots = fix_server
-    srv.judgment_history.record({"macro": "주간", "condition": "팝업", "prompt_sha": prompt_hash("팝업이 떴나?"),
+    srv.judgment_history.record({"macro": "주간", "condition": "팝업", "prompt_sha": prompt_hash("팝업이 표시됐나?"),
                                  "kind": "boolean", "value": False, "label": "아니오", "at": 9.0})
     res = srv.judgment_fix(srv.JudgmentFixRequest(condition_index=0, filename="주간.json"), None)
     assert res["code"] == "not_fixable" and "agent_fixed" not in eng.conditions[0]

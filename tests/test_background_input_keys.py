@@ -38,8 +38,8 @@ def _send(key, modifiers=None):
 def test_보낼_수_있는_키는_보내고_True를_돌려준다():
     for key, modifiers in (("enter", []), ("f5", []), ("a", []), ("a", ["ctrl"])):
         sent, posted = _send(key, modifiers)
-        assert sent is True, f"{key!r}를 못 보냈다고 합니다"
-        assert posted, f"{key!r}에 아무 메시지도 안 보냈습니다"
+        assert sent is True, f"{key!r}를 전송하지 못했다고 합니다"
+        assert posted, f"{key!r}에 아무 메시지도 전송하지 않았습니다"
 
 
 def test_모르는_키는_조용히_넘어가지_않고_False를_돌려준다():
@@ -49,8 +49,8 @@ def test_모르는_키는_조용히_넘어가지_않고_False를_돌려준다():
     도움말은 "키가 안 쳐졌으면 상태줄에 '키를 보내지 못했습니다'가 뜬다"고 한다."""
     for key in ("f13", "다른PC에서온키이름", "", "ctrl+shift+q"):
         sent, posted = _send(key)
-        assert sent is False, f"{key!r}를 보냈다고 합니다"
-        assert not posted, f"{key!r}로 메시지 {len(posted)}개를 보냈습니다"
+        assert sent is False, f"{key!r}를 전송했다고 합니다"
+        assert not posted, f"{key!r}로 메시지 {len(posted)}개를 전송했습니다"
 
 
 def test_못_보내는_키에_수식키만_남기지_않는다():
@@ -69,7 +69,7 @@ def test_엔진이_배경_키_실패를_알린다():
     # 붙여넣기의 Ctrl+V는 항상 보낼 수 있는 한 글자라 검사 대상이 아니다.
     assert guarded >= calls - 1, (
         f"send_background_key 호출 {calls}곳 중 {guarded}곳만 실패를 확인합니다 — "
-        "나머지는 키가 안 눌려도 조용히 넘어갑니다.")
+        "나머지는 키가 안 눌려도 알림 없이 넘어갑니다.")
     assert "배경 입력이 모르는 키 이름입니다" in source, \
         "실패를 알리는 문구가 없습니다."
 
@@ -157,11 +157,11 @@ def test_모르는_키면_보냈다고_하지_않는다():
     것이 가장 나쁘다.
     """
     답, _ = _시험버튼("f13없는키")
-    assert 답.get("status") != "sent", "안 보냈는데 보냈다고 합니다: %s" % 답
+    assert 답.get("status") != "sent", "전송하지 않았는데 전송했다고 합니다: %s" % 답
     말 = str(답.get("message") or "")
     assert "키" in 말, "무엇이 문제인지 안 알려줍니다: %s" % 답
     assert "배경 입력" in 말, (
-        "창 탓으로 오해할 여지를 안 없앱니다 - 이 버튼은 창을 시험하는 용도입니다: %s" % 답)
+        "창 탓으로 오해할 여지를 안 제거합니다 - 이 버튼은 창을 시험하는 용도입니다: %s" % 답)
 
 
 def test_아는_키는_예전처럼_보냈다고_한다():

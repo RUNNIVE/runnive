@@ -40,7 +40,7 @@ AI_DB_TIMEOUT = 1.0                      # 잠겨 있으면 이만큼만 기다�
 
 # 테스터가 읽는 글이라 run_journal.OUTCOME_LABELS보다 짧게 쓴다(괄호 설명은 맨 아래 안내에 한 번만).
 SHORT_LABELS = {"done": "끝까지", "failed": "실패", "stopped": "정지",
-                "interrupted": "끝나지 못함", "refused": "시작 못 함"}
+                "interrupted": "완료되지 않음", "refused": "시작 실패"}
 
 
 def _day(ts: Optional[float]) -> str:
@@ -212,35 +212,35 @@ def summary_text(summary: Dict[str, Any]) -> str:
     t = summary["totals"]
     p = summary["period"]
     lines = ["RUNNIVE 사용 기록 요약",
-             "(매크로 이름, 멈춘 이유, 화면 내용은 담지 않았습니다. 횟수와 날짜만 있습니다.)",
+             "(매크로 이름, 정지한 이유, 화면 내용은 저장하지 않았습니다. 횟수와 날짜만 있습니다.)",
              "",
              f"만든 날: {summary['made_on']}",
              f"기간: {p['first_day']} ~ {p['last_day']}" if p["first_day"] else "기간: 기록 없음"]
     if not summary["journal"]["found"]:
-        lines.append("실행 일지: 아직 없음 (▶로 돌린 실행이 한 번도 없거나 다른 데이터 폴더를 씀)")
-    lines.append(f"사람이 돌린 실행: {t['runs']}번 (본인 매크로 {t['own_runs']} · 연습 {t['practice_runs']})"
+        lines.append("실행 일지: 아직 없음 (▶로 시작한 실행이 한 번도 없거나 다른 데이터 폴더를 사용함)")
+    lines.append(f"사용자가 시작한 실행: {t['runs']}번 (본인 매크로 {t['own_runs']} · 연습 {t['practice_runs']})"
                  + (f" - {_outcome_text(t['outcomes'], t['other'])}" if t["macros"] else ""))
     lines.append(f"매크로 수: {t['macros']}개 (본인 {t['own_macros']} · 연습 {t['practice_macros']}), "
-                 f"2번 이상 돌린 본인 매크로 {t['own_macros_run_twice']}개")
+                 f"2번 이상 실행한 본인 매크로 {t['own_macros_run_twice']}개")
     ai = summary["ai_runs"]
     if ai["state"] == "read":
-        lines.append(f"AI가 돌린 실행: {ai['total']}번 (실패 {ai['failed']})")
+        lines.append(f"AI가 시작한 실행: {ai['total']}번 (실패 {ai['failed']})")
     elif ai["state"] == "none":
-        lines.append("AI가 돌린 실행: 기록 없음")
+        lines.append("AI가 시작한 실행: 기록 없음")
     else:
-        lines.append("AI가 돌린 실행: 기록 파일을 읽지 못함")
+        lines.append("AI가 시작한 실행: 기록 파일을 읽지 못함")
     if summary["journal"]["broken_lines"]:
         lines.append(f"읽지 못한 줄: {summary['journal']['broken_lines']}줄 (세지 않음)")
     if summary["macros"]:
-        lines += ["", "매크로별 (번호는 처음 돌린 순서)"]
+        lines += ["", "매크로별 (번호는 처음 실행한 순서)"]
         for m in summary["macros"]:
             days = m["first_day"] if m["first_day"] == m["last_day"] else f"{m['first_day']} ~ {m['last_day']}"
             lines.append(f"  매크로 {m['number']} ({'연습' if m['practice'] else '본인'}): 실행 {m['runs']}번"
                          f" - {_outcome_text(m['outcomes'], m['other'])} | {days}")
     lines += ["",
-              "· 연습: 이름이 '연습'으로 시작하는 매크로. 본인: 그 밖의 매크로.",
-              "· 끝나지 못함: 실행 중에 앱이 꺼짐(재부팅·정전 등). 시작 못 함: 다른 실행이 돌고 있어 시작하지 않음 - 실행 수에는 넣지 않음.",
-              "· 리허설은 세지 않습니다."]
+              "· 연습: 이름이 '연습'으로 시작하는 매크로. 본인: 기타 매크로.",
+              "· 완료되지 않음: 실행 중에 앱이 꺼짐(재부팅·정전 등). 시작 실패: 다른 실행이 진행 중이어서 시작하지 않음 - 실행 수에는 추가하지 않음.",
+              "· 리허설은 포함하지 않습니다."]
     return "\n".join(lines) + "\n"
 
 

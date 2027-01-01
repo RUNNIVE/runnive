@@ -25,19 +25,19 @@ assert.notStrictEqual(R.keyTitle('right alt'), '한/영');
 {
     const groups = R.groupEvents(R.eventsFromPending(typing([...'dkssud']), { keyboard_layout: '0412', ime_hangul: true }));
     const text = groups.find(g => g.kind === 'text');
-    assert.ok(text, '글자 묶음이 있어야 한다');
+    assert.ok(text, '텍스트 묶음이 있어야 한다');
     assert.strictEqual(text.hangul, '안녕');
 }
 // 영문 상태로 시작했으면(한/영을 누르기 전) 읽어 주지 않는다.
 {
     const groups = R.groupEvents(R.eventsFromPending(typing([...'hello']), { keyboard_layout: '0412', ime_hangul: false }));
-    assert.ok(!groups.some(g => g.hangul), '영문으로 시작한 글자를 한글로 읽으면 안 된다');
+    assert.ok(!groups.some(g => g.hangul), '영문으로 시작한 텍스트를 한글로 읽으면 안 된다');
 }
 // 한국어 자판에서 오른쪽 Alt(한/영)를 누른 뒤 친 글자는 '한글이면 …'을 곁들인다.
 {
     const raw = typing(['right alt', ...'dkssud']);
     const groups = R.groupEvents(R.eventsFromPending(raw, { keyboard_layout: '0412', ime_hangul: false }));
-    assert.ok(groups.some(g => g.hangul === '안녕'), '한/영 뒤의 글자는 한글로 읽어 준다');
+    assert.ok(groups.some(g => g.hangul === '안녕'), '한/영 뒤의 텍스트는 한글로 읽어 준다');
 }
 // 빠르게 쳐서 키가 겹친 녹화(실제 키보드에서 '안녕' → 한/영 → 'hello'를 친 그대로)도 글자 하나로 묶고,
 // 한/영을 따라가 '안녕'만 한글로 읽는다('hello'를 'ㅗ디ㅣㅐ'로 읽지 않는다).
@@ -50,11 +50,11 @@ assert.notStrictEqual(R.keyTitle('right alt'), '한/영');
     });
     const groups = R.groupEvents(R.eventsFromPending(raw, { keyboard_layout: '0412', ime_hangul: true }));
     const texts = groups.filter(g => g.kind === 'text');
-    assert.strictEqual(texts[0].text, 'dkssud', '겹친 누름·뗌도 글자 하나로 묶는다');
+    assert.strictEqual(texts[0].text, 'dkssud', '겹친 누름·뗌도 텍스트 하나로 묶는다');
     assert.strictEqual(texts[0].hangul, '안녕');
     assert.ok(/한글 “안녕”/.test(texts[0].meta), texts[0].meta);
     const hello = texts.find(g => g.text.includes('hello'));
-    assert.ok(hello && !hello.hangul, '한/영으로 영문이 된 뒤의 글자는 한글로 읽지 않는다');
+    assert.ok(hello && !hello.hangul, '한/영으로 영문이 된 뒤의 텍스트는 한글로 읽지 않는다');
     assert.ok(groups.some(g => g.kind === 'key' && /한\/영/.test(g.label || '')), '한/영 키가 보인다');
 }
 // 저장된 녹화 액션도 같은 정보를 쓴다.

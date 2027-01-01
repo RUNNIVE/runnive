@@ -72,15 +72,15 @@ def f9(monkeypatch):
 
 
 @pytest.mark.parametrize("what,patch", [
-    ("사람 녹화 중", {"engine": type("E", (_Eng,), {"is_recording": True, "state": "RECORDING"})()}),
+    ("사용자 녹화 중", {"engine": type("E", (_Eng,), {"is_recording": True, "state": "RECORDING"})()}),
     ("🎹 단축키·AI 실행 중", {"engine": _Eng(), "agent_runtime": _Run()}),
     ("AI가 요청한 녹화 중", {"engine": _Eng(), "agent_authoring": _Authoring()}),
-    ("좌표 잡는 중", {"engine": type("E", (_Eng,), {"state": "WAITING_SINGLE"})()}),
+    ("좌표 지정하는 중", {"engine": type("E", (_Eng,), {"state": "WAITING_SINGLE"})()}),
 ])
 def test_다른_일이_입력을_쥐면_창을_띄우지_않는다(f9, what, patch):
     calls = f9(**patch)
     assert "창을 앞으로" not in calls and "open_run_options" not in calls, f"{what}: {calls}"
-    assert any(c.startswith("상태:") and "F9" in c for c in calls), f"{what}: 까닭을 알리지 않았다 {calls}"
+    assert any(c.startswith("상태:") and "F9" in c for c in calls), f"{what}: 이유를 알리지 않았다 {calls}"
 
 
 def test_쉬는_중이면_예전처럼_묻는다(f9):

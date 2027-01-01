@@ -7,7 +7,7 @@
 - provider 폴더에는 아무것도 만들지 않는다. 클라우드 자리표시 파일은 읽지 않는다(읽으면 내려받기가 시작된다).
 - 마지막 줄바꿈까지만 읽고 커서를 그 위치에 둔다(덜 쓰인 줄은 다음 스캔).
 - 압축된 기록(.zst)은 디스크에 풀지 않고 메모리에서 흘려 읽는다(zipped.py). 위치는 모두 푼 뒤의 위치다.
-- 기록이 되는 것은 실제 CU 호출이 있는 세션뿐. 같은 호출(native_id)은 한 번만 센다(fork 사본·보관 복사본).
+- 화면 조작과 명령·파일 변경은 따로 센다. 같은 호출(native_id)은 한 번만 센다(fork 사본·보관 복사본).
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import json
 
 from . import sources as src
+from . import antigravity, antigravity_db
 from . import zipped
 from .store import CUStore
 
@@ -98,6 +99,30 @@ def open_source(path: str):
         raise
 
 
+def subagent_files(main_path: str, session_id: str) -> Dict[str, str]:
+    """Claude 하위 AI(Agent) 기록 {부른 호출 ID: 기록 파일}. 실측(2026-12-15): <기록 폴더>/<세션>/subagents/agent-*.jsonl과
+    짝 .meta.json의 toolUseId가 부모 기록의 Agent 호출 ID와 같다. 줄의 sessionId는 부모와 같다."""
+    folder = os.path.join(os.path.dirname(main_path), str(session_id), "subagents")
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return {}
+    found = {}
+    for name in names:
+        if not (name.startswith("agent-") and name.endswith(".meta.json")):
+            continue
+        body = os.path.join(folder, name[:-len(".meta.json")] + ".jsonl")
+        try:
+            with open_source(os.path.join(folder, name)) as handle:
+                meta = json.loads(handle.read(1 << 20))
+        except (OSError, ValueError):
+            continue
+        call = meta.get("toolUseId") if isinstance(meta, dict) else None
+        if isinstance(call, str) and os.path.isfile(body):
+            found[call] = body
+    return found
+
+
 def source_size(path: str) -> int:
     """원본의 크기(압축된 기록이면 푼 크기)."""
     if not zipped.is_zipped(path):
@@ -153,11 +178,18 @@ class Scanner:
         # 한 차례(예산)에 다 못 읽은 압축 기록의 손잡이 하나. 압축은 중간부터 읽을 수 없어서, 닫았다 다시 열면
         # 앞부분을 매번 다시 풀어야 한다(4.7GB 기록이면 차례마다 최대 30초). 지우기 공유로 열어 provider를 막지 않는다.
         self._held: Optional[Tuple[str, list, Any]] = None
+        self._steps = None
 
     def close_held(self):
+        self._close_steps()
         held, self._held = self._held, None
         if held:
             held[2].close()
+
+    def _close_steps(self):
+        if self._steps:
+            self._steps.rows.close()
+            self._steps = None
 
     # ---------------------------------------------------------------- 공개
     def scan(self, *, settings: Dict[str, Any], should_stop: Callable[[], bool] = lambda: False,
@@ -174,6 +206,14 @@ class Scanner:
             records_cache: Dict[str, dict] = {}
             enabled = [s for s in self.sources if settings.get("providers", {}).get(s.provider, True)]
             listing = self._list(enabled, settings)
+            if self._steps and self._steps.path not in {p for p, _, _ in listing}:
+                self._close_steps()
+            if self._steps:
+                # 다른 대화가 갱신돼 맨 앞으로 와도 큰 DB의 앞부분을 되풀이해 읽지 않는다.
+                listing.sort(key=lambda item: item[0] != self._steps.path)
+            # 읽기 예산은 목록을 만든 뒤부터 센다. 기록이 많은 PC에서 목록 만들기가 예산을 다 써 버리면 아무것도
+            # 읽지 못하고 '덜 끝남'만 돌려줘, 0.5초마다 목록만 다시 만드는 일이 끝없이 이어졌다(2026-12-15 실측).
+            budget["deadline"] = time.monotonic() + budget_seconds
             self.progress.update(files_total=len(listing), files_done=0)
             self._handle_moves_and_deletes(listing, cursors, index, records_cache)
             if self._held and self._held[0] not in {path for path, _s, _st in listing}:
@@ -187,12 +227,17 @@ class Scanner:
                     break
                 try:
                     self._scan_file(path, source, st, cursors, index, tombs, records_cache, budget, summary)
-                except OSError as exc:
+                    if self._steps and self._steps.path == path:
+                        break
+                except Exception as exc:         # 파일 하나를 못 읽어도 나머지는 읽는다. 못 읽은 파일 수는 화면에 나온다
                     cur = cursors["files"].setdefault(path, {"provider": source.provider})
                     cur.update(state="unreadable", reason=f"read_error:{type(exc).__name__}")
+                    cur.setdefault("mtime_ns", st.st_mtime_ns)
                     self.progress["errors"][path] = type(exc).__name__
                 self.progress["files_done"] += 1
             self._judge_activity(index, cursors, records_cache)
+            self.progress["unreadable"] = sum(cursors["files"].get(p, {}).get("state") == "unreadable"
+                                              for p, _, _ in listing)
             for rid, rec in records_cache.items():
                 self.store.save_record(rid, rec)
             self.store.save_index(index)
@@ -214,7 +259,8 @@ class Scanner:
                     st = _stat(path)
                     if st is None:
                         continue
-                    if cutoff is not None and st.st_mtime < cutoff:
+                    wal = _stat(path + "-wal") if source.provider == "antigravity" else None
+                    if cutoff is not None and max(st.st_mtime, wal.st_mtime if wal else 0) < cutoff:
                         continue
                     out.append((os.path.abspath(path), source, st))
         out.sort(key=lambda item: -item[2].st_mtime)        # 최근 것부터
@@ -282,13 +328,20 @@ class Scanner:
         cur = cursors["files"].get(path)
         key = self._file_key(st)
         if st.st_file_attributes & _CLOUD_ATTRS if hasattr(st, "st_file_attributes") else False:
+            if self._steps and self._steps.path == path:
+                self._close_steps()
             cursors["files"][path] = {"provider": source.provider, "file_key": key, "size": st.st_size,
                                       "mtime_ns": st.st_mtime_ns, "offset": 0, "state": "unreadable",
                                       "reason": "cloud_only"}
             return
+        if source.provider == "antigravity":
+            self._scan_steps(path, source, st, cur, cursors, index, tombs, cache, budget, summary)
+            return
         if zipped.is_zipped(path):
             self._scan_zipped(path, source, st, key, cur, cursors, index, tombs, cache, budget, summary)
             return
+        if cur and not cur.get("work_index"):
+            cur = None              # 예전 색인에는 명령·파일 수가 없다
         same = (cur and cur.get("size") == st.st_size and cur.get("mtime_ns") == st.st_mtime_ns
                 and cur.get("file_key") == key and cur.get("parser_version") == source.parser_version
                 and cur.get("offset", 0) >= st.st_size and cur.get("state") == "ok")
@@ -310,11 +363,67 @@ class Scanner:
                 return
             self._read_lines(handle, path, source, st, cur, index, tombs, cache, budget, summary)
 
+    def _scan_steps(self, path, source, st, cur, cursors, index, tombs, cache, budget, summary):
+        signature = antigravity_db.stamp(path)
+        if not signature[0]:
+            raise FileNotFoundError()
+        tag = [list(part) if part else None for part in signature]
+        if cur and cur.get("db") == tag and cur.get("parser_version") == source.parser_version and cur.get("complete"):
+            return
+        mtime = max(t[3] for t in signature if t)
+        cur = cursors["files"][path] = dict(provider=source.provider, file_key=self._file_key(st),
+                                            db=tag, mtime_ns=mtime, parser_version=source.parser_version)
+        if path.lower().endswith(".pb"):
+            cur.update(state="unreadable", reason="new_format", complete=True)
+            return
+        if self._steps and (self._steps.path != path or self._steps.signature != signature):
+            self._close_steps()
+        if not self._steps:
+            self._steps = antigravity_db.Steps(path, signature, scan=True)
+        reader = self._steps
+        # 페이지를 다룬 뒤 남은 시간에 색인·커서를 저장할 여유를 둔다.
+        remaining = max(0, budget["deadline"] - time.monotonic())
+        reader.left = budget["bytes"]
+        reader.deadline = budget["deadline"] - min(0.1, remaining * 0.1)
+        before = reader.used
+        summary["files_read"] += 1
+        try:
+            for row in reader.rows:
+                if row is None:
+                    summary["unfinished"] = True
+                    return
+                reader.work_count += int(antigravity.work(row))
+        except antigravity_db.Changed:
+            self._close_steps()
+            summary["unfinished"] = True
+            return
+        except OSError as exc:
+            self._close_steps()
+            cur.update(state="unreadable", reason="read_error", complete=exc.args == ("invalid_steps",))
+            raise
+        finally:
+            used = reader.used - before
+            budget["bytes"] -= used
+            summary["bytes_read"] += used
+            self.progress["bytes_read"] += used
+        self._close_steps()
+        cur.update(state="ok", complete=True)
+        session = os.path.splitext(os.path.basename(path))[0]
+        rid = record_id_for(source.provider, session)
+        if rid in tombs or (not reader.work_count and rid not in index["records"]):
+            return
+        entry = index["records"].setdefault(rid, self._new_entry(rid, source, session, None, path, session))
+        entry.update(work_count=reader.work_count, readable=True, reason=None,
+                     source_refs=[{"path": path, "role": "own"}])
+        if entry["status"] == "unreadable":
+            entry["status"] = "recording"
+        summary["records_touched"].add(rid)
+
     @staticmethod
     def _fresh_cursor(handle, source, key, head, head_len) -> dict:
         cur = {"provider": source.provider, "file_key": key, "offset": 0, "head_sha": head, "head_len": head_len,
                "parser_version": source.parser_version, "identity": None, "sessions": [],
-               "state": "ok", "reason": None}
+               "state": "ok", "reason": None, "work_index": True}
         if source.reads_identity_from_head:
             handle.seek(0)
             cur["identity"] = source.identify(handle.readline(HUGE_LINE))
@@ -379,10 +488,14 @@ class Scanner:
         return _head_sha(handle, cur.get("head_len") or 4096) == cur["head_sha"]
 
     def _forget_file(self, index, cache, path):
-        """다시 쓰인 파일: 그 파일 몫의 섬만 지운다. 센 호출 번호는 둔다(번호는 그대로 유효하다)."""
+        """다시 쓰인 파일: 섬과 단독 원본의 작업 수를 다시 만든다. 기존 CU 번호는 그대로 둔다."""
         for rid, entry in index["records"].items():
             if any(r["path"] == path for r in entry.get("source_refs", [])):
-                self._record(cache, rid).get("islands", {}).pop(path, None)
+                rec = self._record(cache, rid)
+                rec.get("islands", {}).pop(path, None)
+                if len(entry["source_refs"]) == 1:
+                    rec.pop("seen_work_ids", None)
+                    entry["work_count"] = 0
 
     def _read_lines(self, handle, path, source, st, cur, index, tombs, cache, budget, summary):
         """offset부터 완성된 줄만 읽는다. 한 줄이 HUGE_LINE을 넘으면 풀지 않고 다음 줄바꿈까지 건너뛴다
@@ -410,6 +523,18 @@ class Scanner:
             if isinstance(obj, dict):
                 facts = source.classify(obj, identity, own, state=js_state)
                 if facts:
+                    if source.provider == "claude_code" and obj.get("type") == "assistant":
+                        # Claude 쪽 어댑터의 기록 분류는 그대로 쓰고 여기서는 개수만 센다.
+                        work = {b.get("id") for b in obj["message"]["content"] if isinstance(b, dict)
+                                and b.get("type") == "tool_use" and isinstance(b.get("id"), str)
+                                and (b.get("name") in ("Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "PowerShell")
+                                     or str(b.get("name")).startswith("mcp__terminal__run"))}
+                        for fact in facts:
+                            if fact.get("native") in work:
+                                fact["work"] = True
+                    for fact in facts:
+                        if fact.get("work") and not fact.get("native"):
+                            fact["native"] = f"work@{start}"
                     self._apply(facts, path, source, identity, own, obj, index, tombs, cache, summary,
                                 islands, start, end, pre)
 
@@ -504,7 +629,7 @@ class Scanner:
             pre = cur_pre.setdefault(fact["session"], []) if cur_pre is not None else []
             if fact["kind"] in ("turn_start", "prompt") and (fact["kind"] == "turn_start" or source.provider == "claude_code"):
                 pre.clear()         # 새 요청이 시작됐다 - 앞 요청의 맥락 줄은 이 기록의 몫이 아니다
-            if fact["kind"] != "cu" and entry is None:
+            if fact["kind"] != "cu" and not fact.get("work") and entry is None:
                 # CU가 아직 없는 세션: 이번 요청 안의 줄 위치만 잠시 들고 있다가, 같은 요청에서 첫 CU가 나오면
                 # 그 기록의 섬으로 넘긴다(요청 글·CU 앞 셸 단계가 열기에 들어가게). 숫자만, 40개까지.
                 if fact["kind"] in ("turn_start", "prompt", "context") and len(pre) < 40:
@@ -516,6 +641,12 @@ class Scanner:
                 islands.setdefault(rid, []).extend(pre)
                 pre.clear()
             rec = self._record(cache, rid)
+            if fact.get("work"):
+                seen = rec.setdefault("seen_work_ids", {})
+                if fact["native"] not in seen:
+                    seen[fact["native"]] = True
+                    entry["work_count"] = len(seen)
+                    summary["records_touched"].add(rid)
             role = "own" if session == own else "copy"
             if not any(r["path"] == path for r in entry["source_refs"]):
                 entry["source_refs"].append({"path": path, "role": role})
@@ -596,7 +727,7 @@ class Scanner:
                        "version": identity.get("version") if is_own else None,
                        "parser_version": source.parser_version},
             "first_cu_at": None, "last_cu_at": None, "last_write_at": None,
-            "cu_count": 0, "acting_count": 0, "cu_kinds": {}, "apps": [],
+            "cu_count": 0, "acting_count": 0, "work_count": 0, "cu_kinds": {}, "apps": [],
             "activity": {"state": "active", "judged_at": None, "basis": "new"},
             "status": "recording", "readable": True, "reason": None,
         }

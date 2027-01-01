@@ -82,7 +82,7 @@ def preview_scene(request: PreviewRequest, *, snapshot: Snapshot) -> dict:
     example = request.source == "example"
     macro = _example() if example else snapshot()
     if not example and request.revision != macro.revision:
-        raise HTTPException(409, "열린 매크로가 바뀌었습니다. 장면 리허설을 다시 열어 주세요.")
+        raise HTTPException(409, "열린 매크로가 변경됐습니다. 장면 리허설을 다시 열어 주세요.")
     delay = _RESPONSES[request.response]
     layout = SceneLayout() if example else request.layout
     setup = {
@@ -117,7 +117,7 @@ def preview_scene(request: PreviewRequest, *, snapshot: Snapshot) -> dict:
         raise HTTPException(422, str(exc)) from exc
     payload = {"initial": asdict(initial), "outcome": asdict(outcome)}
     if not example and snapshot().revision != macro.revision:
-        raise HTTPException(409, "모의 실행 중 매크로가 바뀌었습니다. 장면 리허설을 다시 열어 주세요.")
+        raise HTTPException(409, "모의 실행 중 매크로가 변경됐습니다. 장면 리허설을 다시 열어 주세요.")
     return payload
 
 

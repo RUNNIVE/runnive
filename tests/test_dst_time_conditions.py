@@ -39,7 +39,7 @@ def test_가을에_같은_시각이_두_번_와도_한_번만_돈다():
     clock["now"] = target - timedelta(minutes=10)             # 시계가 한 시간 뒤로 돌아갔다(벽시계는 다시 01:20)
     assert _check(engine, cond) is False
     clock["now"] = target + timedelta(seconds=0.5)            # 두 번째 01:30
-    assert _check(engine, cond) is False, "같은 회차를 또 돌았다 - 보고서가 두 번 나간다"
+    assert _check(engine, cond) is False, "같은 회차를 또 실행됐다 - 보고서가 두 번 나간다"
 
 
 def test_봄에_없는_시각은_뛰어넘은_뒤_한_번_돌고_이유를_바르게_말한다(monkeypatch):

@@ -87,7 +87,7 @@ def _recording_engine(seen, **kw):
 
 
 CHOICE_STEPS = [
-    {"do": "agent_decision", "prompt": "처리할 주문을 골라라", "output": "choice",
+    {"do": "agent_decision", "prompt": "처리할 주문을 선택해라", "output": "choice",
      "options": ["#1042", "#1043", "#1044"], "into": "선택한_주문"},
     {"do": "type", "text": "주문 ${선택한_주문} 처리"},
 ]
@@ -100,7 +100,7 @@ def _wait(pred, timeout=5.0):
         if value:
             return value
         time.sleep(0.02)
-    raise AssertionError("기다린 상태가 오지 않았습니다")
+    raise AssertionError("대기한 상태가 오지 않았습니다")
 
 
 def _human_run(steps, answer, folder, *, cannot=False, executors_override=None):
@@ -113,7 +113,7 @@ def _human_run(steps, answer, folder, *, cannot=False, executors_override=None):
     seen = []
     eng = _recording_engine(seen)
     desk = HumanJudgmentDesk()
-    eng.human_judgment_callback = desk.publisher(eng, source="사람 실행")
+    eng.human_judgment_callback = desk.publisher(eng, source="사용자 실행")
     assert eng.load_from_file(path)
     eng.start_macro()
     pending = None
@@ -129,7 +129,7 @@ def test_사람이_시작한_실행에서도_AI_판단이_판단_실행기를_�
     with tempfile.TemporaryDirectory() as folder:
         eng, seen, pending = _human_run(CHOICE_STEPS, "#1043", folder)
         assert pending["output"] == {"type": "choice", "options": ["#1042", "#1043", "#1044"]}
-        assert pending["source"] == "사람 실행"
+        assert pending["source"] == "사용자 실행"
         assert eng.variables["선택한_주문"] == "#1043"
         assert seen == ["주문 #1043 처리"]
         assert not (eng.last_failure or {}).get("kind")
@@ -337,7 +337,7 @@ def _state_with_judgments():
         "conditions": [
             {"name": "옛 판단", "cond_type": "agent", "agent_prompt": "로그인했나?",
              "agent_choices": ["예", "아니오"], "agent_checkpoint_id": "옛 판단"},
-            {"name": "주문", "cond_type": "agent", "agent_prompt": "골라라", "agent_choices": ["예", "아니오"],
+            {"name": "주문", "cond_type": "agent", "agent_prompt": "선택해라", "agent_choices": ["예", "아니오"],
              "agent_checkpoint_id": "주문", "agent_executors": ["human"],
              "agent_output": {"type": "choice", "into": "선택한 주문", "options": ["#1042", "${후보}"]}},
             {"name": "재고", "cond_type": "agent", "agent_prompt": "몇 개?", "agent_choices": ["예", "아니오"],
@@ -353,7 +353,7 @@ def test_형식_있는_판단은_v2로_손실_없이_왕복하고_옛_판단_줄
     state = _state_with_judgments()
     text = sf.generate_script(copy.deepcopy(state), assets_dir=tempfile.mkdtemp())
     assert 'condition "옛 판단" agent "로그인했나?" choices ["예" "아니오"]\n' in text
-    assert ('condition "주문" agent "골라라" output=choice options ["#1042" "${후보}"] '
+    assert ('condition "주문" agent "선택해라" output=choice options ["#1042" "${후보}"] '
             'into="선택한 주문" ask=human') in text
     back = sf.parse_script(text, assets_dir=tempfile.mkdtemp())
     assert w.runtime_difference(w.runtime_view(state), w.runtime_view(back)) is None
@@ -384,7 +384,7 @@ def _human_engine_with_both(path, *, agent_present, runtime, desk, seen):
     eng = _recording_engine(seen)
     eng.agent_checkpoint_callback = runtime.external_judgment_publisher(eng)
     eng.connected_agent_available = lambda: agent_present
-    eng.human_judgment_callback = desk.publisher(eng, source="사람 실행")
+    eng.human_judgment_callback = desk.publisher(eng, source="사용자 실행")
     eng.run_id = "human-run-1"
     assert eng.load_from_file(path)
     return eng

@@ -131,10 +131,10 @@ for _ in range(3):
     overlay = RecordingOverlay()
     overlay.add_marker(100, 200, "좌클릭")
     끝났나 = overlay.close()
-    assert 끝났나, "close()가 제한 시간 안에 못 끝냈습니다"
+    assert 끝났나, "close()가 제한 시간 안에 못 종료했습니다"
     assert not overlay.thread.is_alive(), (
         "close()가 돌아왔는데 Tk 스레드가 살아 있습니다 - 지금 새 창을 만들면 "
-        "두 Tk가 겹쳐 앱이 통째로 죽습니다")
+        "두 Tk가 겹쳐 앱이 전체 죽습니다")
 print("ok")
 """
 
@@ -172,9 +172,9 @@ def test_닫기는_destroy가_아니라_quit이다():
     close_body = source[source.index("    def close(self"):]
     code = "\n".join(line for line in close_body.splitlines()
                      if not line.strip().startswith(("#", '"""', "실측", "앱은")))
-    assert "self.root.quit" in code, "close가 quit을 쓰지 않습니다"
+    assert "self.root.quit" in code, "close가 quit을 사용하지 않습니다"
     assert "self.root.destroy" not in code, \
-        "close가 여전히 destroy를 씁니다 — 두 번째 녹화에서 앱이 죽습니다"
+        "close가 여전히 destroy를 사용합니다 — 두 번째 녹화에서 앱이 죽습니다"
 
 
 def test_닫기는_정말_끝날_때까지_기다린다():
@@ -257,7 +257,7 @@ Overlay = getattr(mod, "{cls}")
 u = ctypes.windll.user32
 
 def seen_by_user(h):
-    # 완전 투명(레이어 창 alpha 0)인 창은 Windows로는 '보이는 창'이지만 사람 눈엔 아무것도 없다.
+    # 완전 투명(레이어 창 alpha 0)인 창은 Windows로는 '보이는 창'이지만 사용자 눈엔 아무것도 없다.
     # 오버레이는 준비가 끝날 때까지 alpha 0으로 두므로, 사용자에게 보이는 창만 센다.
     key = wintypes.DWORD(); alpha = ctypes.c_ubyte(); flags = wintypes.DWORD()
     got = u.GetLayeredWindowAttributes(h, ctypes.byref(key), ctypes.byref(alpha), ctypes.byref(flags))
@@ -308,7 +308,7 @@ def test_제한_시간을_넘겨_포기한_녹화_안내문_창은_남지_않는
     out, err = _run_orphan_check("recording_overlay", "RecordingOverlay", "_draw_prompt")
     assert "gave_up" in out, f"느린 시작에서 포기하지 않았습니다: {out} {err[-300:]}"
     assert "leftover 0" in out, (
-        "생성자가 포기한 뒤에도 Tk 스레드가 안내문 창을 띄워 그대로 남았습니다 - 아무도 닫지 "
+        "생성자가 포기한 뒤에도 Tk 스레드가 안내문 창을 표시해 그대로 남았습니다 - 아무도 닫지 "
         f"않아 녹화가 끝나도 '실시간 녹화 중'이 화면에 남습니다: {out}")
 
 
@@ -451,8 +451,8 @@ def test_오버레이는_다른_스레드에서_Tk를_직접_부르지_않는다
             body = source[source.index(f"    def {name}(self"):]
             fallbacks.append(body[:body.index("\n    def ", 1)] if "\n    def " in body[1:] else body)
         assert len(calls) == 2 and "self.root.after(0, fn)" in fallbacks[0] and "self.root.after(0, self.root.quit)" in fallbacks[1], (
-            f"{path}: root.after는 _post·_quit의 시험용 자리(Tk 없이 만든 객체)에만 있어야 합니다 - 지금 {len(calls)}곳")
-        assert "self._inbox.run(self.root, hwnd)" in source, f"{path}: mainloop 대신 우편함 루프를 돌려야 넘긴 일이 실행됩니다"
+            f"{path}: root.after는 _post·_quit의 시험용 위치(Tk 없이 만든 객체)에만 있어야 합니다 - 지금 {len(calls)}곳")
+        assert "self._inbox.run(self.root, hwnd)" in source, f"{path}: mainloop 대신 우편함 루프를 실행해야 넘긴 일이 실행됩니다"
 
 
 class _SleepyTk:
@@ -484,7 +484,7 @@ def test_우편함은_넘긴_일을_Tk_스레드에서_차례로_실행하고_�
     me = threading.current_thread().name
     assert ran == [(0, me), (1, me), (2, me), ("뒤", me)], ran     # 보낸 스레드가 아니라 루프를 도는 쪽(Tk)에서, 보낸 순서대로
     assert root.reported == [ZeroDivisionError], "실패한 일을 Tk가 평소처럼 알려야 합니다"
-    assert root.calls == 3, "끝내 달라고 하면 그 자리에서 루프가 끝나야 합니다"
+    assert root.calls == 3, "종료해 달라고 하면 그 위치에서 루프가 끝나야 합니다"
 
 
 def test_우편함은_진짜_Tk를_메시지로_깨우고_끝내기도_바로_된다():
@@ -518,4 +518,4 @@ def test_우편함은_진짜_Tk를_메시지로_깨우고_끝내기도_바로_�
         assert seen["ran_on"] == seen["tk"]
     inbox.request_stop()
     th.join(3)
-    assert not th.is_alive(), "끝내 달라고 했는데 Tk 스레드가 끝나지 않았습니다"
+    assert not th.is_alive(), "종료해 달라고 했는데 Tk 스레드가 끝나지 않았습니다"

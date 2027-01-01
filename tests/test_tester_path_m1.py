@@ -44,4 +44,4 @@ def test_목록이_있으면_남기지_않는다():
 
 def test_도움말():
     html = open(os.path.join(ROOT, "frontend", "index.html"), encoding="utf-8").read()
-    assert "목록 변수가 없거나 비어 있으면 이 사이클을 건너뛰고" in html
+    assert "목록 변수가 없거나 비어 있으면 사이클을 건너뛰고" in html

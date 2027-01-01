@@ -13,9 +13,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # 통신하는 모듈 → (개인정보 고지에 있어야 할 말, 스토어 README 사유에 있어야 할 말). None = 이 PC 안 통신만.
 NETWORK_MODULES = {
+    "backend/rehearsal_scene_generation.py": ("예시 이미지 만들기", "Example image generation"),
     "backend/notifier.py": ("Discord", "Telegram bot"),
     "backend/remote_answer.py": ("밖에서 답하기", "Telegram 1:1"),
-    "backend/headless_judge.py": ("창 없이 묻기", "Codex"),
+    "backend/headless_judge.py": ("창 없이 질문", "Codex"),
     "macro_core.py": ("서버 시각 맞추기", None),        # 시간 조건 동기화 주소 + 디버깅 브라우저(127.0.0.1)
     "agent_cli.py": (None, None),                       # 이 PC의 Ornel(127.0.0.1)만
     "backend/server.py": (None, None),
@@ -44,7 +45,7 @@ def _network_modules():
 
 def test_통신하는_모듈은_모두_표에_있다():
     unknown = sorted(_network_modules() - set(NETWORK_MODULES) - {"macro_core_backup.py"})
-    assert not unknown, f"밖과 통신하는 새 모듈: {unknown} - 개인정보 고지·README 사유에 적고 표에 넣으세요"
+    assert not unknown, f"밖과 통신하는 새 모듈: {unknown} - 개인정보 고지·README 사유에 적고 표에 추가하세요"
 
 
 def test_개인정보_고지와_runFullTrust_사유가_그_기능을_적고_있다():

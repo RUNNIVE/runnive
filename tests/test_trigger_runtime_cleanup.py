@@ -4,7 +4,7 @@
 
   1. 트리거 설정을 위치와 무관하게 고쳐 저장해도 트리거가 옮겨지지 않는다.
   2. 트리거와 짝 trigger_end는 옮기기·지우기에서 함께 다닌다(고아가 생기지 않는다).
-  3. "현재 사이클 중단"은 끊을 사이클이 없을 때 매크로 전체 정지로 바뀌지 않는다.
+  3. "이 사이클 중단"은 끊을 사이클이 없을 때 매크로 전체 정지로 바뀌지 않는다.
   4. 변수 조건은 검색 범위와 완전히 무관하다(옛 파일의 범위·화면 밖 범위도).
   5. 백그라운드 감시는 조건마다의 확인 주기를 지킨다(느린 것이 빠른 것을 늦추지 않는다).
   6. AI 판단 조건은 백그라운드 감시로 새로 만들 수 없고, 옛 파일의 조합은 안전하게 건너뛴다.
@@ -90,7 +90,7 @@ def test_위치를_안_바꾸고_저장하면_트리거는_제자리다(where):
     t_idx = before.index("T0")
     for kw in ({"timeout": 9}, {"after_trigger": "stop"}, {"remote_alert_on_trigger": True}):
         assert _edit_trigger(srv, t_idx, -1, **kw)["status"] == "edited"
-        assert _shape(srv) == before, f"{kw}만 바꿨는데 트리거가 옮겨졌다"
+        assert _shape(srv) == before, f"{kw}만 변경했는데 트리거가 옮겨졌다"
 
 
 def test_트리거가_여럿이어도_다른_설정만_고치면_아무도_안_움직인다():
@@ -131,7 +131,7 @@ def test_조건을_지우면_그_트리거와_짝이_함께_사라지고_남의_
     _action(srv, "B")
     assert _shape(srv) == ["A", "T0", "END", "T1", "END", "B"]
     srv.delete_condition(srv.ConditionDeleteRequest(index=c0))
-    assert _shape(srv) == ["A", "T0", "END", "B"], "다른 트리거의 짝을 지웠거나 고아를 남겼다"
+    assert _shape(srv) == ["A", "T0", "END", "B"], "다른 트리거의 짝을 삭제했거나 고아를 남겼다"
 
 
 def test_몸통이_있는_트리거를_지우면_몸통은_남고_짝만_사라진다():
@@ -199,7 +199,7 @@ def test_짝이_없는_옛_트리거는_트리거만_다룬다():
     srv.engine.cycles[0]["actions"].insert(1, {"type": "trigger", "cond_index": c0})
     assert _shape(srv) == ["A", "T0", "B"]
     _edit_trigger(srv, 1, 0)
-    assert _shape(srv) == ["T0", "A", "B"], "없는 짝을 지어내거나 엉뚱한 것을 옮겼다"
+    assert _shape(srv) == ["T0", "A", "B"], "없는 짝을 지어내거나 다른 것을 이동했다"
 
 
 def test_옮긴_구조가_스크립트를_다녀와도_같다():
@@ -217,7 +217,7 @@ def test_옮긴_구조가_스크립트를_다녀와도_같다():
     assert kinds == ["action", "trigger", "trigger_end", "action", "action"], kinds
 
 
-# ── 3. "현재 사이클 중단" ────────────────────────────────────────────────────
+# ── 3. "이 사이클 중단" ────────────────────────────────────────────────────
 
 def _var(name, op, val):
     return {"type": "variable_edit", "var_edit_name": name, "var_edit_operator": op, "var_edit_value": val}
@@ -269,14 +269,14 @@ def test_옛_파일의_대기_트리거_사이클_중단은_매크로를_멈추�
                  {"type": "cycle", "cycle_index": 0}],
                 [TRUE], {"v": 0, "on": 1})
     _run(e)
-    assert e.variables["v"] == 1, "끊을 사이클이 없는데 매크로 전체가 멈췄다"
-    assert any("돌고 있는 사이클이 없어" in n for n in e.notes)
+    assert e.variables["v"] == 1, "끊을 사이클이 없는데 매크로 전체가 정지했다"
+    assert any("실행 중인 사이클이 없어" in n for n in e.notes)
 
 
 def _slow_action_engine(sequence, cycle_steps, loop_count=3):
     e = _engine([(cycle_steps, "count", loop_count), ([_var("v", "+", 1000)], "once", 1)],
                 sequence, [TRUE], {"v": 0, "on": 1})
-    e.actions = {"wait": {"id": "wait", "name": "기다림", "type": "single"}}
+    e.actions = {"wait": {"id": "wait", "name": "대기", "type": "single"}}
     # 실제 클릭 대신 간격 대기만 한다 - 배경 트리거는 이 대기(_sleep_with_check)에서 처리된다.
     e._execute_single_action = lambda action: e._sleep_with_check(0.6, False)
     return e
@@ -299,8 +299,8 @@ def test_사이클_사이에_걸린_배경_사이클_중단은_건너뛴다():
                  {"type": "cycle", "cycle_index": 1}],
                 [TRUE], {"v": 0, "on": 1})
     _run(e)
-    assert e.variables["v"] == 1001, "사이클 사이에서 매크로 전체가 멈췄다"
-    assert any("돌고 있는 사이클이 없어" in n for n in e.notes)
+    assert e.variables["v"] == 1001, "사이클 사이에서 매크로 전체가 정지했다"
+    assert any("실행 중인 사이클이 없어" in n for n in e.notes)
 
 
 def test_대기_트리거에_사이클_중단을_새로_저장할_수_없다():
@@ -309,7 +309,7 @@ def test_대기_트리거에_사이클_중단을_새로_저장할_수_없다():
     item = {"type": "trigger", "condition_index": c0, "is_background": False, "target_type": "none",
             "after_trigger": "break_cycle"}
     res = srv.update_global_sequence(srv.GlobalSequenceRequest(sequence=[item]))
-    assert res["status"] == "error" and "현재 사이클 중단" in res["message"]
+    assert res["status"] == "error" and "이 사이클 중단" in res["message"]
     nd = dict(item, after_trigger="resume", not_detected_action="break_cycle")
     assert srv.update_global_sequence(srv.GlobalSequenceRequest(sequence=[nd]))["status"] == "error"
     bg = dict(item, is_background=True)
@@ -364,7 +364,7 @@ def test_이미지_조건의_화면_밖_범위는_예전처럼_못_찾음이다(
     notes = []
     e._log_and_notify = lambda msg, *a, **k: notes.append(msg)
     e._region_to_image = lambda r, shot, origin: None       # 화면 밖
-    cond = {"cond_type": "image", "name": "그림", "images": ["x"], "search_regions": [[5000, 5000, 5100, 5100]]}
+    cond = {"cond_type": "image", "name": "이미지", "images": ["x"], "search_regions": [[5000, 5000, 5100, 5100]]}
     assert e._evaluate_single_condition(cond, _Shot(), "") is False
     assert any("화면 밖" in n for n in notes)
 
@@ -376,8 +376,8 @@ def test_변수_조건은_검색_범위를_저장하지_않는다():
     srv.engine.conditions[c0]["search_regions"] = [[1, 1, 2, 2]]   # 옛 파일에 남은 값
     srv.edit_condition(srv.ConditionEditRequest(index=c0, search_regions=[[3, 3, 4, 4]]))
     assert "search_regions" not in srv.engine.conditions[c0]
-    img = _condition(srv, "글자", cond_type="text", texts=["완료"], search_regions=[[0, 0, 10, 10]])
-    assert srv.engine.conditions[img]["search_regions"] == [[0, 0, 10, 10]], "글자 조건 범위를 건드렸다"
+    img = _condition(srv, "텍스트", cond_type="text", texts=["완료"], search_regions=[[0, 0, 10, 10]])
+    assert srv.engine.conditions[img]["search_regions"] == [[0, 0, 10, 10]], "텍스트 조건 범위를 변경했다"
 
 
 # ── 5. 백그라운드 감시의 조건별 확인 주기 ────────────────────────────────────
@@ -417,8 +417,8 @@ def test_느린_글자_조건은_빠른_조건_때문에_더_읽히지_않고_�
     _run(e)
     assert counts["느린글자"] == 1, counts
     assert 6 <= counts["빠른그림"] <= 10, counts
-    assert captures[0] == (True, True), "처음엔 둘 다 차례라 한 장을 나눠야 한다"
-    assert all(c == (True, False) for c in captures[1:]), "느린 글자 조건 때문에 화면 전체를 다시 읽었다"
+    assert captures[0] == (True, True), "처음엔 둘 다 차례라 한 장을 분리해야 한다"
+    assert all(c == (True, False) for c in captures[1:]), "느린 텍스트 조건 때문에 화면 전체를 다시 읽었다"
 
 
 def test_같은_때_둘이_참이면_목록_앞_항목이_먼저다():
@@ -478,6 +478,6 @@ def test_옛_파일의_AI_백그라운드_감시는_시작하지_않고_알린�
                  {"type": "cycle", "cycle_index": 0}],
                 [dict(AGENT)], {"v": 0})
     _run(e)
-    assert e.variables["v"] == 1, "매크로가 제대로 돌지 않았다"
+    assert e.variables["v"] == 1, "매크로가 제대로 실행되지 않았다"
     assert e._active_global_monitors == []
-    assert any("백그라운드 감시에 쓸 수 없어" in n for n in e.notes)
+    assert any("백그라운드 감시에 사용할 수 없어" in n for n in e.notes)

@@ -191,8 +191,8 @@ def test_스캔은_압축_원본을_바꾸지_않고_푼_사본을_만들지_않
 def test_압축된_기록을_열면_작업·제목·근거_그림이_풀린_기록과_같다(env, monkeypatch, islands):
     if islands:
         monkeypatch.setattr(opener_mod, "WHOLE_LIMIT", 0)        # 큰 기록처럼 섬만 골라 읽는 길
-    scenario = [{"turn": "메모장에 적어 줘"}, {"shot": 1}, {"click": [300, 200], "desc": "입력칸"}, {"shot": 2},
-                {"type": "안녕", "desc": "글 넣기"}, {"shot": 3}]
+    scenario = [{"turn": "메모장에 적어 줘"}, {"shot": 1}, {"click": [300, 200], "desc": "입력란"}, {"shot": 2},
+                {"type": "안녕", "desc": "글 추가"}, {"shot": 3}]
     built = cu_fixtures.codex("z11", scenario)
     path = env.codex_file("z11")
     write(path, built.lines)
@@ -255,3 +255,26 @@ def test_원본은_open_source_한_문으로만_연다():
                ("library.py", "_mark_salt")}           # RUNNIVE 자기 파일
     assert {b for b in bad if b[0] != "store.py"} == allowed
     assert zipped.is_zipped("a.jsonl.ZST") and zipped.plain_name("a.jsonl.zst") == "a.jsonl"
+
+
+def test_목록_만들기가_오래_걸려도_읽기_예산을_다_쓰지_않는다(env, monkeypatch):
+    """2026-12-15 실측: 기록 836개에서 목록 만들기(2.05초)가 찾기 한 번의 예산(2초)을 넘겨, 매번 아무것도 읽지 못하고
+    '덜 끝남'만 돌려줬다 - 앱은 0.5초마다 목록만 다시 만들었다."""
+    import time as time_mod
+    for i in range(3):
+        write(env.codex_file(f"s{i}"), [codex_meta(f"s{i}"), codex_cell(f"c{i}")])
+    sc = env.scanner()
+    real = sc._list
+
+    def slow(*a, **k):
+        out = real(*a, **k)
+        time_mod.sleep(0.3)
+        return out
+    monkeypatch.setattr(sc, "_list", slow)
+    settings = {"providers": {"claude_code": True, "codex": True}, "range_days": None}
+    first = sc.scan(settings=settings, budget_seconds=0.2)
+    assert first["files_read"] >= 1
+    while sc.scan(settings=settings, budget_seconds=0.2)["unfinished"]:
+        pass
+    assert len(env.index()) == 3
+    assert sc.scan(settings=settings, budget_seconds=0.2)["unfinished"] is False      # 할 일이 없으면 덜 끝남이 아니다

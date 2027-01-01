@@ -88,8 +88,8 @@ def test_토큰_없이_바깥에서_부르면_403으로_막힌다():
     result = srv.disconnect_all_agent_connections(_FakeRequest(origin=None))
 
     assert result.status_code == 403, result.body
-    assert calls["stop_active"] == 0, "막혔어야 하는데 실행 정지까지 불렸다"
-    assert srv.agent_connections.accepts_token(codex_token), "막혔어야 하는데 토큰이 폐기됐다"
+    assert calls["stop_active"] == 0, "차단됐어야 하는데 실행 정지까지 불렸다"
+    assert srv.agent_connections.accepts_token(codex_token), "차단됐어야 하는데 토큰이 폐기됐다"
 
 
 def test_남의_출처에서_부르면_403으로_막힌다():

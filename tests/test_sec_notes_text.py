@@ -19,11 +19,11 @@ def _section(start_marker, end_marker):
 
 def test_H2_공용_PC에서는_앱_브라우저로_로그인하지_말라고_한다():
     help_text = _section('id="help-tab"', "</section>")
-    assert "공용·가족 PC" in help_text and "로그인하지 마세요" in help_text
+    assert "여러 사용자가 사용하는 PC" in help_text and "로그인하지 마세요" in help_text
 
 
 def test_M1_M2_셸이_되는_AI에게_승인은_보조_장치라고_설정과_도움말에_적는다():
     settings = _section('<section class="settings-pane" data-pane="agents"', "</section>")
-    assert "보조 장치" in settings and "믿는 AI만 연결하세요" in settings
+    assert "보조 장치" in settings and "신뢰하는 AI만 연결하세요" in settings
     help_text = _section('id="help-tab"', "</section>")
-    assert "보조 장치" in help_text and "열쇠 파일" in help_text
+    assert "보조 장치" in help_text and "RUNNIVE의 키·승인 기록·설정 파일을 변경하면" in help_text

@@ -69,9 +69,9 @@ function client(appState, responses = []) {
 async function testAsksEvenWhenToldNotToAsk() {
     const { c, els, fields } = client({ skip_run_options_prompt: true, inputs: DECLS });
     c.startEngine();
-    assert.strictEqual(els['run-options-modal'].style.display, 'flex', '입력이 있으면 "묻지 않음"이어도 물어야 합니다');
+    assert.strictEqual(els['run-options-modal'].style.display, 'flex', '입력이 있으면 "확인하지 않음"이어도 확인해야 합니다');
     assert.strictEqual(els['ro-settings'].hidden, true, '실행 설정 묶음은 숨깁니다');
-    assert.strictEqual(els['ro-title'].textContent, '이번 실행에 넣을 값');
+    assert.strictEqual(els['ro-title'].textContent, '이번 실행에 입력할 값');
     assert.ok(els['ro-inputs'].classList.contains('is-alone'));
     assert.strictEqual(fields['ro-input-1'].value, '10', '기본값을 미리 채웁니다');
     assert.strictEqual(fields['ro-input-3'].type, 'password');
@@ -82,10 +82,10 @@ async function testAsksEvenWhenToldNotToAsk() {
     fields['ro-input-2'].checked = true;
     fields['ro-input-3'].value = 'Zx9-secret';
     await c.confirmRunOptions();
-    assert.deepStrictEqual(c.calls.map(x => x.p), ['engine/start'], '입력만 묻는 창은 실행 설정을 저장하지 않습니다');
+    assert.deepStrictEqual(c.calls.map(x => x.p), ['engine/start'], '입력만 확인하는 창은 실행 설정을 저장하지 않습니다');
     assert.deepStrictEqual(c.calls[0].b.inputs, { 검색어: 'ab1', 최대개수: 10, 새창: true, 비번: 'Zx9-secret' },
-        '선언한 형식 그대로(숫자는 숫자, 불리언은 불리언) 보냅니다');
-    assert.strictEqual(c._pendingRunInputs, null, '보낸 값은 바로 잊어야 합니다');
+        '선언한 형식 그대로(숫자는 숫자, 불리언은 불리언) 전송합니다');
+    assert.strictEqual(c._pendingRunInputs, null, '전송한 값은 바로 잊어야 합니다');
     assert.strictEqual(els['ro-inputs-list'].innerHTML, '', '창을 닫으면 칸을 비웁니다');
 }
 
@@ -100,14 +100,14 @@ async function testServerRejectionReopensWithErrors() {
     assert.strictEqual(els['run-options-modal'].style.display, 'flex', '거절되면 창을 다시 엽니다');
     assert.ok(/필수 입력이 없습니다: 비번/.test(els['ro-inputs-list'].innerHTML), '어느 칸인지 알려야 합니다');
     assert.ok(/is-invalid/.test(els['ro-inputs-list'].innerHTML));
-    assert.ok(!('비번' in c.calls[0].b.inputs), '빈 비밀 칸은 보내지 않습니다(서버가 필수 판단)');
+    assert.ok(!('비번' in c.calls[0].b.inputs), '빈 비밀 칸은 전송하지 않습니다(서버가 필수 판단)');
 }
 
 async function testRehearsalAlsoAsksAndKeepsDryRun() {
     const { c, els, fields } = client({ skip_run_options_prompt: false, inputs: DECLS });
     c.startEngine(true);
     assert.strictEqual(els['run-options-modal'].style.display, 'flex', '리허설도 입력을 받아야 합니다');
-    assert.strictEqual(els['ro-settings'].hidden, true, '리허설은 원래 실행 설정을 묻지 않습니다');
+    assert.strictEqual(els['ro-settings'].hidden, true, '리허설은 원래 실행 설정을 확인하지 않습니다');
     assert.strictEqual(els['ro-start'].textContent, '🔍 이 값으로 리허설');
     assert.strictEqual((els['ro-inputs-list'].innerHTML.match(/class="ro-input-req"/g) || []).length, 1,
         '리허설에서는 비밀 입력을 필수로 보이지 않습니다(필수는 검색어 하나)');

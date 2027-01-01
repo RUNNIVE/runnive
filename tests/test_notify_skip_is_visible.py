@@ -86,7 +86,7 @@ def test_보내는_문구는_여전히_가려서_나간다():
     try:
         with _보내기흉내(srv, True) as 흉내:
             srv._send_notify_alert("토큰: S3cret-값-abc")
-        assert 흉내.받은문구, "아무것도 안 보냈습니다 - 시험이 헛돕니다"
+        assert 흉내.받은문구, "아무것도 전송하지 않았습니다 - 시험이 헛돕니다"
         assert "S3cret-값-abc" not in 흉내.받은문구[0], 흉내.받은문구[0]
     finally:
         srv.credentials.delete("시험용토큰")

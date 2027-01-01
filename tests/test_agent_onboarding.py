@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """에이전트가 Ornel을 처음 쓸 때 헤매지 않는지.
 
-실제로 Codex가 18분을 썼는데 그중 워크플로를 만든 시간은 얼마 안 됐다. 나머지는
+실제로 Codex가 18분을 썼는데 그중 매크로를 만든 시간은 얼마 안 됐다. 나머지는
 전부 "도구가 안 떠서 소스코드 역공학" + "가이드에서 문법을 못 찾아 이름 열세 번
 찍어보기"였다. 여기 있는 이름들은 그때 Codex가 실제로 시도한 것들이다.
 """
@@ -20,7 +20,7 @@ from backend.agent_connections import AgentConnectionManager
 CODEX_TRIED = [
     "quick", "action", "sequence", "find_click", "launch",
     "에이전트 실행 입력", "text — 화면에서 문자열", "모든 조건 공통",
-    "찾아 클릭", "키보드 입력", "wait — 액션", "retry — 실패", "syntax",
+    "화면 인식 클릭", "키보드 입력", "wait — 액션", "retry — 실패", "syntax",
 ]
 
 
@@ -36,7 +36,7 @@ def test_에이전트가_찍어본_가이드_이름은_전부_무언가를_돌�
 
 def test_제목에_없는_문법도_그_문법이_있는_절을_돌려준다():
     """`find_click`, `wait`, `retry`는 제목이 아니라 표 안에 있다. 예전에는 404가 났다."""
-    assert "find_click" in srv._agent_guide_section("찾아 클릭")
+    assert "find_click" in srv._agent_guide_section("화면 인식 클릭")
     assert "retry" in srv._agent_guide_section("retry — 실패")
 
 
@@ -50,10 +50,10 @@ def test_근사로_찾았으면_그렇다고_밝힌다():
 def test_목차는_개별문법_찾는_법과_메타데이터_위치를_알려준다():
     contents = srv._agent_guide_section(None)
     assert "find_click" in contents, "표 안 항목을 찾는 방법이 안 적혀 있다"
-    assert "metadata" in contents, "워크플로 메타데이터를 어디서 보는지 안 적혀 있다"
+    assert "metadata" in contents, "매크로 메타데이터를 어디서 보는지 안 적혀 있다"
 
 
-def test_워크플로_메타데이터_형식을_가이드에서_볼_수_있다():
+def test_매크로_메타데이터_형식을_가이드에서_볼_수_있다():
     """예전에는 이 형식이 문서 어디에도 없어서 에이전트가 tests/를 읽어야 알 수 있었다."""
     guide = srv._agent_guide_section("metadata")
     for field in ("input_schema", "success_conditions", "prerequisites",
@@ -233,4 +233,4 @@ def test_도구가_뜬_뒤_실제로_물어본_section들이_정확한_절을_�
         guide = srv._agent_guide_section(asked)
         heading = next(line for line in guide.splitlines() if line.startswith("#"))
         assert expected_in_heading in heading, \
-            f"'{asked}'에 엉뚱한 절: {heading}"
+            f"'{asked}'에 잘못된 절: {heading}"

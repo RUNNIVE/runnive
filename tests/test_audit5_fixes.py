@@ -280,10 +280,10 @@ def test_시작_못_한_실행은_일회성_허락을_돌려준다(tmp_path, mon
 
     class Busy:
         def start_run(self, *_a, **_k):
-            raise server.AgentRuntimeError("run_conflict", "다른 실행이 돌고 있습니다", 409)
+            raise server.AgentRuntimeError("run_conflict", "다른 실행이 진행 중입니다", 409)
     with pytest.raises(server.AgentRuntimeError):
         server._start_run_keeping_approval(Busy(), "t.ams", None)
-    assert store.consume_one_time_approval(*key) is True, "돌려받아 다시 쓸 수 있어야 한다"
+    assert store.consume_one_time_approval(*key) is True, "돌려받아 다시 사용할 수 있어야 한다"
     assert store.consume_one_time_approval(*key) is False, "한 번만 돌려준다"
     assert server._ONE_TIME_USED.get() is None
 

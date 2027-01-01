@@ -28,18 +28,18 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # (파일, 함수) -> 왜 fsync가 필요 없는지. 여기 적히지 않은 것은 전부 검사한다.
 쓰기가_아닌_것 = {
     ("backend/diagnostics.py", "append_rotating_jsonl"):
-        "로그 파일 회전(이름 바꾸기)이다. 실제 기록은 append이고, 진단 로그 한 줄을 위해 "
+        "로그 파일 회전(이름 변경)이다. 실제 기록은 append이고, 진단 로그 한 줄을 위해 "
         "매번 디스크를 기다리면 실행이 느려진다.",
     ("backend/workflow_versions.py", "_dir"):
-        "옛 이름의 버전 폴더를 새 이름으로 옮기는 것이다(폴더 이름 바꾸기).",
+        "옛 이름의 버전 폴더를 새 이름으로 이동하는 것이다(폴더 이름 변경).",
     ("backend/agent_connections.py", "repair"):
-        "깨진 등록 파일을 .bak으로 치우는 것이다(이름 바꾸기).",
+        "깨진 등록 파일을 .bak으로 치우는 것이다(이름 변경).",
     ("backend/computer_use/store.py", "_read"):
-        "깨진 AI 작업 기록 덮개를 .broken으로 치우는 것이다(이름 바꾸기). 쓰기는 _atomic_write가 한다.",
+        "깨진 AI 작업 기록 덮개를 .broken으로 치우는 것이다(이름 변경). 사용은 _atomic_write가 한다.",
     ("backend/outbound_log.py", "record"):
-        "📤 밖으로 보낸 기록을 .1로 넘기는 회전(이름 바꾸기)이다. 실제 기록은 append다(진단 로그와 같다).",
+        "📤 외부 전송 기록을 .1로 넘기는 회전(이름 변경)이다. 실제 기록은 append다(진단 로그와 같다).",
     ("backend/server.py", "_set_aside_previous_autosave"):
-        "켤 때 지난번 자동 저장본을 옆 이름으로 옮기는 것이다(이름 바꾸기). 쓰기는 _atomic_write_json이 한다.",
+        "켤 때 지난번 자동 저장본을 옆 이름으로 이동하는 것이다(이름 변경). 사용은 _atomic_write_json이 한다.",
 }
 
 
@@ -89,7 +89,7 @@ def test_파일을_갈아끼우는_곳은_모두_디스크에_밀어_넣는다()
         if "fsync" not in 본문:
             빠진것.append(f"{name}:{함수}")
     assert not 빠진것, (
-        "os.replace로 파일을 바꿔치기하는데 fsync가 없다 - 전원이 끊기면 빈 파일이 "
+        "os.replace로 파일을 변경하는데 fsync가 없다 - 전원이 끊기면 빈 파일이 "
         "멀쩡한 옛 파일을 덮어쓴 채로 남는다: " + ", ".join(sorted(set(빠진것)))
     )
 
@@ -100,7 +100,7 @@ def test_예외로_적어둔_것이_실제로_남아있다():
     실제 = {(name, 함수) for name, 함수, _본문 in _replace_sites()}
     사라진것 = [f"{name}:{함수}" for (name, 함수) in 쓰기가_아닌_것 if (name, 함수) not in 실제]
     assert not 사라진것, (
-        "예외 목록에 있는데 코드에 없다. 지웠거나 이름이 바뀐 것이니 예외도 같이 "
+        "예외 목록에 있는데 코드에 없다. 삭제했거나 이름이 변경된 것이니 예외도 같이 "
         "정리할 것: " + ", ".join(sorted(사라진것))
     )
 

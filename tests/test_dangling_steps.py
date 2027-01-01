@@ -6,7 +6,7 @@
 조용히 건너뛴다 — 매크로는 정상 종료하고, 실행 로그에도 아무 말이 없고, 사용자는
 "왜 아무 일도 안 하지"만 남는다. 무엇을 의심해야 할지조차 모른다.
 
-손으로 고친 `.json`, AI가 쓴 워크플로, 액션을 지우고 스텝을 안 지운 경우에 실제로 난다.
+손으로 고친 `.json`, AI가 쓴 매크로, 액션을 지우고 스텝을 안 지운 경우에 실제로 난다.
 
 더 나빴던 것은 **엉뚱한 경고**였다. 이런 파일을 검사하면 "액션 '클릭'이 어느 사이클에도
 들어 있지 않습니다"만 떴는데, 그건 깨진 쪽이 아니라 **멀쩡한 액션**을 가리킨다 -
@@ -50,7 +50,7 @@ def test_없는_액션만_가리키면_왜_아무_일도_없는지_말한다():
     ])
     engine._execute_cycle_logic_body(0)
     assert 말, "아무 말도 없이 끝났다"
-    assert "지워진 액션" in 말[0] and "2곳" in 말[0], 말
+    assert "삭제된 액션" in 말[0] and "2곳" in 말[0], 말
     assert not any(m.startswith("실행:") for m in 말), 말
 
 
@@ -62,7 +62,7 @@ def test_전부_꺼둔_것은_다르게_말한다():
     ])
     engine._execute_cycle_logic_body(0)
     assert 말 and "꺼진" in 말[0], 말
-    assert "지워진 액션" not in 말[0], 말
+    assert "삭제된 액션" not in 말[0], 말
 
 
 def test_멀쩡하면_아무_말도_하지_않는다():
@@ -97,7 +97,7 @@ def test_검사에서도_깨진_참조를_짚어_준다():
         {"action_id": "a", "interval": 0, "interval_mode": "fixed"},
         {"action_id": "없는액션", "interval": 0, "interval_mode": "fixed"},
     ]))
-    깨진것 = [w for w in 경고 if "지워진 액션" in w]
+    깨진것 = [w for w in 경고 if "삭제된 액션" in w]
     assert 깨진것, 경고
     assert "본문" in 깨진것[0] and "1곳" in 깨진것[0], 깨진것
 
@@ -105,7 +105,7 @@ def test_검사에서도_깨진_참조를_짚어_준다():
 def test_멀쩡한_매크로에는_그_경고를_띄우지_않는다():
     경고 = script_format.check_state(_state([
         {"action_id": "a", "interval": 0, "interval_mode": "fixed"}]))
-    assert not any("지워진 액션" in w for w in 경고), 경고
+    assert not any("삭제된 액션" in w for w in 경고), 경고
 
 
 # ── 일부만 끊겼을 때도 말하는가 ─────────────────────────────────────────
@@ -125,9 +125,9 @@ def test_일부만_끊겨도_건너뛴다고_말한다():
     ])
     engine._execute_cycle_logic_body(0)
     실행 = [m for m in 말 if m.startswith("실행:")]
-    경고 = [m for m in 말 if "지워진 액션" in m]
+    경고 = [m for m in 말 if "삭제된 액션" in m]
     assert len(실행) == 2, 말
-    assert 경고, "2개만 실행되고 1개는 조용히 빠졌다"
+    assert 경고, "2개만 실행되고 1개는 알림 없이 빠졌다"
     assert "1곳" in 경고[0], 경고
 
 
@@ -138,4 +138,4 @@ def test_멀쩡한_스텝만_있으면_그_경고를_띄우지_않는다():
         {"action_id": "a", "interval": 0, "interval_mode": "fixed"},
     ])
     engine._execute_cycle_logic_body(0)
-    assert not any("지워진 액션" in m for m in 말), 말
+    assert not any("삭제된 액션" in m for m in 말), 말

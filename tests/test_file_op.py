@@ -190,10 +190,10 @@ def test_삭제는_기본이_휴지통이라_되돌릴_수_있다():
     engine._send_to_recycle_bin = lambda path: (sent.append(path),
                                                 os.remove(path))[0]
     try:
-        _run(engine, op="write", path="${폴더}/지울것.txt", content="x")
-        _run(engine, op="delete", path="${폴더}/지울것.txt")
-        assert len(sent) == 1, "휴지통을 거치지 않고 지웠다"
-        assert not os.path.exists(os.path.join(folder, "지울것.txt"))
+        _run(engine, op="write", path="${폴더}/삭제할것.txt", content="x")
+        _run(engine, op="delete", path="${폴더}/삭제할것.txt")
+        assert len(sent) == 1, "휴지통을 거치지 않고 삭제했다"
+        assert not os.path.exists(os.path.join(folder, "삭제할것.txt"))
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -204,10 +204,10 @@ def test_영구_삭제는_따로_켜야_한다():
     sent = []
     engine._send_to_recycle_bin = lambda path: sent.append(path)
     try:
-        _run(engine, op="write", path="${폴더}/지울것.txt", content="x")
-        _run(engine, op="delete", path="${폴더}/지울것.txt", permanent=True)
+        _run(engine, op="write", path="${폴더}/삭제할것.txt", content="x")
+        _run(engine, op="delete", path="${폴더}/삭제할것.txt", permanent=True)
         assert sent == [], "영구 삭제인데 휴지통을 거쳤다"
-        assert not os.path.exists(os.path.join(folder, "지울것.txt"))
+        assert not os.path.exists(os.path.join(folder, "삭제할것.txt"))
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -224,7 +224,7 @@ def test_자기_자신으로_옮겨도_파일이_사라지지_않는다():
         _run(engine, op="write", path="${폴더}/소중한것.txt", content="지키고 싶은 내용")
         target = os.path.join(folder, "소중한것.txt")
         _run(engine, op="move", path=target, dest=target, overwrite=True)
-        assert os.path.exists(target), "자기 자신으로 옮기다가 파일이 사라졌다"
+        assert os.path.exists(target), "자기 자신으로 이동하다가 파일이 사라졌다"
         with open(target, encoding="utf-8-sig") as handle:
             assert handle.read() == "지키고 싶은 내용"
     finally:
@@ -305,7 +305,7 @@ def test_보호된_경로에_삭제를_걸면_실행하지_않는다():
     sent = []
     engine._send_to_recycle_bin = lambda path: sent.append(path)
     _run(engine, op="delete", path=os.environ.get("SystemRoot", "C:\\Windows"))
-    assert sent == [], "시스템 폴더를 지우려 들었다"
+    assert sent == [], "시스템 폴더를 삭제하려 들었다"
     assert (engine.last_failure or {}).get("kind") == "file_op_failed"
 
 
@@ -335,7 +335,7 @@ def test_실패하면_정지할_수도_있다():
 def test_리허설에서는_파일을_바꾸지_않는다():
     engine = _engine()
     label = engine._describe_action_for_dry_run(
-        {"type": "file_op", "op": "delete", "path": "C:\\중요.txt", "name": "지우기"})
+        {"type": "file_op", "op": "delete", "path": "C:\\중요.txt", "name": "삭제"})
     assert "리허설에서는 실행하지 않습니다" in label, label
     assert "휴지통" in label, label
 
@@ -391,8 +391,8 @@ def test_작업에_없는_칸은_내보내지_않는다():
         'cycle "c":\n    file "a" op=delete path="x"\n\nsequence:\n    run cycle "c"\n',
         assets_dir=None)
     for action in data["actions"].values():
-        action["content"] = "쓰이지 않는 값"
-        action["dest"] = "쓰이지 않는 값"
+        action["content"] = "사용되지 않는 값"
+        action["dest"] = "사용되지 않는 값"
     text = script_format.generate_script(data, assets_dir=None)
     assert "content=" not in text, text
     assert "dest=" not in text, text

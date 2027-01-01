@@ -60,7 +60,7 @@ def test_설정을_쓰는_곳은_모두_같은_잠금_안에서_읽고_쓴다(lo
             continue
         # 읽기도 같은 잠금 안이어야 한다 - 잠금 안에서 읽으면 저절로 strict(잠겨서 못 읽으면 기본값 대신 오류)다.
         if _calls(fn, load) and not any(_calls(w, save) and _calls(w, load) for w in withs):
-            loose.append(f"{fn.name} {fn.lineno}행 - 읽기가 쓰기와 같은 잠금 안에 있지 않음")
+            loose.append(f"{fn.name} {fn.lineno}행 - 읽기가 사용과 같은 잠금 안에 있지 않음")
     assert not loose, "잃어버리는 변경이 생길 수 있는 곳: " + ", ".join(loose)
 
 
@@ -78,7 +78,7 @@ def test_읽기와_쓰기_함수_자체도_잠금을_쓴다():
             locks = {ast.unparse(i.context_expr) for w in ast.walk(fn) if isinstance(w, ast.With)
                      and call in list(ast.walk(w)) for i in w.items}
             assert {"_APP_SETTINGS_LOCK", "_NOTIFY_CONFIG_LOCK"} <= locks, fn.name
-    assert restores, "백업 복원 자리를 찾지 못했다 - 시험을 고치세요"
+    assert restores, "백업 복원 위치를 찾지 못했다 - 시험을 수정하세요"
 
 
 @pytest.fixture
@@ -143,7 +143,7 @@ def test_설정_파일을_잠깐_못_읽어도_기본값으로_덮어쓰지_않�
         result = {"status": "error"}
     monkeypatch.undo()
     assert result.get("status") == "error", result
-    assert settings_file.read_bytes() == before, "못 읽은 채 기본값으로 저장해 사용자 설정을 지웠다"
+    assert settings_file.read_bytes() == before, "못 읽은 채 기본값으로 저장해 사용자 설정을 삭제했다"
 
 
 def test_알림_설정을_못_읽은_채_가릴_곳을_빼는_요청은_저장하지_않는다(tmp_path, monkeypatch):
@@ -162,4 +162,4 @@ def test_알림_설정을_못_읽은_채_가릴_곳을_빼는_요청은_저장�
         result = {"status": "error"}
     monkeypatch.undo()
     assert result.get("status") != "saved", result
-    assert path.read_bytes() == before, "사진 가릴 곳이 앱 화면 밖 요청으로 지워졌다"
+    assert path.read_bytes() == before, "스크린샷 가릴 곳이 앱 화면 밖 요청으로 삭제됐다"

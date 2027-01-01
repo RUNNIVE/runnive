@@ -13,11 +13,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def test_도움말이_지금_찾는_범위를_알린다():
     html = open(os.path.join(ROOT, "frontend", "index.html"), encoding="utf-8").read()
     pane = html[html.index('id="help-cu-pane"'):]
-    pane = pane[:pane.index("원본과 내용은 어떻게 다루나")]
-    assert "Chrome 확장(Claude in Chrome)" in pane and "Playwright" in pane and "아직 목록에 나오지 않습니다" in pane
+    pane = pane[:pane.index("원본 대화 파일과 개인정보")]
+    assert "Chrome 확장(Claude in Chrome)" in pane and "Playwright" in pane and "대화는 지원하지 않습니다" in pane
 
 
 def test_목록_판정이_아직_그_도구를_세지_않는다():
     source = open(os.path.join(ROOT, "backend", "computer_use", "sources.py"), encoding="utf-8").read()
-    assert "claude-in-chrome" not in source and "mcp__playwright" not in source, \
-        "판정이 넓어졌다 - 도움말의 '아직 목록에 나오지 않습니다'를 고칠 차례다"
+    assert "claude-in-chrome" in source           # 2026-12-15부터 찾는다
+    assert "mcp__playwright" not in source, \
+        "판정이 넓어졌다 - 도움말의 '대화는 지원하지 않습니다'를 수정할 차례다"

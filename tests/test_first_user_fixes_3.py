@@ -6,7 +6,7 @@
   - 파일 작업 경로 '바탕화면\\보고서'는 진짜 바탕화면(원드라이브로 옮겨졌어도), %USERPROFILE%·~도 푼다
   - 그래도 전체 경로가 아니면 만들 때 거절하고, 실행 때도 엉뚱한 폴더(Ornel이 켜진 곳)를 건드리지 않는다
   - 숨김 표시(hidden)가 display 규칙에 지지 않는다(간단 모드 조건 창의 '사이클 찾기·넣을 자리', 트리거 고치기의 빈 '넣을 자리')
-  - 갈림길로 바꾸면 '아니면' 기본이 '매크로 정지'로 남지 않는다, 목록 요약이 '기다림'이 아니라 '확인', 무엇을 실행하는지 보인다
+  - 조건 분기로 바꾸면 '아니면' 기본이 '매크로 정지'로 남지 않는다, 목록 요약이 '기다림'이 아니라 '확인', 무엇을 실행하는지 보인다
   - 간단 모드에서 연 시간 조건 안내는 간단 모드의 말로, 설정의 시간 조건 스위치가 꺼져도 만든 조건은 돈다고 적는다
   - 액션 탭에서도 '사이클에 넣지 않고 만들기'로 갈 수 있다
 """
@@ -63,7 +63,7 @@ def _method(name):
     return JS[start:JS.index("\n    }\n", start) + 6].strip()
 
 
-def test_갈림길_기본과_요약(tmp_path):
+def test_조건분기_기본과_요약(tmp_path):
     assert 'onchange="api.onTriggerCheckModeChange(true)"' in HTML
     body = _method("onTriggerCheckModeChange")
     assert "if (userChanged && once && nd && nd.value === 'stop')" in body and "nd.value = 'skip'" in body
@@ -74,7 +74,7 @@ const ctx = vm.createContext({ console, setTimeout, Math, Date, JSON, window: {}
   document: { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [] } });
 vm.runInContext(require('fs').readFileSync(process.argv[1], 'utf8') + '\nthis.ApiClient = ApiClient;', ctx);
 const d = Object.create(ctx.ApiClient.prototype);
-const s = { actions: { n: { id: 'n', name: '파일 없음 알림', type: 'notify' }, m: { id: 'm', name: '보관 폴더로 옮기기', type: 'file_op' } },
+const s = { actions: { n: { id: 'n', name: '파일 없음 알림', type: 'notify' }, m: { id: 'm', name: '보관 폴더로 이동', type: 'file_op' } },
   conditions: [{ name: '비었음', cond_type: 'variable' }], cycles: [] };
 const trig = { type: 'trigger', cond_index: 0, check_once: true, after_trigger: 'sequence',
   sequence_tasks: [{ target_type: 'action', target_id: 'n' }], after_sequence: 'break_cycle', not_detected_action: 'skip' };
@@ -91,13 +91,13 @@ console.log(d.cycleTriggerPositionText([{ type: 'trigger', cond_index: 0 }, { ac
         os.remove(src)
     assert out.returncode == 0, out.stderr
     lines = out.stdout.strip().splitlines()
-    assert lines[0] == "‘보관 폴더로 옮기기’ 전에 확인"
-    assert lines[1] == "🔀 한 번 확인: 맞으면 ‘파일 없음 알림’ 실행 → 이 사이클 끝 / 아니면 그냥 다음으로"
-    assert lines[2] == "‘보관 폴더로 옮기기’ 전에 기다림"
+    assert lines[0] == "‘보관 폴더로 이동’ 전에 확인"
+    assert lines[1] == "🔀 한 번 확인: 맞으면 ‘파일 없음 알림’ 실행 → 이 사이클 끝 / 아니면 다음으로 계속"
+    assert lines[2] == "‘보관 폴더로 이동’ 전에 대기"
 
 
 def test_간단_모드_시간_안내와_설정_문구():
-    assert "간단 모드의 <b>▶ 실행</b>(F9)을 미리 눌러" in JS and "<b>멈출 때까지</b>로" in JS
+    assert "간단 모드의 <b>▶ 실행</b>(F9)을 미리 눌러" in JS and "<b>정지할 때까지</b>로" in JS
     assert "이미 만든 시간 조건은 그대로 동작</b>합니다" in HTML
 
 
@@ -107,7 +107,7 @@ def test_액션_탭에서_넣지_않고_만들기():
 
 
 def test_파일_작업_창_말():
-    assert "<label>무엇을 담을까:</label>" in HTML and "무엇을 셀까" not in HTML
+    assert "<label>저장할 항목:</label>" in HTML and "무엇을 셀까" not in HTML
     assert 'id="fo-full-path-row"' in HTML and "fullRow.style.display" in JS
     assert "바탕화면\\보고서" in HTML
 
@@ -133,7 +133,7 @@ def test_키를_글로_적어_만든다():
 
 
 def test_키_창과_기다리는_띠():
-    assert 'onclick="api.openKeyEntryModal()"><span class="ui-icon ui-icon-keyboard" aria-hidden="true"></span> 키보드</button>' in HTML
+    assert 'onclick="api.openKeyEntryModal()" data-tip="add.key"><span class="ui-icon ui-icon-keyboard" aria-hidden="true"></span> 키보드</button>' in HTML
     assert "else if (kind === 'key') this.openKeyEntryModal();" in JS
     assert 'id="capture-banner"' in HTML and "this.renderCaptureBanner(state);" in JS
     assert "await this.post('engine/set_state', { state: 'IDLE' });" in _method("async cancelCapture")
@@ -146,7 +146,7 @@ def test_도움말의_스크립트_예시는_진짜로_읽힌다():
     import re
     import script_format
     pane = HTML[HTML.index('id="help-script-pane"'):HTML.index('id="help-agent-pane"')]
-    topic = pane[pane.index("자주 쓰는 문장"):pane.index("<h4", pane.index("자주 쓰는 문장"))]
+    topic = pane[pane.index("자주 사용하는 문장"):pane.index("<h4", pane.index("자주 사용하는 문장"))]
     lines = [re.sub(r"&quot;", '"', c) for c in re.findall(r"<code>([^<]+)</code>", topic)]
     actions = [ln for ln in lines if ln.split(" ")[0] in ("launch", "paste", "key")]
     assert len(actions) >= 5, lines

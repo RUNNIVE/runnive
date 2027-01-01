@@ -103,7 +103,7 @@ def test_허락_창에_지금_버전의_확인_상태와_결과_조건이_실린
     assert getattr(response, "status_code", 200) == 202
     v = server.agent_write_approvals.pending()["summary"]["verification"]
     assert v["current"]["state"] == "verified"
-    assert v["success_conditions"], "결과 조건 이름이 허락 창에 보여야 한다"
+    assert v["success_conditions"], "결과 조건 이름이 승인 창에 보여야 한다"
 
 
 def test_새_매크로의_허락_창에는_지금_버전이_없다(env):

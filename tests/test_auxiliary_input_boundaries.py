@@ -92,8 +92,8 @@ def test_AI녹화중에는_다른_메인입력과_AI실행을_시작하지_않�
          server._require_run_approval) = real_values
 
 
-def test_AI녹화중에는_카탈로그_워크플로실행도_시작하지_않는다():
-    """워크플로 검색 후 실행하는 별도 API도 같은 전역 입력 경계를 거쳐야 한다.
+def test_AI녹화중에는_카탈로그_매크로실행도_시작하지_않는다():
+    """매크로 검색 후 실행하는 별도 API도 같은 전역 입력 경계를 거쳐야 한다.
     직접 실행 API만 막으면 에이전트가 선택한 도구에 따라 녹화와 실행이 겹친다."""
     import backend.server as server
 
@@ -111,7 +111,7 @@ def test_AI녹화중에는_카탈로그_워크플로실행도_시작하지_않�
             return False
 
         def start_run(self, *_args, **_kwargs):
-            raise AssertionError("AI 녹화 중에 카탈로그 워크플로 실행을 시작함")
+            raise AssertionError("AI 녹화 중에 카탈로그 매크로 실행을 시작함")
 
     real_values = (
         server.engine, server.agent_runtime, server.agent_authoring,

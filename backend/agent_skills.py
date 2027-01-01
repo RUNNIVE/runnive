@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ORNel
 # SPDX-License-Identifier: GPL-3.0-only
-"""에이전트 설명서(Agent Skills) 내보내기 — Ornel 워크플로를 Claude Code·Codex가 읽는 SKILL.md로 알린다.
+"""에이전트 설명서(Agent Skills) 내보내기 — Ornel 매크로를 Claude Code·Codex가 읽는 SKILL.md로 알린다.
 
-원본은 언제나 Ornel 워크플로다. 설명서는 어댑터일 뿐이다(프로젝트_방향성.md 2026-08-12 확정):
+원본은 언제나 Ornel 매크로다. 설명서는 어댑터일 뿐이다(프로젝트_방향성.md 2026-08-12 확정):
   - 단계는 넣지 않는다. **무엇을 하는지와 어떻게 부르는지만** 적는다(AI가 화면으로 다시 하지 말고 Ornel을 부르게).
   - 표준 핵심 칸(name·description)만 쓴다. 벤더별 확장 칸은 쓰지 않는다(호환 보장이 없다).
 
@@ -13,8 +13,8 @@
   설명서 속 실행 명령은 스토어판에서도 바뀌지 않는 실행 별칭(app_identity.stable_launch_command)을 쓴다.
 
 안전:
-  - 사람이 고른 워크플로만, 사람이 누를 때만 쓴다. 설명서 글은 AI 회사 모델에 그대로 들어가므로 쓰기 전에 보여 준다.
-  - 입력의 기본값·비밀 값은 적지 않는다(이름·종류·필수 여부만).
+  - 사람이 고른 매크로만, 사람이 누를 때만 쓴다. 설명서 글은 AI 회사 모델에 그대로 들어가므로 쓰기 전에 보여 준다.
+  - 입력의 기본값·저장한 보안 키는 적지 않는다(이름·종류·필수 여부만).
   - Ornel이 만든 폴더에만 표식 파일(.ornel-skill.json)을 둔다. 표식이 없는 폴더(사용자·다른 프로그램의 설명서)는
     덮어쓰지도 지우지도 않는다. 지울 때는 휴지통으로 보낸다.
 """
@@ -58,7 +58,7 @@ def targets(env=os.environ) -> Dict[str, Dict[str, Any]]:
 
 # ---------------------------------------------------------------- 이름·글
 def skill_name(workflow_id: str, display_name: str = "") -> str:
-    """설명서 이름: 영문 소문자·숫자·하이픈만(두 앱 모두의 규칙). 한글 이름이면 워크플로 ID의 지문으로."""
+    """설명서 이름: 영문 소문자·숫자·하이픈만(두 앱 모두의 규칙). 한글 이름이면 매크로 ID의 지문으로."""
     base = os.path.splitext(str(display_name or workflow_id))[0]
     slug = "-".join(re.findall(r"[a-z0-9]+", base.lower()))[:40].strip("-")
     if len(slug) < 3:
@@ -78,7 +78,7 @@ def _command(launch) -> str:
 
 
 def render(entry: Dict[str, Any], launch) -> Dict[str, str]:
-    """워크플로 카탈로그 한 줄 → {name, text}. launch: (실행 파일, 앞 인자들)."""
+    """매크로 카탈로그 한 줄 → {name, text}. launch: (실행 파일, 앞 인자들)."""
     workflow_id = str(entry.get("id") or "")
     title = _one_line(entry.get("name") or os.path.splitext(workflow_id)[0], 80)
     purpose = _one_line(entry.get("description"), 400) or f"'{title}' 작업"
@@ -86,7 +86,7 @@ def render(entry: Dict[str, Any], launch) -> Dict[str, str]:
     description = purpose.rstrip(".") + f". RUNNIVE에 저장된 PC 작업 '{title}'이다."
     if aliases:
         description += " 이렇게 부르는 요청이면 이 작업이다: " + ", ".join(f"'{a}'" for a in aliases) + "."
-    description += (" 이 일을 해 달라는 요청이면 화면을 직접 조작하지 말고 RUNNIVE로 이 워크플로를 실행한다"
+    description += (" 이 일을 해 달라는 요청이면 화면을 직접 조작하지 말고 RUNNIVE로 이 매크로를 실행한다"
                     " - 같은 결과를 AI 비용 없이 빠르게 낸다.")
     description = _one_line(description, DESCRIPTION_LIMIT)
 
@@ -99,11 +99,11 @@ def render(entry: Dict[str, Any], launch) -> Dict[str, str]:
         if "default" in rule and kind != "secret":
             bits.append("기본값 있음")
         if rule.get("enum"):
-            bits.append("고를 수 있는 값: " + ", ".join(str(v) for v in rule["enum"][:10]))
+            bits.append("선택할 수 있는 값: " + ", ".join(str(v) for v in rule["enum"][:10]))
         note = _one_line(rule.get("description") or rule.get("note"), 120)
         input_lines.append(f"- `{name}` ({', '.join(bits)})" + (f": {note}" if note else ""))
         if kind == "secret":
-            secrets.append(name)              # 비밀 값은 파일·명령줄 예시에 넣지 않는다(디스크·기록에 남는다)
+            secrets.append(name)              # 저장한 보안 키는 파일·명령줄 예시에 넣지 않는다(디스크·기록에 남는다)
         elif rule.get("required"):
             example[name] = "<값>"
     lines = [
@@ -114,16 +114,16 @@ def render(entry: Dict[str, Any], launch) -> Dict[str, str]:
         "",
         f"# {title}",
         "",
-        "이 일은 사용자가 RUNNIVE(이 PC의 매크로 프로그램)에 저장해 둔 워크플로다. 화면을 직접 조작해서 다시 하지 말고"
-        " RUNNIVE로 돌린다. 저장된 단계를 그대로 재생하므로 빠르고 AI 비용이 들지 않는다.",
+        "이 일은 사용자가 RUNNIVE(이 PC의 매크로 프로그램)에 저장해 둔 매크로다. 화면을 직접 조작해서 다시 하지 말고"
+        " RUNNIVE로 실행한다. 저장된 단계를 그대로 재생하므로 빠르고 AI 비용이 들지 않는다.",
         "",
         "## 실행",
         "",
         f"- RUNNIVE MCP 도구가 연결돼 있으면 `run_workflow`를 `workflow_id=\"{workflow_id}\"`로 부른다.",
         "  - 실행 중 `attention_required`가 오면 `observe_checkpoint`를 한 번 보고 `submit_decision`으로 답한다.",
-        "  - 실패하면 `find_failures`부터 본다. 화면 조작으로 대신 끝내지 않는다.",
-        "- MCP가 없으면 명령줄로 돌린다(결과는 JSON으로 나온다). 처음 돌릴 때(또는 작업·입력값이 바뀐 뒤)는"
-        " **사용자가 RUNNIVE 화면에서 허락해야** 시작한다 - 명령은 최대 3분 기다린다. 허락을 대신하려 하지 않는다."
+        "  - 실패하면 `find_failures`부터 본다. 화면 조작으로 대신 종료하지 않는다.",
+        "- MCP가 없으면 명령줄로 실행한다(결과는 JSON으로 나온다). 처음 실행할 때(또는 작업·입력값이 변경된 뒤)는"
+        " **사용자가 RUNNIVE 화면에서 승인해야** 시작한다 - 명령은 최대 3분 대기한다. 승인을 대신하려 하지 않는다."
         " 실행 중 판단 질문이 나오면 사용자가 RUNNIVE 화면에서 답한다.",
         "",
         "  PowerShell:",
@@ -150,11 +150,11 @@ def render(entry: Dict[str, Any], launch) -> Dict[str, str]:
     if input_lines:
         lines += ["## 입력", ""] + input_lines + [""]
     if entry.get("safety") == "confirmation_required":
-        lines += ["## 주의", "", "- 보내기·삭제 같은 되돌릴 수 없는 동작이 있다. 처음 실행하기 전에 사용자에게 확인을 받는다.", ""]
+        lines += ["## 주의", "", "- 전송·삭제 같은 되돌릴 수 없는 동작이 있다. 처음 실행하기 전에 사용자에게 확인을 받는다.", ""]
     prerequisites = [_one_line(p, 160) for p in entry.get("prerequisites") or []][:5]
     if prerequisites:
         lines += ["## 먼저 갖춰야 할 것", ""] + [f"- {p}" for p in prerequisites] + [""]
-    lines += ["이 설명서는 RUNNIVE가 만들었다. 작업 내용을 바꾸려면 RUNNIVE에서 워크플로를 고친다(이 파일을 고치지 않는다)."]
+    lines += ["이 설명서는 RUNNIVE가 만들었다. 작업 내용을 변경하려면 RUNNIVE에서 매크로를 수정한다(이 파일을 수정하지 않는다)."]
     return {"name": skill_name(workflow_id, entry.get("name") or ""), "text": "\n".join(lines) + "\n"}
 
 
@@ -201,14 +201,14 @@ class AgentSkillManager:
     def _entry(self, workflow_id: str) -> Dict[str, Any]:
         entry = self.store.metadata_for(workflow_id)
         if not entry or not os.path.isfile(os.path.join(self.store.saves_dir, entry.get("id", ""))):
-            raise AgentSkillError("workflow_not_found", f"워크플로를 찾을 수 없습니다: {workflow_id}")
+            raise AgentSkillError("workflow_not_found", f"매크로를 찾을 수 없습니다: {workflow_id}")
         return entry
 
     def preview(self, workflow_id: str) -> Dict[str, str]:
         return render(self._entry(workflow_id), self.launch())
 
     def status(self) -> Dict[str, Any]:
-        """설치된 Ornel 설명서: 워크플로 ID → {대상: {name, stale, missing}}. 표식이 있는 폴더만 본다."""
+        """설치된 Ornel 설명서: 매크로 ID → {대상: {name, stale, missing}}. 표식이 있는 폴더만 본다."""
         result: Dict[str, Dict[str, Any]] = {}
         for key, target in targets(self.env).items():
             root = target["dir"]
@@ -232,7 +232,7 @@ class AgentSkillManager:
         known = targets(self.env)
         keys = [k for k in dict.fromkeys(target_keys) if k in known]
         if not keys:
-            raise AgentSkillError("no_target", "설명서를 넣을 AI 앱(Claude Code·Codex)을 골라 주세요.")
+            raise AgentSkillError("no_target", "설명서를 추가할 AI 앱(Claude Code·Codex)을 선택해 주세요.")
         written, skipped = [], []
         for wid in dict.fromkeys(workflow_ids):
             skill = render(self._entry(wid), self.launch())
@@ -240,7 +240,7 @@ class AgentSkillManager:
                 folder = os.path.join(known[key]["dir"], skill["name"])
                 mark = _marker(folder) if os.path.isdir(folder) else None
                 if os.path.isdir(folder) and (not mark or mark.get("workflow_id") != wid):
-                    # 사용자나 다른 프로그램의 설명서, 또는 이름이 겹친 다른 워크플로 - 건드리지 않는다
+                    # 사용자나 다른 프로그램의 설명서, 또는 이름이 겹친 다른 매크로 - 건드리지 않는다
                     skipped.append({"workflow_id": wid, "target": key, "name": skill["name"], "reason": "name_taken"})
                     continue
                 _write(os.path.join(folder, "SKILL.md"), skill["text"])

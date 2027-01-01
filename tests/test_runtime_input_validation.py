@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ORNel
 # SPDX-License-Identifier: GPL-3.0-only
-"""구성 점검이 **워크플로 실행 입력**과 **일반 변수**를 구분하는가 (Phase 4.0a B2).
+"""구성 점검이 **매크로 실행 입력**과 **일반 변수**를 구분하는가 (Phase 4.0a B2).
 
-`${검색어}`는 두 가지일 수 있다. 워크플로 입력이면 실행 전에 run_workflow가 카탈로그의
+`${검색어}`는 두 가지일 수 있다. 매크로 입력이면 실행 전에 run_workflow가 카탈로그의
 input_schema대로 값을 받아 바꿔 넣는다(backend/agent_runtime._inject_inputs). 변수면
 실행 중에 그 순간의 값으로 바뀐다. 예전 점검은 이 둘을 가리지 않아서, 입력을 제대로 선언한
-워크플로에도 "읽기만 하고 어디에도 만들어 두지 않았습니다"가 붙었다(Phase 3 실측).
+매크로에도 "읽기만 하고 어디에도 만들어 두지 않았습니다"가 붙었다(Phase 3 실측).
 
 지키는 것:
   - 입력 출처(input_schema)가 확실할 때 그 이름만 뺀다. 모든 `${...}`를 입력으로 치지 않는다
@@ -22,7 +22,7 @@ from backend.agent_runtime import AgentRuntime
 from backend.agent_workflows import AgentWorkflowStore
 
 빠짐 = "읽기만 하고 어디에도 만들어 두지 않았습니다"
-안씀 = "아무 데서도 쓰지 않습니다"
+안씀 = "아무 데서도 사용하지 않습니다"
 
 
 def _state(text, variables=None, read_condition=None):
@@ -105,7 +105,7 @@ def test_비밀값_자리표시자는_이번_수정의_영향을_받지_않는�
 
 
 # ---------------------------------------------------------------- 저장소 경로
-def test_간단_단계로_저장한_입력_워크플로는_저장_읽기_고치기에서_경고가_없다():
+def test_간단_단계로_저장한_입력_매크로는_저장_읽기_고치기에서_경고가_없다():
     store, _ = _store()
     saved = store.save_simple("검색", [{"do": "type", "text": "${검색어}"}],
                               inputs={"검색어": {"type": "string", "required": True}})
@@ -145,7 +145,7 @@ def test_입력_인자를_모르는_점검_모듈도_그대로_쓸_수_있다():
 
 
 # ---------------------------------------------------------------- Phase 3 변환 결과
-def test_AI_기록에서_만든_매개변수_워크플로도_경고가_없다():
+def test_AI_기록에서_만든_매개변수_매크로도_경고가_없다():
     ir = {
         "ir_version": "0.2-draft", "source": {"family": "t"},
         "frames": {"F1": {"kind": "page_viewport_css", "to_desktop": {"status": "unknown"}}},
@@ -169,12 +169,12 @@ def test_AI_기록에서_만든_매개변수_워크플로도_경고가_없다():
 
 # ---------------------------------------------------------------- AI용 매크로 목록
 def test_AI용_매크로_목록도_카탈로그_입력을_안다():
-    """카탈로그에만 입력이 있는 옛 워크플로(형식 path라 본문 선언으로 못 옮긴다)로 본다.
-    4.0b 뒤 새 워크플로는 본문에 input 선언이 있어 연결 없이도 경고가 없다."""
+    """카탈로그에만 입력이 있는 옛 매크로(형식 path라 본문 선언으로 못 옮긴다)로 본다.
+    4.0b 뒤 새 매크로는 본문에 input 선언이 있어 연결 없이도 경고가 없다."""
     store, _ = _store()
     saved = store.save_simple("검색", [{"do": "type", "text": "${검색어}"}],
                               inputs={"검색어": {"type": "path", "required": True}})
-    assert not store.get_data(saved["id"])["data"].get("inputs"), "path는 본문 선언으로 못 옮깁니다"
+    assert not store.get_data(saved["id"])["data"].get("inputs"), "path는 본문 선언으로 못 이동합니다"
     선언됨 = store.save_simple("새검색", [{"do": "type", "text": "${검색어}"}],
                             inputs={"검색어": {"type": "string", "required": True}})
     선언목록 = {m["id"]: m for m in AgentRuntime(store.saves_dir, store.assets_dir).list_macros(None)}

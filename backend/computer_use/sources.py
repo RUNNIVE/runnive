@@ -30,6 +30,27 @@ CLAUDE_ACTING = frozenset({
 # 데스크톱 도구와 모양이 같아도 데스크톱으로 세지 않는다. 4.1 발견과 4.2 IR이 같은 표(browser_op)를 쓴다.
 # 표는 실측 기록의 도구 이름 그대로다(2.1.28x~: computer·browser_batch·navigate·form_input·find·read_page·…).
 CLAUDE_BROWSER_PREFIX = "mcp__Claude_Browser__"
+# Claude in Chrome(사용자의 진짜 크롬)도 도구 이름·입력 모양이 앱 안 브라우저와 같다(실측 기록의 도구로 확인).
+CLAUDE_CHROME_PREFIX = "mcp__claude-in-chrome__"
+_BROWSER_PREFIXES = (CLAUDE_BROWSER_PREFIX, CLAUDE_CHROME_PREFIX)
+# 앱 하나를 창 뒤에서 다루는 새 도구(app_click …). 이름·입력은 도구 설명서로 알지만 **이 PC에 실제 기록이 없다** -
+# 조작으로 세고 보이되, 확인할 때까지 실행 단계로 옮기지 않는다(ir/claude.py).
+CLAUDE_APP_ACTING = frozenset({"app_click", "app_type", "app_key", "app_scroll", "app_menu"})
+
+
+def claude_browser_tool(name: str) -> Optional[str]:
+    """브라우저 도구면 접두사를 뗀 이름, 아니면 None."""
+    prefix = next((p for p in _BROWSER_PREFIXES if name.startswith(p)), None)
+    return name[len(prefix):] if prefix else None
+
+
+def claude_app_acting(tool: str, inp: Any) -> bool:
+    if tool == "app_batch":
+        actions = inp.get("actions") if isinstance(inp, dict) and isinstance(inp.get("actions"), list) else []
+        return any(isinstance(a, dict) and a.get("action") in ("click", "type", "key", "scroll") for a in actions)
+    if tool == "app_menu":
+        return bool(isinstance(inp, dict) and inp.get("path"))          # list는 메뉴를 읽기만 한다
+    return tool in CLAUDE_APP_ACTING
 _PANE_COMPUTER = {
     "left_click": ("act", "pointer.click"), "right_click": ("act", "pointer.click"),
     "middle_click": ("act", "pointer.click"), "double_click": ("act", "pointer.click"),
@@ -44,6 +65,9 @@ _PANE_TOOLS = {
     "get_page_text": ("observe", "browser.read"), "read_console_messages": ("observe", "browser.read"),
     "read_network_requests": ("observe", "browser.read"), "preview_logs": ("observe", "browser.read"),
     "tabs_context": ("observe", "window_list"), "preview_list": ("observe", "window_list"),
+    "tabs_context_mcp": ("observe", "window_list"), "list_connected_browsers": ("observe", "window_list"),
+    "tabs_create_mcp": ("control", "browser.new_page"), "tabs_close_mcp": ("control", "browser.close"),
+    "file_upload": ("act", "browser.upload"), "upload_image": ("act", "browser.upload"),
     "tabs_create": ("control", "browser.new_page"), "tabs_close": ("control", "browser.close"),
     "tabs_select": ("control", "browser.tab_select"), "resize_window": ("control", "browser.resize"),
     "preview_start": ("control", "browser.preview_start"), "preview_stop": ("control", "browser.preview_stop"),
@@ -73,6 +97,7 @@ _THINKING = re.compile(rb'"type":\s*"(thinking|redacted_thinking)"')
 # Codex 줄의 첫머리: {"timestamp":…,"ordinal":…,"type":…,"payload":{"type":"…"  (실측: 기록 23만 줄 모두 첫 200바이트 안)
 _PAYLOAD_HEAD = re.compile(rb'"payload":\s*\{\s*"type":\s*"([A-Za-z_]+)"')
 _CODEX_WANTED = frozenset({b"item_completed", b"function_call", b"function_call_output",
+                           b"custom_tool_call", b"custom_tool_call_output",
                            b"task_started", b"task_complete", b"turn_aborted"})
 HEAD_WINDOW = 240
 
@@ -122,7 +147,8 @@ class ClaudeCodeSource:
     label = "Claude Code"
     # 2: 사용자 요청·다른 도구 줄도 섬으로 남긴다(4.2)
     # 3: 앱 안 브라우저(Claude_Browser) 호출도 화면 조작 기록(browser)으로 센다 - 브라우저만 쓴 세션도 기록이 된다
-    parser_version = 3
+    # 4: Claude in Chrome과 앱 하나를 다루는 도구(app_*)도 화면 조작으로 센다
+    parser_version = 4
     reads_identity_from_head = False
 
     def roots(self, env=os.environ) -> List[str]:
@@ -196,8 +222,8 @@ class ClaudeCodeSource:
                 native = block.get("id")
                 if not isinstance(name, str) or not isinstance(native, str):
                     continue
-                if name.startswith(CLAUDE_BROWSER_PREFIX):
-                    tool = name[len(CLAUDE_BROWSER_PREFIX):]
+                tool = claude_browser_tool(name)
+                if tool is not None:
                     inp = block.get("input") if isinstance(block.get("input"), dict) else {}
                     members = browser_batch_members(inp) if tool == "browser_batch" else [(tool, inp)]
                     acting = any(browser_op(t, i)[0] == "act" for t, i in members)
@@ -209,7 +235,7 @@ class ClaudeCodeSource:
                     continue
                 tool = name[len(CLAUDE_PREFIX):]
                 inp = block.get("input") if isinstance(block.get("input"), dict) else {}
-                acting = tool in CLAUDE_ACTING
+                acting = tool in CLAUDE_ACTING or claude_app_acting(tool, inp)
                 if tool == "computer_batch":
                     actions = inp.get("actions") if isinstance(inp.get("actions"), list) else []
                     acting = any(isinstance(a, dict) and a.get("action") in CLAUDE_ACTING for a in actions)
@@ -238,7 +264,7 @@ class CodexSource:
     # 3: 화면 조작 판정을 codex_js로(cua.*·만든 곳으로 확인한 탭 변수·Playwright 대상). 예전 판정(sky.*·정확히 tab.*)은
     #    실측 Codex 기록의 화면 조작 셀 대부분을 놓쳤다 - 이미 읽은 파일도 한 번 다시 읽어야 한다.
     # 4: Codex 0.166의 데스크톱 앱 변수(cua.getApp)를 브라우저 탭으로 세던 것을 데스크톱으로 - 다시 읽어야 한다
-    parser_version = 5
+    parser_version = 7          # 7: 줄임말을 푸는 방법을 고침(2026-12-31)  6: Codex가 만든 줄임말로 한 조작도 센다(codex_helpers.py). 읽는 방법이 바뀌면 올려야 이미 센 기록을 다시 센다
     reads_identity_from_head = True
 
     def roots(self, env=os.environ) -> List[str]:
@@ -248,14 +274,22 @@ class CodexSource:
     def list_files(self, root: str) -> List[str]:
         # 등록부가 허용한 대화 파일만 연다. sqlite·인증·임시 파일은 열지 않는다.
         # Codex는 오래된 대화를 .jsonl.zst로 압축해 둔다. 압축하거나 푸는 사이 둘 다 있으면 풀린 쪽만 본다.
-        base = os.path.join(glob.escape(root), "**", "rollout-*.jsonl")
-        plain = [p for p in glob.glob(base, recursive=True) if os.path.isfile(p)]
+        # 폴더를 한 번만 돈다(os.walk). 실측(2026-12-15): 기록 836개(sessions/연/월/일)에서 glob 두 번이 2초를 넘겨
+        # 찾기 한 번의 예산을 목록 만들기에 다 썼다.
+        plain, packed = [], []
+        for folder, _dirs, names in os.walk(root):
+            for name in names:
+                if not name.startswith("rollout-"):
+                    continue
+                if name.endswith(".jsonl"):
+                    plain.append(os.path.join(folder, name))
+                elif name.endswith(".jsonl" + zipped.SUFFIX):
+                    packed.append(os.path.join(folder, name))
         have = set(plain)
-        return plain + [p for p in glob.glob(base + zipped.SUFFIX, recursive=True)
-                        if zipped.plain_name(p) not in have and os.path.isfile(p)]
+        return plain + [p for p in packed if zipped.plain_name(p) not in have]
 
-    def identify(self, head_line: bytes) -> Optional[dict]:
-        """첫 줄 session_meta에서 필요한 칸만 꺼낸다. base_instructions·cwd·git·계정 칸은 꺼내지 않는다."""
+    def identify(self, head_line: bytes, *, for_open=False) -> Optional[dict]:
+        """첫 줄 session_meta에서 필요한 칸만 꺼낸다. cwd는 열 때만 읽고 커서에는 남기지 않는다."""
         try:
             obj = json.loads(head_line)
         except ValueError:
@@ -281,6 +315,7 @@ class CodexSource:
             # (forked_from_ordinal_exclusive)가 비어 있고 부모 이력 전체가 1번부터 복사된 fork가 있다.
             "forked_at": _epoch(p.get("timestamp")),
             "session_id": sid,
+            **({"cwd": p["cwd"]} if for_open and isinstance(p.get("cwd"), str) else {}),
             "kind": "subagent" if subagent else "main",
             "parent": parent if isinstance(parent, str) else None,
             "forked_from": p.get("forked_from_id") if isinstance(p.get("forked_from_id"), str) else None,
@@ -296,6 +331,8 @@ class CodexSource:
     def _wanted_head(buf: bytes, s: int, e: int) -> bool:
         """줄 buf[s:e]를 풀어 볼 가치가 있나 - 첫머리의 payload 종류만 본다(classify가 사실을 만드는 종류뿐).
         압축 줄·토큰 기록·환경 줄은 payload 종류가 이 목록에 없어서 첫머리에서 바로 떨어진다."""
+        if buf.find(b'"turn_context"', s, min(e, s + HEAD_WINDOW)) >= 0:
+            return True
         m = _PAYLOAD_HEAD.search(buf, s, min(e, s + HEAD_WINDOW + 60))
         if not m or m.start() - s > HEAD_WINDOW or m.group(1) not in _CODEX_WANTED:
             return False
@@ -338,6 +375,8 @@ class CodexSource:
             session = parent
         p = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
         ptype = p.get("type")
+        if obj.get("type") == "turn_context":
+            return [Fact(kind="context", session=session, at=at)]
         if obj.get("type") == "event_msg" and ptype in ("task_started",):
             return [Fact(kind="turn_start", session=session, at=at)]
         if obj.get("type") == "event_msg" and ptype in ("task_complete", "turn_aborted"):
@@ -353,13 +392,20 @@ class CodexSource:
             elif itype == "UserMessage":
                 return [Fact(kind="prompt", session=session, at=at)]
             elif isinstance(itype, str) and itype not in ("Reasoning", "AgentMessage", "ContextCompaction"):
-                return [Fact(kind="context", session=session, native=str(item.get("id") or ""), at=at)]
-        elif obj.get("type") == "response_item" and ptype == "function_call" and p.get("namespace") == "mcp__cua_repl":
+                return [Fact(kind="context", session=session, native=str(item.get("id") or ""), at=at,
+                             work=itype in ("CommandExecution", "FileChange"))]
+        elif obj.get("type") == "response_item" and ptype == "function_call" and p.get("name") == "js" and (
+                p.get("namespace") in ("mcp__cua_repl", "mcp__node_repl")):
             code, native = p.get("arguments"), p.get("call_id")     # 옛 형식(Phase 0 9월 기록)
-        elif obj.get("type") == "response_item" and ptype in ("function_call", "function_call_output"):
-            return [Fact(kind="context", session=session, native=str(p.get("call_id") or ""), at=at)]
+        elif obj.get("type") == "response_item" and ptype in (
+                "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output"):
+            return [Fact(kind="context", session=session, native=str(p.get("call_id") or ""), at=at,
+                         work=ptype.endswith("_call") and p.get("name") in
+                         ("shell", "shell_command", "exec_command", "apply_patch"))]
+        if isinstance(code, dict):
+            code = code.get("code")
         if not isinstance(code, str) or not isinstance(native, str):
-            return []
+            return [Fact(kind="context", session=session, at=at)] if ptype in ("item_completed", "function_call") else []
         from . import codex_js
         if isinstance(code, str) and code.lstrip().startswith("{") and '"code"' in code:
             try:                                # 옛 function_call 형식: arguments가 JSON 글이다
@@ -368,7 +414,7 @@ class CodexSource:
                 pass
         calls = codex_js.CellReader(state if state is not None else codex_js.new_state()).read(code)
         if not calls:
-            return []
+            return [Fact(kind="context", session=session, native=native, at=at)]
         acting = any(codex_js.kind_of(c)[0] == "action" for c in calls)
         desktop = any(c["family"] == "sky" for c in calls)
         return [Fact(kind="cu", session=session, native=native, at=at, tool=codex_js.tool_name(calls[0]),
@@ -379,7 +425,9 @@ class CodexSource:
         return None
 
 
-SOURCES = {s.provider: s for s in (ClaudeCodeSource(), CodexSource())}
+from .antigravity import AntigravitySource
+
+SOURCES = {s.provider: s for s in (ClaudeCodeSource(), CodexSource(), AntigravitySource())}
 
 
 def source(provider: str):

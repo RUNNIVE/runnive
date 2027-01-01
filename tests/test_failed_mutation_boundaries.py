@@ -167,7 +167,7 @@ def test_failed_edit_requests_do_not_add_undo_entries():
 
 
 def test_find_click_rejects_unknown_options_before_mutation():
-    """찾아 클릭 옵션 오타를 성공 처리하면 엔진은 다른 뜻으로 실행하고,
+    """화면 인식 클릭 옵션 오타를 성공 처리하면 엔진은 다른 뜻으로 실행하고,
     내보낸 스크립트는 앱이 다시 읽지 못한다."""
     invalid_options = [
         {"target_type": "texte"},
@@ -244,7 +244,7 @@ def test_empty_screen_conditions_are_rejected_without_undo_or_partial_edit():
     assert server.engine.macro_data_dict() == before
 
     server.engine.conditions = [{
-        "name": "옛 확인", "cond_type": "text", "text_target": "옛 글자",
+        "name": "옛 확인", "cond_type": "text", "text_target": "옛 텍스트",
         "match_mode": "any", "trigger_mode": "always",
     }]
     before = copy.deepcopy(server.engine.macro_data_dict())
@@ -253,9 +253,9 @@ def test_empty_screen_conditions_are_rejected_without_undo_or_partial_edit():
     assert _undo_count(server) == 0
     assert server.engine.macro_data_dict() == before
 
-    result = server.edit_condition(server.ConditionEditRequest(index=0, texts=["새 글자"]))
+    result = server.edit_condition(server.ConditionEditRequest(index=0, texts=["새 텍스트"]))
     assert result["status"] == "updated"
-    assert server.engine.conditions[0]["texts"] == ["새 글자"]
+    assert server.engine.conditions[0]["texts"] == ["새 텍스트"]
     assert "text_target" not in server.engine.conditions[0]
 
     server.engine.conditions = [{
@@ -365,7 +365,7 @@ def test_cycle_delete_reindexes_trigger_targets_and_drops_deleted_chain_tasks():
                 {"target_type": "cycle", "target_id": "2"},
             ],
         }]},
-        {"name": "지울 둘째", "actions": []},
+        {"name": "삭제할 둘째", "actions": []},
         {"name": "셋째", "actions": []},
     ]
     server.engine.conditions = [{"name": "조건", "cond_type": "variable"}]

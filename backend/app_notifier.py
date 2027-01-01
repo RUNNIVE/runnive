@@ -131,7 +131,7 @@ def _show_now() -> bool:
                 focus=False,
             )
         except Exception as exc:
-            print(f"[Ornel] 승인 알림 창을 띄우지 못했습니다: {exc}")
+            print(f"[Ornel] 승인 알림 창을 표시하지 못했습니다: {exc}")
             _window = None
             return False
         try:

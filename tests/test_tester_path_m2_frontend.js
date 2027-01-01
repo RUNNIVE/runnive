@@ -22,7 +22,7 @@ for (const c of cases) {
     const api = Object.create(context.ApiClient.prototype);
     api.updateSplitPreview();
     const text = els['te-split-preview'].textContent;
-    const picked = text.split('→ 고른 조각: ')[1];
+    const picked = text.split('→ 선택한 조각: ')[1];
     if (c.picked === null) assert.ok(picked.startsWith('없음'), `${JSON.stringify(c)} -> ${text}`);
     else assert.strictEqual(picked, `'${c.picked}'`, `${JSON.stringify(c)} -> ${text}`);
     assert.ok(text.startsWith('조각: 0: '), text);

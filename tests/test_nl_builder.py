@@ -54,7 +54,7 @@ def _setup(replies, enabled=("claude_cli",)):
 
 def _create_reply(steps, **extra):
     reply = {"name": "출근 누르기", "steps_json": json.dumps(steps, ensure_ascii=False), "inputs_json": "{}",
-             "notes": "'출근' 버튼 글자는 짐작입니다", "cannot_do": False, "reason": ""}
+             "notes": "'출근' 버튼 텍스트는 추정입니다", "cannot_do": False, "reason": ""}
     reply.update(extra)
     return reply
 
@@ -65,7 +65,7 @@ STEPS = [{"do": "open_url", "url": "https://example.com"}, {"do": "click_text", 
 def test_적은_말로_초안을_받고_저장해야_파일이_된다():
     builder, store, asked = _setup([_create_reply(STEPS)])
     draft = builder.draft_create("claude_cli", "포털 열고 출근 눌러줘")
-    assert draft["status"] == "ok" and draft["steps"] == 2 and "짐작" in draft["notes"]
+    assert draft["status"] == "ok" and draft["steps"] == 2 and "추정" in draft["notes"]
     assert 'click_text' in draft["script"] or "출근" in draft["script"]
     assert asked[0]["png"] is None and asked[0]["files"] == []          # 그림 없이 빈 폴더에서
     assert "포털 열고 출근 눌러줘" in asked[0]["prompt"] and asked[0]["schema"] == CREATE_SCHEMA

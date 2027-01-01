@@ -93,7 +93,7 @@ console.log(JSON.stringify(posts));
     assert lines[4] == ('[["settings/global",{"loop_mode":"count","loop_count":1}],'
                         '["settings/global",{"loop_mode":"count","loop_count":7}],'
                         '["settings/global",{"loop_mode":"count","loop_count":2}],'
-                        '["settings/global",{"loop_mode":"infinite"}]]'), "시간 지정을 바꿔 버렸거나 값이 다르다"
+                        '["settings/global",{"loop_mode":"infinite"}]]'), "시간 지정을 변경해 버렸거나 값이 다르다"
 
 
 def test_프로그램_실행_기다리기_시간_조건_입구():
@@ -111,5 +111,5 @@ def test_프로그램_실행_기다리기_시간_조건_입구():
 
 def test_도움말():
     pane = HTML[HTML.index('id="help-simple-pane"'):HTML.index('id="help-blocks-pane"')]
-    for word in ("프로그램 실행", "기다리기", "정한 시각까지", "멈출 때까지"):
+    for word in ("프로그램 실행", "대기", "지정한 시각까지", "정지할 때까지"):
         assert word in pane, word

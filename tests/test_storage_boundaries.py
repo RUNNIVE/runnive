@@ -73,7 +73,7 @@ def test_설정파일_쓰기가_실패해도_기존_파일이_그대로_남는�
         cases = [
             (srv.APP_SETTINGS_PATH, lambda: srv._save_app_settings({"show_script_mode": True})),
             (srv.NOTIFY_CONFIG_PATH, lambda: srv._save_notify_config({"discord": {}})),
-            (srv.RECENT_FILES_PATH, lambda: srv.add_recent_file("new.json")),
+            (srv.RECENT_FILES_PATH, lambda: srv._atomic_write_json(srv.RECENT_FILES_PATH, ["new.json"])),
         ]
 
         for path, save in cases:

@@ -250,6 +250,35 @@ def test_recorded_click_replays_the_matched_pixel_across_the_screen_origin(monke
     assert pressed == [(*target, "left")]
 
 
+@pytest.mark.parametrize("kind", ["record", "multi"])
+@pytest.mark.parametrize("keep_picture, first", [(False, (220, 150)), (True, (200, 150))])
+def test_a_click_moved_in_the_editor_presses_its_new_spot(monkeypatch, kind, keep_picture, first):
+    """편집 창에서 클릭을 옮겨 저장한 뒤 재생까지 이어서 본다. 옛 그림은 옛 자리에 그대로 보인다.
+    화면(main.js _recClickPicture)이 옮긴 클릭의 그림을 null로 보낸다 - 그대로 보내면(keep_picture) 옛 자리를 누른다."""
+    from backend import server
+
+    shot = _scene((200, 150))
+    eng, _notes, failures = _engine(monkeypatch, [shot])
+    picture, old = _snap_of(shot, 200, 150), "left@200,150"
+    aid = eng._create_action_entry(kind, [(200, 150), (200, 150)])
+    eng.actions[aid].update(buttons=["left", "left"], intervals=[0, 0], durations=[0, 0], verify_clicks=True,
+                            click_snaps={old: picture}, click_snap_slots=[old, old])
+    monkeypatch.setattr(server, "engine", eng)
+    monkeypatch.setattr(server, "save_snapshot", lambda *_: None)
+    monkeypatch.setattr(server, "_loop", None)
+    eng.is_running = False
+    saved = server.edit_action(server.ActionEditRequest(
+        action_id=aid, coords=[[220, 150], [200, 150]], buttons=["left", "left"],
+        click_snap_slots=[old if keep_picture else None, old]))
+    assert saved["status"] == "updated", saved
+    eng.is_running = True
+
+    pressed = _replay_recorded_clicks(monkeypatch, eng, eng.actions[aid])
+
+    assert not failures
+    assert pressed == [(*first, "left"), (200, 150, "left")]
+
+
 def _answer_recorded_click_failure(monkeypatch, engine, answer):
     monkeypatch.setattr(engine, "_on_error_choice", MacroEngine._on_error_choice.__get__(engine))
     monkeypatch.setattr(engine, "_after_on_error", MacroEngine._after_on_error.__get__(engine))
@@ -374,6 +403,44 @@ def test_민무늬_자리는_그림을_남기지_않는다(monkeypatch):
     import PIL.ImageGrab
     monkeypatch.setattr(PIL.ImageGrab, "grab", lambda bbox=None, all_screens=True: Image.new("RGB", (48, 48), (240, 240, 240)))
     assert MacroEngine._grab_click_snap(100, 100) is None
+
+
+def _drawn(draw, back=18):
+    image = Image.new("L", (48, 48), back)
+    draw(ImageDraw.Draw(image))
+    return image
+
+
+PLAIN = {
+    "빈 검색창의 테두리 한 줄": _drawn(lambda d: (d.rectangle((0, 35, 47, 47), fill=15), d.line((0, 35, 47, 35), fill=48))),
+    "세로 경계 하나": _drawn(lambda d: d.rectangle((0, 0, 10, 47), fill=59), back=73),
+    "점 하나": _drawn(lambda d: d.point((0, 33), fill=94), back=63),
+    "깜빡이는 텍스트 커서": _drawn(lambda d: d.line((24, 16, 24, 32), fill=240)),
+    "흐릿한 바탕": Image.linear_gradient("L").resize((48, 48)).point(lambda v: 28 + v // 7),
+}
+
+
+@pytest.mark.parametrize("name", PLAIN)
+def test_알아볼_것이_없는_그림은_남기지도_따지지도_않는다(monkeypatch, name):
+    """2026-12-25 실제 녹화: 빈 검색창을 누른 클릭이 '71%'로 멈춰 그 뒤에 칠 글자가 하나도 안 들어갔다."""
+    import PIL.ImageGrab
+    monkeypatch.setattr(PIL.ImageGrab, "grab", lambda bbox=None, all_screens=True: PLAIN[name].convert("RGB"))
+    assert MacroEngine._grab_click_snap(100, 100) is None
+    buf = io.BytesIO()
+    PLAIN[name].save(buf, format="PNG")
+    old = base64.b64encode(buf.getvalue()).decode("ascii")           # 예전 판이 저장한 녹화
+    eng, _notes, failures = _engine(monkeypatch, [_scene((400, 300))])
+    assert eng._verify_recorded_click(_action(old), (200, 150), "left", 200, 150) == (200, 150)
+    assert failures == []
+
+
+@pytest.mark.parametrize("draw", [
+    lambda d: d.text((12, 18), "OK", fill=220), lambda d: d.rectangle((17, 17, 30, 30), outline=120),
+    lambda d: d.ellipse((12, 12, 34, 34), fill=200)], ids=["텍스트", "체크칸", "아이콘"])
+def test_글자나_아이콘이_있으면_계속_확인한다(monkeypatch, draw):
+    import PIL.ImageGrab
+    monkeypatch.setattr(PIL.ImageGrab, "grab", lambda bbox=None, all_screens=True: _drawn(draw).convert("RGB"))
+    assert MacroEngine._grab_click_snap(100, 100)
 
 
 def test_꾸러미_안전_요약에_그림_수(monkeypatch):

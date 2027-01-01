@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ORNel
 # SPDX-License-Identifier: GPL-3.0-only
-"""▶️ 프로그램 실행 - 창이 뜰 때까지 기다리기(2026-11-14, 처음 쓰는 사람 시험 r3b: '메모장을 열고 뜨면 쓰기'에 숨은
+"""▶️ 프로그램 실행 - 창 표시 대기(2026-11-14, 처음 쓰는 사람 시험 r3b: '메모장을 열고 뜨면 쓰기'에 숨은
 설정(창 바인딩)을 켜고 사이클을 둘로 나눠야 했다).
 
 지키는 것:
@@ -62,7 +62,7 @@ W = lambda hwnd, title: {"hwnd": hwnd, "title": title, "process_name": "x.exe", 
 
 def _run(e, action):
     plan = e._launch_wait_plan(action, "메모장 열기")
-    return e._wait_for_launched_window(action, "메모장 열기", plan) if plan else "기다리지 않음"
+    return e._wait_for_launched_window(action, "메모장 열기", plan) if plan else "대기하지 않음"
 
 
 def test_새_창이_뜨면_바로_넘어간다(monkeypatch):
@@ -75,7 +75,7 @@ def test_새_창이_뜨면_바로_넘어간다(monkeypatch):
 def test_끝내_안_뜨면_그_단계의_실패다(monkeypatch):
     e, fake = _engine(monkeypatch, [W(1, "탐색기")], foreground=1)
     assert _run(e, {"wait_window": 3}) is None
-    assert e.failed == ["'메모장 열기': 새 창이 3초 안에 뜨지 않았습니다"] and 3.0 <= fake.clock < 3.5
+    assert e.failed == ["'메모장 열기': 새 창이 3초 안에 표시되지 않았습니다"] and 3.0 <= fake.clock < 3.5
 
 
 def test_이미_켜져_있던_프로그램은_앞으로_나온_창으로_알아본다(monkeypatch):
@@ -110,12 +110,12 @@ def test_정지하면_실패로_세지_않고_끝난다(monkeypatch):
 
 def test_옛_실행과_리허설은_기다리지_않는다(monkeypatch):
     e, _fake = _engine(monkeypatch, [])
-    assert _run(e, {"path": "notepad.exe"}) == "기다리지 않음"
-    assert _run(e, {"wait_window": 0}) == "기다리지 않음"
+    assert _run(e, {"path": "notepad.exe"}) == "대기하지 않음"
+    assert _run(e, {"wait_window": 0}) == "대기하지 않음"
     e.dry_run = True
-    assert _run(e, {"wait_window": 10}) == "기다리지 않음"
+    assert _run(e, {"wait_window": 10}) == "대기하지 않음"
     line = e._describe_action_for_dry_run({"type": "launch", "path": "notepad.exe", "wait_window": 10, "wait_title": "메모장"})
-    assert "‘메모장’ 창이 뜰 때까지 최대 10초 기다림" in line
+    assert "‘메모장’ 창이 표시될 때까지 최대 10초 대기" in line
 
 
 def test_기다리는_동안_정지_일시정지가_먹는_길을_쓴다():
@@ -157,6 +157,6 @@ def test_스크립트로_쓰고_읽어도_남는다():
 def test_화면과_도움말():
     assert 'id="launch-wait-on"' in HTML and 'id="launch-wait-title"' in HTML and 'id="launch-on-error"' in HTML
     assert "const waitSeconds = action ? Number(action.wait_window || 0) : 10;" in JS      # 새 실행은 켜진 채, 옛 실행은 저장된 대로
-    assert "...waitBody," in JS and "이 뜰 때까지 최대 ${Number(action.wait_window)}초" in JS
+    assert "...waitBody," in JS and "이 표시될 때까지 최대 ${Number(action.wait_window)}초" in JS
     pane = HTML[HTML.index('id="help-toolkit-pane"'):HTML.index('id="help-trouble-pane"')]
-    assert "창이 뜰 때까지 기다리기</b>(새로 만들면 켜져 있음)" in pane
+    assert "창 표시 대기" in pane and "켜진 채 만들어집니다" in HTML

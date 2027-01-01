@@ -115,19 +115,19 @@ client.openConditionModal(null, false, 'text');
 assert.strictEqual(get('cond-fullscreen-ocr-hint').style.display, 'flex', 'OCR 전체 화면 경고가 없습니다.');
 client.search_regions = [[100, 200, 1506, 950]];
 client.renderSearchRegions();
-assert.strictEqual(get('cond-fullscreen-ocr-hint').style.display, 'none', '영역이 있는데 전체 화면 경고가 뜹니다.');
+assert.strictEqual(get('cond-fullscreen-ocr-hint').style.display, 'none', '영역이 있는데 전체 화면 경고가 표시됩니다.');
 const regionRow = get('cond-search-regions-list').children[0];
 assert(regionRow.innerHTML.includes('영역 1 · 1406 × 750'), '영역이 크기로 보이지 않습니다.');
 assert(regionRow.innerHTML.includes('title="(100, 200) – (1506, 950)"'), '좌표가 툴팁에 없습니다.');
 // 신호: 보내는 방법은 접혀서 열리고, 안의 문장은 신호 이름으로 채워진다
 get('cond-signal-howto').open = true;
 client.openConditionModal(null, false, 'signal');
-assert.strictEqual(get('cond-signal-howto').open, false, '보내는 방법이 펼쳐진 채 열립니다.');
+assert.strictEqual(get('cond-signal-howto').open, false, '전송하는 방법이 펼쳐진 채 열립니다.');
 get('cond-signal-name').value = '백업완료';
 client.updateSignalPrompt();
 assert(get('cond-signal-prompt').value.includes('"name": "백업완료"') && get('cond-signal-command').value.includes('백업완료'));
 // AI 판단: 누가 실행을 시작했든 고른 실행기에게 묻는다(4.0c) - 옛 'AI가 실행할 때만' 안내는 없어야 한다
-assert(html.includes('실행을 누가 시작했는지와 상관없이 여기 고른 순서로 묻습니다.'));
+assert(html.includes('실행을 누가 시작했는지와 상관없이 여기 선택한 순서로 질문합니다.'));
 assert(!html.includes('AI 에이전트가 이 매크로를 실행할 때 평가됩니다.'));
 
 // 고치기: 종류는 고정(종류 고르개 없음), 제목은 "… 조건 수정"

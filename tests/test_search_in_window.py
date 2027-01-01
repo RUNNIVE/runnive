@@ -84,7 +84,7 @@ def test_창이_없으면_조건은_거짓이다_화면_전체로_넓히지_않�
     called = []
     monkeypatch.setattr(macro_core, "perform_ocr", lambda img: called.append(img) or "46")
     cond = _text_cond(search_window={"title_pattern": "계산기"})
-    assert engine._evaluate_single_condition(cond, _Shot(), "46 다른 창의 글자") is False
+    assert engine._evaluate_single_condition(cond, _Shot(), "46 다른 창의 텍스트") is False
     assert called == [], "창이 없는데 화면을 읽었다"
 
 

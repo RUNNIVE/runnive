@@ -209,7 +209,7 @@ def _recorded_order_copy(query_twice: bool):
         coords.insert(0, [25, 15]); buttons.insert(0, "left"); keys.insert(0, "")
         intervals.insert(0, 0.2); durations.insert(0, 70)
     action = {
-        "name": "화면녹화 1", "type": "record", "coord_space": "absolute", "coords": coords,
+        "name": "화면 녹화 1", "type": "record", "coord_space": "absolute", "coords": coords,
         "buttons": buttons, "keys": keys, "intervals": intervals,
         "interval_units": ["s"] * len(coords), "durations": durations, "paths": [None] * len(coords),
         "interval": 1.0, "interval_unit": "초", "loop_mode": "once", "loop_count": 1, "id": "rec-1",

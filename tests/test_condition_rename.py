@@ -29,7 +29,7 @@ def test_rename_keeps_every_reference_and_other_fields(index):
     srv._undo_loose_pending = None
     e = srv.engine
     links, before = _links(e), copy.deepcopy(e.conditions)
-    res = _post(srv, "/api/condition/edit", {"index": index, "name": "바꾼 이름"}, tab="condition")
+    res = _post(srv, "/api/condition/edit", {"index": index, "name": "변경한 이름"}, tab="condition")
     if not FIXTURE["conditions"][index].get("images", True):
         # 찾을 이미지가 없는 고장 난 조건은 서버가 원래부터 저장을 거절한다(이미지를 넣어야 고칠 수 있다).
         # 거절하면 아무것도 바뀌지 않는다.
@@ -37,10 +37,10 @@ def test_rename_keeps_every_reference_and_other_fields(index):
         assert e.conditions == before and _links(e) == links
         return
     assert res["status"] == "updated", res
-    assert e.conditions[index]["name"] == "바꾼 이름"
+    assert e.conditions[index]["name"] == "변경한 이름"
     # 조건 수·순서·나머지 필드는 그대로, 이름만 바뀐다
     expected = copy.deepcopy(before)
-    expected[index]["name"] = "바꾼 이름"
+    expected[index]["name"] = "변경한 이름"
     assert e.conditions == expected
     # 트리거(사이클·전체 실행)·재시도·옛 감시가 가리키는 번호는 그대로
     assert _links(e) == links

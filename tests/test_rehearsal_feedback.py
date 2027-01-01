@@ -32,7 +32,7 @@ def test_리허설이_끝나면_아무것도_누르지_않았다고_말한다():
 def test_다_돈_실행은_정지가_아니라_끝까지_돌았다():
     for reason in ("설정한 전체 반복 횟수를 채움", "설정한 전체 반복 시간에 도달", "설정한 전체 실행 시간에 도달"):
         text, _ = _finish(False, f"정지했습니다 ({reason}).")
-        assert text == f"끝까지 돌았습니다 ({reason}).", text
+        assert text == f"끝까지 실행됐습니다 ({reason}).", text
 
 
 def test_리허설_첫_줄이_오면_결과_칸을_보이게_굴린다():

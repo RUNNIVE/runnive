@@ -29,4 +29,4 @@ def test_엔진이_예시_표대로_조각을_고른다(case):
 def test_칸_이름과_도움말():
     html = open(os.path.join(ROOT, "frontend", "index.html"), encoding="utf-8").read()
     assert "몇 번째 조각 (첫 조각 = 0):" in html and 'id="te-split-sample"' in html
-    assert "몇 번째 조각은 0부터" in html
+    assert "분리한 값의 번호는 0부터" in html

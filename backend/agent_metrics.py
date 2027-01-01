@@ -328,7 +328,7 @@ class AgentMetricsStore:
         """지표가 쌓인 (매크로, 지문) 조합들. 화면이 각각의 요약을 가져올 목록이다.
 
         usage_events와 run_events 어느 쪽에만 있어도 잡는다 - 만들기만 하고 아직
-        안 돌린 워크플로도 "만드는 데 얼마 썼는지"는 보여줘야 한다."""
+        안 돌린 매크로도 "만드는 데 얼마 썼는지"는 보여줘야 한다."""
         if not self._has_data():
             return []
         with self._lock, self._connection() as conn:

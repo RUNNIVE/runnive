@@ -31,7 +31,7 @@ OUTPUT_TYPES = ("boolean", "number", "text", "choice")
 EXECUTORS = ("connected_agent", "human", "claude_cli", "codex_cli", "local_ai")
 # 옛 파일(실행기를 적지 않은 판단)의 뜻: 연결된 AI가 있으면 AI에게, 없으면 앱에서 사람에게.
 DEFAULT_EXECUTORS = ("connected_agent", "human")
-EXECUTOR_LABELS = {"connected_agent": "연결된 AI", "human": "사람(앱 질문 창)",
+EXECUTOR_LABELS = {"connected_agent": "연결된 AI", "human": "사용자(앱 질문 창)",
                    "claude_cli": "Claude Code(창 없이)", "codex_cli": "Codex(창 없이)",
                    "local_ai": "PC 안 AI"}
 DEFAULT_CHOICES = ("예", "아니오")
@@ -42,7 +42,7 @@ MAX_OPTIONS = 50
 # 판단 결과 상태. decided만 값이 있다.
 STATUSES = ("decided", "unavailable", "cannot_decide", "invalid", "timeout", "provider_error")
 STATUS_LABELS = {
-    "unavailable": "판단 실행기를 쓸 수 없음",
+    "unavailable": "판단 실행기를 사용할 수 없음",
     "cannot_decide": "판단하지 못함",
     "invalid": "판단 결과 형식이 맞지 않음",
     "timeout": "판단 제한 시간 초과",
@@ -112,15 +112,15 @@ def normalize_output(raw: Any) -> Dict[str, Any]:
                "text": {"type", "into", "max_length"}, "choice": {"type", "into", "options"}}[kind]
     extra = sorted(set(raw) - allowed)
     if extra:
-        raise JudgmentSpecError(f"{kind} 판단에는 쓸 수 없는 설정입니다: {', '.join(extra)}")
+        raise JudgmentSpecError(f"{kind} 판단에는 사용할 수 없는 설정입니다: {', '.join(extra)}")
     out: Dict[str, Any] = {"type": kind}
     into = raw.get("into")
     if into is not None and into != "":
         if not isinstance(into, str) or not into.strip() or into != into.strip() or any(c in into for c in "{}$"):
-            raise JudgmentSpecError(f"결과를 담을 변수 이름이 올바르지 않습니다: {into!r}")
+            raise JudgmentSpecError(f"결과를 저장할 변수 이름이 올바르지 않습니다: {into!r}")
         out["into"] = into
     elif kind != "boolean":
-        raise JudgmentSpecError(f"{kind} 판단에는 결과를 담을 변수(into)가 필요합니다")
+        raise JudgmentSpecError(f"{kind} 판단에는 결과를 저장할 변수(into)가 필요합니다")
     if kind == "number":
         for key in ("min", "max"):
             if raw.get(key) is not None:
@@ -133,14 +133,14 @@ def normalize_output(raw: Any) -> Dict[str, Any]:
     if kind == "text" and raw.get("max_length") is not None:
         length = raw["max_length"]
         if isinstance(length, bool) or not isinstance(length, int) or not 1 <= length <= TEXT_MAX_LENGTH:
-            raise JudgmentSpecError(f"글자 판단의 max_length는 1~{TEXT_MAX_LENGTH} 사이 정수여야 합니다")
+            raise JudgmentSpecError(f"텍스트 판단의 max_length는 1~{TEXT_MAX_LENGTH} 사이 정수여야 합니다")
         out["max_length"] = length
     if kind == "choice":
         options = raw.get("options")
         if not isinstance(options, (list, tuple)) or not 2 <= len(options) <= MAX_OPTIONS:
             raise JudgmentSpecError(f"선택 판단에는 후보가 2~{MAX_OPTIONS}개 필요합니다")
         if any(not isinstance(o, str) or not o.strip() for o in options):
-            raise JudgmentSpecError("선택 판단의 후보는 비어 있지 않은 글자여야 합니다")
+            raise JudgmentSpecError("선택 판단의 후보는 비어 있지 않은 텍스트여야 합니다")
         if len(set(options)) != len(options):
             raise JudgmentSpecError("선택 판단의 후보에 같은 값이 두 번 있습니다")
         out["options"] = list(options)
@@ -155,7 +155,7 @@ def normalize_executors(raw: Any) -> List[str]:
     names = [str(x) for x in raw]
     unknown = [n for n in names if n not in EXECUTORS]
     if unknown:
-        raise JudgmentSpecError(f"알 수 없는 판단 실행기입니다: {', '.join(unknown)} (쓸 수 있는 값: {', '.join(EXECUTORS)})")
+        raise JudgmentSpecError(f"알 수 없는 판단 실행기입니다: {', '.join(unknown)} (사용할 수 있는 값: {', '.join(EXECUTORS)})")
     if len(set(names)) != len(names):
         raise JudgmentSpecError("판단 실행기 목록에 같은 실행기가 두 번 있습니다")
     return names
@@ -168,13 +168,13 @@ def store_problem(output: Dict[str, Any], variables: Dict[str, Any]) -> Optional
     if not name:
         return None
     if name not in variables:
-        return f"결과를 담을 변수 '{name}'이(가) 매크로에 없습니다"
+        return f"결과를 저장할 변수 '{name}'이(가) 매크로에 없습니다"
     current = variables[name]
     wants_text = output["type"] in ("text", "choice")
     if wants_text and not isinstance(current, str):
-        return f"{output['type']} 판단의 결과는 글자 변수에 담아야 합니다: '{name}'은(는) 숫자 변수입니다"
+        return f"{output['type']} 판단의 결과는 텍스트 변수에 저장해야 합니다: '{name}'은(는) 숫자 변수입니다"
     if not wants_text and isinstance(current, str):
-        return f"{output['type']} 판단의 결과는 숫자 변수에 담아야 합니다: '{name}'은(는) 글자 변수입니다"
+        return f"{output['type']} 판단의 결과는 숫자 변수에 저장해야 합니다: '{name}'은(는) 텍스트 변수입니다"
     return None
 
 
@@ -198,7 +198,7 @@ def validate_answer(output: Dict[str, Any], value: Any) -> Tuple[Any, Optional[s
     if kind == "number":
         number = _finite(value)
         if number is None:
-            return None, "유한한 숫자 답이 필요합니다(글자로 적은 숫자는 받지 않습니다)"
+            return None, "유한한 숫자 답이 필요합니다(텍스트로 입력한 숫자는 받지 않습니다)"
         if "min" in output and number < output["min"]:
             return None, f"답 {workflow_inputs.format_number(number)}이(가) 최솟값 {workflow_inputs.format_number(output['min'])}보다 작습니다"
         if "max" in output and number > output["max"]:
@@ -206,19 +206,19 @@ def validate_answer(output: Dict[str, Any], value: Any) -> Tuple[Any, Optional[s
         return number, None
     if kind == "text":
         if not isinstance(value, str) or not value.strip():
-            return None, "비어 있지 않은 글자 답이 필요합니다"
+            return None, "비어 있지 않은 텍스트 답이 필요합니다"
         limit = output.get("max_length", TEXT_MAX_LENGTH)
         if len(value) > limit:
-            return None, f"글자 답이 {limit}자를 넘습니다"
+            return None, f"텍스트 답이 {limit}자를 넘습니다"
         if "${" in value:
             # 답이 변수에 들어간 뒤 다른 단계에서 `${...}`로 다시 펼쳐지면(특히 `${비밀:...}`)
             # AI가 고른 글자가 자격증명을 꺼내는 길이 된다. 그런 답은 받지 않는다.
-            return None, "글자 답에는 ${ 를 쓸 수 없습니다"
+            return None, "텍스트 답에는 ${ 를 사용할 수 없습니다"
         return value, None
     if kind == "choice":
         options = output.get("options") or []
         if not isinstance(value, str) or value not in options:
-            return None, "후보 목록에 없는 답입니다(가장 비슷한 후보를 대신 고르지 않습니다)"
+            return None, "후보 목록에 없는 답입니다(가장 비슷한 후보를 대신 선택하지 않습니다)"
         return value, None
     return None, f"알 수 없는 출력 형식입니다: {kind}"
 

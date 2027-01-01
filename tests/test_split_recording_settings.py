@@ -24,7 +24,7 @@ def _녹화액션(engine, *, 점수=2, keys=None):
     aid = engine._create_action_entry("record", [(10, 20)] * 점수)
     action = engine.actions[aid]
     action.update({
-        "name": "화면녹화",
+        "name": "화면 녹화",
         "buttons": (keys or ["left"] * 점수),
         "intervals": [0.3] * 점수,
         "interval_units": ["s"] * 점수,
@@ -96,7 +96,7 @@ def test_여러_덩어리로_갈라지면_반복을_안_붙이고_알린다():
     engine = _engine()
     aid = engine._create_action_entry("record", [(10, 20), (30, 40), (50, 60)])
     engine.actions[aid].update({
-        "name": "화면녹화",
+        "name": "화면 녹화",
         "buttons": ["left", "scroll_up", "left"],   # 서로 다른 갈래로 갈라진다
         "intervals": [0.3, 0.3, 0.3],
         "interval_units": ["s", "s", "s"],

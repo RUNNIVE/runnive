@@ -35,13 +35,13 @@ assert.strictEqual(get('fo-var-list-hint').hidden, true);
 assert(html.includes('id="fo-var-list-hint"') && html.includes('id="fo-var-hint"'), '원래 안내 칸은 그대로 둔다');
 
 // 키보드 창 → 붙여넣기
-assert(html.includes('api.closeKeyEntryModal(); api.openPasteModal();') && html.includes('<span class="ui-icon ui-icon-paste" aria-hidden="true"></span> 글자 붙여넣기로'));
+assert(html.includes('api.closeKeyEntryModal(); api.openPasteModal();') && html.includes('<span class="ui-icon ui-icon-paste" aria-hidden="true"></span> 텍스트 붙여넣기로'));
 assert(html.includes('목록에는 <b>↵</b>로 보입니다'));
 
 // 실행 지도: 한 번 + 사이클 속성 목록마다
 assert(source.includes("if (loopMode === 'once' && (cycleMode === 'for_each' || cycleMode === 'duration') && parts[0] === '1회 실행') parts.shift();"));
 // 창 안에서 칸 안내
-assert(source.includes("'창 안에서' 칸을 보이게 했습니다"));
+assert(source.includes("'창 안에서' 칸을 표시했습니다"));
 // 도움말: 줄마다·파일 읽기·끝난 뒤 번호
-assert(html.includes('명단 파일의 이름마다·글의 줄마다') && html.includes('<b><span class="ui-icon ui-icon-file" aria-hidden="true"></span> 파일 내용 읽어서 변수에 담기</b>') && html.includes('마지막 번호(= 모두 몇 개였는지)'));
+assert(html.includes('명단의 이름처럼 목록에 있는 항목의 개수만큼') && html.includes('<b><span class="ui-icon ui-icon-file" aria-hidden="true"></span> 파일 내용 읽어서 변수에 저장</b>') && html.includes('마지막 번호(= 전체 개수)'));
 console.log('r14 fixes ui tests passed');

@@ -60,7 +60,7 @@ def test_음수는_여전히_거절한다():
     """0은 뜻이 있지만 음수는 없다 - 방어를 없애는 것이 아니라 경계를 옮기는 것이다."""
     try:
         _왕복(-1)
-        raise AssertionError("음수를 그냥 받았습니다")
+        raise AssertionError("음수를 받았습니다")
     except AssertionError:
         raise
     except Exception as exc:

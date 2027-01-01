@@ -46,7 +46,7 @@ function client() {
     assert.deepStrictEqual(Object.keys(merged.data.actions), ['x']);
     assert.strictEqual(merged.data.actions.x.name, 'X2');
     assert(merged.changed.has('variables') && merged.changed.has('actions') && !merged.changed.has('cycles'));
-    assert.strictEqual(c.appState.actions.y.name, 'Y', '원래 상태를 그 자리에서 고치지 않는다(비교·되돌리기에 쓰인다)');
+    assert.strictEqual(c.appState.actions.y.name, 'Y', '원래 상태를 그 위치에서 수정하지 않는다(비교·실행 취소에 쓰인다)');
     assert.strictEqual(c.refetched, 0);
 }
 

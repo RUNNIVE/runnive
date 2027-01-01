@@ -97,7 +97,7 @@ def test_이미_끝났거나_꺼둔_예약은_닫을_때_알리지_않는다():
 
 def test_매크로만_바뀌었으면_예전처럼_저장을_묻는다():
     s = _server()
-    s.engine.cycles[0]["name"] = "바꾼 이름"
+    s.engine.cycles[0]["name"] = "변경한 이름"
     title, message = s.closing_notice(NOW)
     assert title == "저장하지 않은 변경이 있습니다"
     assert "사라집니다" in message and "AI 이어가기" not in message
@@ -105,7 +105,7 @@ def test_매크로만_바뀌었으면_예전처럼_저장을_묻는다():
 
 def test_둘_다면_확인창_하나에_같이_적는다():
     s = _server()
-    s.engine.cycles[0]["name"] = "바꾼 이름"
+    s.engine.cycles[0]["name"] = "변경한 이름"
     _add(s)
     title, message = s.closing_notice(NOW)
     assert "저장하지 않은 매크로 변경" in message and "AI 이어가기 일정이 1개" in message

@@ -47,7 +47,7 @@ def test_하트비트는_Ornel을_켜지_않는다():
     except AgentClientError:
         pass
     assert client.launch_calls == 0, \
-        "붙었다는 신호만 보냈는데 앱을 켜려 했다 - Claude를 켜면 Ornel 창이 뜬다"
+        "붙었다는 신호만 전송했는데 앱을 켜려 했다 - Claude를 켜면 Ornel 창이 표시된다"
 
 
 def test_진짜_도구_호출은_필요하면_켠다():
@@ -80,11 +80,11 @@ def test_두_자동_실행_자리에_모두_문이_있다():
     import inspect
     import textwrap
     src = textwrap.dedent(inspect.getsource(AgentClient.request))
-    assert "allow_launch" in src, "요청 경로에 자동 실행을 막을 길이 없습니다."
+    assert "allow_launch" in src, "요청 경로에 자동 실행을 차단할 길이 없습니다."
     ensure = textwrap.dedent(inspect.getsource(AgentClient._ensure_token))
-    assert "allow_launch" in ensure, "토큰 확보 경로에 자동 실행을 막을 길이 없습니다."
+    assert "allow_launch" in ensure, "토큰 확보 경로에 자동 실행을 차단할 길이 없습니다."
     beat = textwrap.dedent(inspect.getsource(AgentClient.heartbeat))
-    assert "allow_launch=False" in beat, "하트비트가 자동 실행을 막지 않습니다."
+    assert "allow_launch=False" in beat, "하트비트가 자동 실행을 차단하지 않습니다."
 
 
 def test_Ornel이_꺼져_있는_동안_로그를_도배하지_않는다():
@@ -93,4 +93,4 @@ def test_Ornel이_꺼져_있는_동안_로그를_도배하지_않는다():
     import textwrap
     src = textwrap.dedent(inspect.getsource(agent_cli.MCPServer._start_heartbeat))
     assert "except AgentClientError" in src, \
-        "Ornel이 꺼져 있는 정상 상황을 오류로 계속 찍습니다."
+        "Ornel이 꺼져 있는 정상 상황을 오류로 계속 캡처합니다."

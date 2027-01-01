@@ -11,7 +11,7 @@
 
 더 나쁜 것은 그 오류를 **따랐을 때**다. 시키는 대로 값을 넘기면 `${반복횟수}`가 넘긴
 숫자로 **굳어져** 회차마다 늘어나는 대기가 통째로 사라진다 - 오류를 따르면 조용히
-틀리게 되는 길이다. 값 담기(capture)에서 이미 한 번 겪은 일과 같은 모양이다.
+틀리게 되는 길이다. 변수에 값 저장(capture)에서 이미 한 번 겪은 일과 같은 모양이다.
 """
 import macro_core
 import script_format
@@ -53,7 +53,7 @@ def test_목록에_적힌_이름이_실제로_다_통한다():
 
 
 # ── AI 실행이 입력으로 요구하지 않는다 ──────────────────────────────────
-def _워크플로(expression):
+def _매크로(expression):
     return {
         "actions": {"a1": {"type": "single", "name": "클릭", "coords": [[1, 2]]}},
         "cycles": [{"name": "c", "actions": [
@@ -65,13 +65,13 @@ def _워크플로(expression):
 
 
 def test_AI_실행이_반복횟수를_입력으로_요구하지_않는다():
-    AgentRuntime._inject_inputs(_워크플로("${반복횟수} * 0.5"), {})
+    AgentRuntime._inject_inputs(_매크로("${반복횟수} * 0.5"), {})
 
 
 def test_AI_실행이_진짜_입력은_여전히_요구한다():
     """엔진이 넣어 주는 것만 빼야 한다 - 다 빼면 진짜 빠진 입력을 못 잡는다."""
     try:
-        AgentRuntime._inject_inputs(_워크플로("${대기초} * 0.5"), {})
+        AgentRuntime._inject_inputs(_매크로("${대기초} * 0.5"), {})
     except AgentRuntimeError as exc:
         assert "대기초" in str(exc), exc
     else:

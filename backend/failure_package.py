@@ -154,7 +154,8 @@ screenshot_masker = None
 def _write_images(folder, engine):
     """실패 당시 화면과 찾으려던 이미지. 엔진이 탐색에 실제로 쓴 것을 그대로 쓴다."""
     written = {"screenshot": None, "targets": []}
-    shot = getattr(engine, "_failure_screenshot", None)
+    from backend.recording_media import preview_open
+    shot = None if preview_open() else getattr(engine, "_failure_screenshot", None)
     if shot is not None:
         try:
             if screenshot_masker is not None:
@@ -232,7 +233,7 @@ def build(failure, *, engine, execution_log, data_dir, scrub=None):
 
 
 # ── 사람용 보고서 ────────────────────────────────────────────────────────────
-# JSON을 그대로 뿌리지 않는다. "어느 워크플로가, 어느 액션에서, 무엇을 하려다,
+# JSON을 그대로 뿌리지 않는다. "어느 매크로가, 어느 액션에서, 무엇을 하려다,
 # 왜" 실패했는지가 먼저 눈에 들어와야 하고, raw 로그와 예외는 뒤로 밀어둔다.
 
 _STYLE = """
@@ -297,9 +298,9 @@ def _dl(pairs):
 _REPAIR_STATES = {
     "proposed": ("제안만 함", "아직 적용되지 않았습니다", "pending"),
     "rehearsed": ("리허설함", "확인만 했고 적용되지 않았습니다", "pending"),
-    "applied": ("적용됨", "매크로가 실제로 바뀌었습니다", "done"),
+    "applied": ("적용됨", "매크로가 실제로 변경됐습니다", "done"),
     "cancelled": ("취소됨", "사용자가 적용하지 않았습니다", "pending"),
-    "reverted": ("되돌림", "적용했다가 이전 버전으로 되돌렸습니다", "pending"),
+    "reverted": ("되돌림", "적용했다가 이전 버전으로 복원했습니다", "pending"),
 }
 
 
@@ -316,10 +317,10 @@ def _repairs_html(repairs):
         label, meaning = tr(label), tr(meaning)
         when = datetime.fromtimestamp(item.get("at") or time.time()).strftime("%m-%d %H:%M")
         mode = tr("화면을 보며 수리" if item.get("mode") == "screen" else "저장된 자료로 분석")
-        pairs = [(tr("고친 곳"), item.get("target")), (tr("이유"), tr(item.get("reason"))),
+        pairs = [(tr("수정한 곳"), item.get("target")), (tr("이유"), tr(item.get("reason"))),
                  (tr("지금"), item.get("before")), (tr("제안"), item.get("after")),
                  (tr("리허설"), tr("완료") if item.get("rehearsal") else None),
-                 (tr("되돌릴 버전"), item.get("version_id"))]
+                 (tr("복원할 버전"), item.get("version_id"))]
         rows.append(
             f'<div class="repair-item {kind}">'
             f'<div class="repair-head"><b>{_e(label)}</b>'
@@ -404,14 +405,14 @@ def _render_report(payload):
         (tr('소스 리비전'), env.get('source_revision')),
         (tr('화면'), tr(env.get('display_summary'))),
         (tr('DPI 인식'), tr(env.get('dpi_awareness'))),
-        (tr('묶인 창 영역'), env.get('bound_window_rect')),
+        (tr('연결된 창 영역'), env.get('bound_window_rect')),
         (tr('매크로 구성'), tr(f"액션 {summary.get('action_count', 0)}개"
                              f" · 사이클 {summary.get('cycle_count', 0)}개"
                              f" · 조건 {summary.get('condition_count', 0)}개"))])}
   {('<details><summary>' + h('기술 정보') + '</summary><pre>' + _e(tech) + '</pre></details>') if tech else ''}
 </div>
 
-<footer>{h('이 보고서는 인터넷 없이 열립니다. 폴더를 통째로 옮겨도 그대로 볼 수 있습니다.')}
- {h('같은 폴더의 failure.json에 기계가 읽을 수 있는 같은 내용이 들어 있습니다.').replace('failure.json', '<code>failure.json</code>')}</footer>
+<footer>{h('이 보고서는 인터넷 없이 열립니다. 폴더 전체를 이동해도 그대로 볼 수 있습니다.')}
+ {h('같은 폴더의 failure.json에 같은 내용이 JSON 형식으로 저장되어 있습니다.').replace('failure.json', '<code>failure.json</code>')}</footer>
 </main></body></html>
 """

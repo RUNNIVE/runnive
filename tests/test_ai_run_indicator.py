@@ -65,7 +65,7 @@ def test_AI가_화면을_보면_기록하고_알림을_남긴다(monkeypatch):
     assert statuses == ["👁 연결된 AI가 화면을 봤습니다(모든 모니터)"]
     assert "모든 모니터" in server._overlay_notice_now()["text"]
     server._note_ai_screen_look({"x": 0, "y": 0, "width": 10, "height": 10})
-    assert "고른 영역" in statuses[-1]
+    assert "선택한 영역" in statuses[-1]
     monkeypatch.setitem(server._AI_LOOK_NOTICE, "until", 0.0)
     assert server._overlay_notice_now() is None
 

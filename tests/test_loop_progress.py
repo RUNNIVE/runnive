@@ -33,7 +33,7 @@ def test_몇_번째인지와_남은_시간을_낸다():
 def test_이어_간_자리부터_잰다():
     now = {"t": 50.0}
     eng = _engine(now)
-    eng._loop_progress_now = {"done": 500, "total": 1000, "t0": 50.0, "n0": 500, "unit": "바퀴"}
+    eng._loop_progress_now = {"done": 500, "total": 1000, "t0": 50.0, "n0": 500, "unit": "회차"}
     assert eng._loop_progress_view()["eta_seconds"] is None
     now["t"] = 60.0
     eng._loop_progress_now["done"] = 510

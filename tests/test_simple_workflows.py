@@ -26,9 +26,9 @@ def _image_task_steps():
         },
         {
             "do": "wait_for_text", "name": "입력창준비",
-            "text": "ChatGPT에게 물어보세요", "timeout_seconds": 30,
+            "text": "ChatGPT에게 질문하세요", "timeout_seconds": 30,
         },
-        {"do": "click_text", "text": "ChatGPT에게 물어보세요"},
+        {"do": "click_text", "text": "ChatGPT에게 질문하세요"},
         {"do": "type", "file": "${프롬프트파일}", "wait_after": 0.5},
         {"do": "key", "key": "enter"},
         {
@@ -89,7 +89,7 @@ def test_간단단계가_좌표없는_이미지생성_ams로_저장된다():
         assert result["validated"] is True and result["guide_calls_required"] == 0
         assert result["quality"]["uses_fixed_coordinates"] is False
         source = store.get_source(result["id"])["script"]
-        assert 'find_click "\'ChatGPT에게 물어보세요\' 클릭" text' in source
+        assert 'find_click "\'ChatGPT에게 질문하세요\' 클릭" text' in source
         assert 'paste "파일 내용 붙여넣기" file "${프롬프트파일}"' in source
         assert " at (" not in source
         assert "preserve=" not in source and len(source.encode("utf-8")) < 2000
@@ -136,7 +136,7 @@ def test_간단단계에서_쓰는_입력을_메타데이터가_선택값으로_
 
 
 def test_숫자변수의_실행입력을_문자열형으로_선언해_연산실패를_숨기지_않는다():
-    """간단 워크플로의 variables는 숫자 전용이다. 같은 이름을 string 입력으로
+    """간단 매크로의 variables는 숫자 전용이다. 같은 이름을 string 입력으로
     덮으면 `+ 1`이 실행되지 않는데도 런타임은 completed와 원래 문자열을 돌려줬다."""
     with tempfile.TemporaryDirectory() as folder:
         try:
@@ -166,7 +166,7 @@ def test_메타데이터에만_적은_미사용입력은_실행직전에_뒤늦�
                     "안쓰는값": {"type": "string", "required": True},
                 }},
             )
-            raise AssertionError("실행 단계가 쓰지 않는 입력 계약이 정상 저장됨")
+            raise AssertionError("실행 단계가 사용하지 않는 입력 계약이 정상 저장됨")
         except WorkflowStoreError as exc:
             assert exc.code == "invalid_simple_workflow"
             assert any(
@@ -234,7 +234,7 @@ def test_실행액션이_아닌_단계의_공통옵션을_조용히_버리지_�
 
 def test_간단단계의_실행불가능한_시간조건은_저장전에_거부한다():
     """엔진은 25:61:00이나 날짜 없는 once를 목표 시각 None으로 해석한다.
-    문법 검증만 통과시키면 워크플로는 저장되지만 조건은 영원히 참이 되지 않는다."""
+    문법 검증만 통과시키면 매크로는 저장되지만 조건은 영원히 참이 되지 않는다."""
     bad_conditions = [
         {"type": "time", "mode": "daily", "time": "25:61:00"},
         {"type": "time", "mode": "once", "time": "09:00:00"},
@@ -298,7 +298,7 @@ def test_단계와_메타데이터의_성공조건을_함께_쓰면_둘다_남�
         assert compiled["metadata"]["success_conditions"] == ["메타 성공", "단계 성공"]
 
 
-def test_간단워크플로의_잘못된_성공조건은_파일을_만들기전에_거부한다():
+def test_간단매크로의_잘못된_성공조건은_파일을_만들기전에_거부한다():
     """성공 조건 검증을 .ams 저장 뒤에 하면 호출은 실패했는데 파일만 남는다.
     같은 이름으로 고쳐 다시 저장하려는 사용자는 workflow_exists에 한 번 더 막힌다."""
     cases = [
@@ -361,7 +361,7 @@ def test_공백만_다른_변수와_입력_이름은_한쪽을_덮어쓰지_않�
                     f"이름 충돌 {index}", case["steps"],
                     variables=case["variables"], inputs=case["inputs"],
                 )
-                raise AssertionError("정규화 뒤 같은 이름이 된 값 하나가 조용히 덮어써짐")
+                raise AssertionError("정규화 뒤 같은 이름이 된 값 하나가 알림 없이 덮어써짐")
             except SimpleWorkflowCompileError as exc:
                 assert any(item["path"] == case["path"] for item in exc.errors), exc.errors
 
@@ -378,13 +378,13 @@ def test_간단단계의_NaN_변수값은_저장되었다가_영원히_거짓이
             try:
                 _store(folder).save_simple(
                     f"NaN 변수 {index}", steps, variables={"횟수": 0})
-                assert False, "NaN 비교값이 워크플로에 저장됨"
+                assert False, "NaN 비교값이 매크로에 저장됨"
             except WorkflowStoreError as exc:
                 assert exc.code == "invalid_simple_workflow"
                 assert any(item["path"].endswith(".value") for item in exc.details)
 
 
-def test_간단워크플로는_불리언을_숫자변수_1과_0으로_바꾸지_않는다():
+def test_간단매크로는_불리언을_숫자변수_1과_0으로_바꾸지_않는다():
     """JSON true/false는 Python에서 int처럼 계산되지만 사용자가 숫자 1/0을
     요청한 것은 아니다. 초기값·수정값·비교값 어느 경로에서도 뜻을 바꾸면 안 된다."""
     cases = (
@@ -578,7 +578,7 @@ def test_simple_workflow_default_inputs_support_no_input_rehearsal():
         }
 
 
-def test_간단워크플로는_실행할수없는_입력기본값을_저장하지_않는다():
+def test_간단매크로는_실행할수없는_입력기본값을_저장하지_않는다():
     """기본값은 무입력 재실행을 위한 값인데 선언 타입이나 enum과 다르면 저장은
     성공하고 첫 실행에서만 invalid_input으로 깨졌다. 저장 시점에 같은 계약을 적용한다."""
     cases = [
@@ -606,7 +606,7 @@ def test_간단워크플로는_실행할수없는_입력기본값을_저장하�
                 ), exc.details
 
 
-def test_간단워크플로는_만들수없는_결과계약을_정상저장하지_않는다():
+def test_간단매크로는_만들수없는_결과계약을_정상저장하지_않는다():
     """출력 계약은 실행이 끝난 뒤 AI가 받을 값이다. 없는 변수나 지원하지 않는 source를
     저장하면 실제 동작은 끝나도 전체 실행이 실패하므로 저장할 때 정확히 알려야 한다."""
     cases = [
@@ -651,7 +651,7 @@ def test_simple_workflow_reports_option_and_container_errors_together():
             } <= paths
 
 
-def test_간단워크플로는_서로다른_의미의_필드를_함께받아_하나를_버리지_않는다():
+def test_간단매크로는_서로다른_의미의_필드를_함께받아_하나를_버리지_않는다():
     """AI가 선택 필드를 둘 다 보내도 저장은 성공했지만 type은 text를 버리고,
     repeat는 count를 버렸다. 어느 쪽이 의도인지 알 수 없으므로 정확히 되물어야 한다."""
     cases = [
@@ -685,7 +685,7 @@ def test_간단워크플로는_서로다른_의미의_필드를_함께받아_하
         assert accepted == [], f"서로 충돌하는 필드가 정상 저장됨: {accepted}"
 
 
-def test_간단워크플로는_단수와_복수_대상중_하나를_조용히_버리지_않는다():
+def test_간단매크로는_단수와_복수_대상중_하나를_조용히_버리지_않는다():
     """단수형과 복수형 값이 다르면 어느 쪽이 의도인지 알 수 없다."""
     with tempfile.TemporaryDirectory() as folder:
         for filename in ("첫째.png", "둘째.png"):
@@ -715,7 +715,7 @@ def test_간단워크플로는_단수와_복수_대상중_하나를_조용히_�
         assert accepted == [], f"대상이나 영역 하나를 버린 채 정상 저장됨: {accepted}"
 
 
-def test_간단워크플로의_null_별칭은_지정하지_않은_것으로_본다():
+def test_간단매크로의_null_별칭은_지정하지_않은_것으로_본다():
     """선택형 스키마를 직렬화하는 클라이언트는 쓰지 않은 별칭을 null로 보낼 수 있다."""
     steps = [{
         "do": "click_text",
@@ -743,7 +743,7 @@ def test_simple_workflow_cannot_downgrade_shell_confirmation():
         assert store.metadata_for(result["id"])["safety"] == "confirmation_required"
 
 
-def test_간단워크플로_셸명령은_따옴표를_쪼개지_않고_명령액션으로_보존한다():
+def test_간단매크로_셸명령은_따옴표를_쪼개지_않고_명령액션으로_보존한다():
     """launch 인자 문자열로 우회하면 Windows shlex가 따옴표 든 PowerShell 명령을
     여러 인자로 쪼갠다. 전용 명령 액션은 원문을 한 argv로 전달한다."""
     with tempfile.TemporaryDirectory() as folder:
@@ -766,7 +766,7 @@ def test_간단워크플로_셸명령은_따옴표를_쪼개지_않고_명령액
         assert restored["on_error"] == "stop"
 
 
-def test_간단워크플로_셸명령실패를_전체성공으로_숨기지_않는다():
+def test_간단매크로_셸명령실패를_전체성공으로_숨기지_않는다():
     """간단 단계에는 on_error 선택지가 없다. 컴파일러가 엔진 기본 continue를 쓰면
     명령이 실패해도 뒤 단계가 실행되고 AI에는 전체 작업 완료로 보고된다."""
     with tempfile.TemporaryDirectory() as folder:
@@ -806,7 +806,7 @@ def test_simple_workflow_set_variable_supports_arithmetic_expression():
         assert step["var_edit_expression"] == "(${위력} * 100) / max(${에너지}, 1)"
 
 
-def test_간단워크플로_수식의_없는변수는_실행중_조용히_무시되기전에_거부한다():
+def test_간단매크로_수식의_없는변수는_실행중_조용히_무시되기전에_거부한다():
     """일반 식별자 변수명은 input 참조 수집에도 잡히지 않는다. 오타가 든 수식을
     저장하면 엔진은 값을 바꾸지 않고 다음 단계로 진행해 전체 성공처럼 보였다."""
     with tempfile.TemporaryDirectory() as folder:
@@ -838,9 +838,9 @@ def test_간단워크플로_수식의_없는변수는_실행중_조용히_무시
         assert valid["data"]["cycles"][0]["actions"][0]["var_edit_operator"] == "expr"
 
 
-def test_간단워크플로의_내부변수수식은_AI실행에서_외부입력을_요구하지_않는다():
+def test_간단매크로의_내부변수수식은_AI실행에서_외부입력을_요구하지_않는다():
     """`${변수}`는 엔진 변수 수식 문법이기도 하다. 이를 모두 외부 input으로 세면
-    앱에서 정상인 워크플로가 AI 실행에서 missing_inputs로 시작조차 못 한다."""
+    앱에서 정상인 매크로가 AI 실행에서 missing_inputs로 시작조차 못 한다."""
     with tempfile.TemporaryDirectory() as folder:
         store = _store(folder)
         saved = store.save_simple(
@@ -862,7 +862,7 @@ def test_간단워크플로의_내부변수수식은_AI실행에서_외부입력
         assert done["output_variables"]["효율"] == 300
 
 
-def test_간단워크플로_변수참조의_안쪽공백이_가짜외부입력을_만들지_않는다():
+def test_간단매크로_변수참조의_안쪽공백이_가짜외부입력을_만들지_않는다():
     """엔진은 `${ 횟수 }`를 `${횟수}`와 같은 내부 변수로 읽는다. 컴파일러만
     공백까지 이름으로 세면 저장된 입력 계약에 존재하지 않는 필수값이 생긴다."""
     with tempfile.TemporaryDirectory() as folder:
@@ -1056,7 +1056,7 @@ def test_simple_workflow_runs_a_no_input_rehearsal_without_desktop_actions():
         assert state["mode"] == "rehearsal"
 
 
-def test_간단워크플로는_공백뿐인_OCR대상을_저장하지_않는다():
+def test_간단매크로는_공백뿐인_OCR대상을_저장하지_않는다():
     """공백 대상은 엔진에서 공백 제거 후 빈 문자열이 된다. 빈 문자열은 모든 OCR
     결과에 포함되므로 조건이 화면과 무관하게 참이 될 수 있다."""
     with tempfile.TemporaryDirectory() as folder:
@@ -1071,9 +1071,9 @@ def test_간단워크플로는_공백뿐인_OCR대상을_저장하지_않는다(
                 assert any(error["path"].endswith(".text") for error in exc.errors), exc.errors
 
 
-def test_간단워크플로는_빈_붙여넣기를_실행동작으로_성공저장하지_않는다():
+def test_간단매크로는_빈_붙여넣기를_실행동작으로_성공저장하지_않는다():
     """빈 text/file은 실행 때 아무 내용도 입력하지 않는데도 붙여넣기 액션으로
-    저장되어 전체 워크플로가 성공한 것처럼 끝났다."""
+    저장되어 전체 매크로가 성공한 것처럼 끝났다."""
     with tempfile.TemporaryDirectory() as folder:
         for field, value in (("text", ""), ("file", ""), ("file", "  ")):
             try:
@@ -1087,7 +1087,7 @@ def test_간단워크플로는_빈_붙여넣기를_실행동작으로_성공저�
                 ), exc.errors
 
 
-def test_간단워크플로는_좌표를_불리언이나_소수로_조용히_바꾸지_않는다():
+def test_간단매크로는_좌표를_불리언이나_소수로_조용히_바꾸지_않는다():
     """중첩 steps는 REST에서 자유 형식 객체라 true와 소수도 들어올 수 있다.
     int()로 바꾸면 각각 1과 버림값이 되어 AI가 요청하지 않은 곳을 클릭한다."""
     with tempfile.TemporaryDirectory() as folder:
@@ -1102,7 +1102,7 @@ def test_간단워크플로는_좌표를_불리언이나_소수로_조용히_바
                     {"do": "click", "at": point},
                     {"do": "key", "key": "enter"},
                 ])
-                raise AssertionError(f"좌표가 정수로 조용히 바뀌어 저장됨: {point!r}")
+                raise AssertionError(f"좌표가 정수로 알림 없이 변경돼 저장됨: {point!r}")
             except SimpleWorkflowCompileError as exc:
                 assert any(error["path"] == expected_path for error in exc.errors), exc.errors
 
@@ -1117,7 +1117,7 @@ def test_간단워크플로는_좌표를_불리언이나_소수로_조용히_바
 
 def test_빈_이미지파일이_있는_단계를_조용히_삭제하지_않는다():
     """빈 파일의 base64는 빈 문자열이라 거짓값이다. 다른 정상 단계가 함께 있으면
-    이미지 단계만 빠진 워크플로가 성공으로 저장되어 사용자의 의도와 달라졌다."""
+    이미지 단계만 빠진 매크로가 성공으로 저장되어 사용자의 의도와 달라졌다."""
     with tempfile.TemporaryDirectory() as folder:
         with open(os.path.join(folder, "empty.png"), "wb") as handle:
             handle.write(b"")
@@ -1126,7 +1126,7 @@ def test_빈_이미지파일이_있는_단계를_조용히_삭제하지_않는�
                 {"do": "click_image", "image": "empty.png"},
                 {"do": "key", "key": "enter"},
             ])
-            raise AssertionError("빈 이미지 단계가 조용히 삭제된 채 저장됨")
+            raise AssertionError("빈 이미지 단계가 알림 없이 삭제된 채 저장됨")
         except SimpleWorkflowCompileError as exc:
             assert any(
                 error["path"] == "steps[0].image[0]" and "비어" in error["message"]
@@ -1134,7 +1134,7 @@ def test_빈_이미지파일이_있는_단계를_조용히_삭제하지_않는�
             ), exc.errors
 
 
-def test_json_확장자를_붙인_워크플로_표시이름에_점이_남지_않는다():
+def test_json_확장자를_붙인_매크로_표시이름에_점이_남지_않는다():
     """'.ams'와 달리 '.json'은 다섯 글자다. 네 글자만 자르면 UI 표시 이름이
     '업무.'가 되어 저장 파일 이름과 메타데이터 이름이 조용히 달라진다."""
     with tempfile.TemporaryDirectory() as folder:
@@ -1143,9 +1143,9 @@ def test_json_확장자를_붙인_워크플로_표시이름에_점이_남지_않
         assert compiled["metadata"]["name"] == "업무"
 
 
-def test_간단워크플로의_연속대기는_앞선_대기시간을_덮어쓰지_않는다():
+def test_간단매크로의_연속대기는_앞선_대기시간을_덮어쓰지_않는다():
     """wait는 순차 단계다. wait_after 뒤에 wait 두 개를 적었는데 마지막 값만
-    남으면 6.25초를 기다리라는 정상 워크플로가 3초 만에 다음 동작으로 넘어간다."""
+    남으면 6.25초를 기다리라는 정상 매크로가 3초 만에 다음 동작으로 넘어간다."""
     with tempfile.TemporaryDirectory() as folder:
         compiled = SimpleWorkflowCompiler(folder).compile("연속 대기", [
             {"do": "click", "at": [10, 20], "wait_after": 1.25},
@@ -1159,7 +1159,7 @@ def test_간단워크플로의_연속대기는_앞선_대기시간을_덮어쓰�
 def test_간단_browser_단계는_못하면_멈추는_것이_기본이다():
     """click_text·shell처럼 **빗나가면 멈춘다.** 엔진 기본값(계속)을 따르면 '주문 확정'
     클릭이 빗나가도 다음 단계로 가고, AI에게는 실행이 completed로 보고됐다(실측).
-    Trace에서 만든 워크플로가 바로 이 단계를 쓴다."""
+    Trace에서 만든 매크로가 바로 이 단계를 쓴다."""
     with tempfile.TemporaryDirectory() as root:
         compiled = SimpleWorkflowCompiler(root).compile("주문", [
             {"do": "browser", "op": "click", "by": "role", "role": "button",

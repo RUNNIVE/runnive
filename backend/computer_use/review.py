@@ -29,7 +29,7 @@ import sys
 from typing import Any, Dict, List, Optional, Tuple
 
 from .. import trace_conversion as tc
-from . import bridge
+from . import bridge, outside, reask
 from .analysis import contains_value, norm
 from .labels import step_label, step_detail, scrub
 
@@ -51,27 +51,23 @@ class ReviewError(ValueError):
         self.code = code
 
 
-def command_sha(command: str) -> str:
-    return tc._digest(command)
-
-
 # ---------------------------------------------------------------- 고르기
 def choose(tasks: List[dict], select: Dict[str, Any]) -> Dict[str, Any]:
     flat = [(t, s) for t in tasks for s in t["steps"]]
     if select.get("task_id"):
         rows = [(t, s) for t, s in flat if t["id"] == select["task_id"]]
         if not rows:
-            raise ReviewError("task_missing", "작업을 찾지 못했습니다(기록이 다시 나뉘었을 수 있습니다).")
+            raise ReviewError("task_missing", "작업을 찾지 못했습니다(기록이 다시 분리되었을 수 있습니다).")
     else:
         ids = [s["id"] for _t, s in flat]
         try:
             a, b = ids.index(select.get("from")), ids.index(select.get("to"))
         except ValueError:
-            raise ReviewError("step_missing", "고른 단계를 찾지 못했습니다.") from None
+            raise ReviewError("step_missing", "선택한 단계를 찾지 못했습니다.") from None
         a, b = min(a, b), max(a, b)
         rows = flat[a:b + 1]
         if len({t["turn_id"] for t, _s in rows}) != 1:
-            raise ReviewError("cross_turn", "한 요청 안의 단계만 함께 고를 수 있습니다.")
+            raise ReviewError("cross_turn", "한 요청 안의 단계만 함께 선택할 수 있습니다.")
     chosen, excluded = [], []
     for task, step in rows:
         if step["role"] in ("act", "external", "human"):
@@ -79,9 +75,10 @@ def choose(tasks: List[dict], select: Dict[str, Any]) -> Dict[str, Any]:
         elif step["role"] == "failed":
             excluded.append({"id": step["id"], "label": step_label(step), "reason": "failed"})
     if not any(s["role"] in ("act", "external") for _t, s in chosen):
-        raise ReviewError("nothing_to_convert", "고른 범위에 옮길 실행 단계가 없습니다.")
+        raise ReviewError("nothing_to_convert", "선택한 범위에 변환할 실행 단계가 없습니다.")
     return {"rows": rows, "chosen": chosen, "excluded": excluded,
             "task_ids": list(dict.fromkeys(t["id"] for t, _s in rows)),
+            "retried": sum(1 for _t, s in rows if s["role"] == "retry"),
             "folded": sum(1 for _t, s in rows if s["role"] not in ("act", "external", "human", "failed"))}
 
 
@@ -233,10 +230,10 @@ def signals(rows: List[Tuple[dict, dict]], chosen_ids: set, ir=None) -> Dict[str
                               "text": f"반복 ×{rep['count']} 중 회차마다 값이 다릅니다 - 실행 입력으로 받을지 정하세요."})
             words = " ".join(e.get("description") or "" for e in step["events"])
             if _VERBS.search(words):
-                found.append({"code": "J3", "kind": "debug", "text": "AI 동작 설명에 '고르기·찾기' 낱말이 있습니다."})
+                found.append({"code": "J3", "kind": "debug", "text": "AI 동작 설명에 '선택·찾기' 단어가 있습니다."})
             if _screen_value(ir, step):
                 found.append({"code": "J4", "kind": "dynamic",
-                              "text": "넣은 값이 바로 앞 화면에 보였던 글자입니다 - 실행할 때마다 화면에서 가져와야 할 수 있습니다."})
+                              "text": "추가한 값이 바로 앞 화면에 보였던 텍스트입니다 - 실행할 때마다 화면에서 가져와야 할 수 있습니다."})
         if found:
             out[step["id"]] = found
         since_core = []
@@ -248,8 +245,8 @@ def unconvertible_open(result: Dict[str, Any]) -> List[str]:
     return [v["id"] for v in result["steps"] if "unconvertible" in v["needs"] and not v["decision"]]
 
 
-SCRIPT_NOTE = ("AI가 페이지 스크립트로 한 일 {n}개는 옮기지 않습니다. 스크립트가 페이지를 바꿨다면(값 넣기·버튼 누르기 등) "
-               "만든 매크로가 그 뒤 단계에서 멈출 수 있습니다 - 리허설로 확인하세요.")
+SCRIPT_NOTE = ("AI가 페이지 스크립트로 한 일 {n}개는 변환하지 않습니다. 스크립트가 페이지를 변경했다면(값 입력·버튼 누르기 등) "
+               "만든 매크로가 그 뒤 단계에서 정지할 수 있습니다 - 리허설로 확인하세요.")
 
 
 # ---------------------------------------------------------------- 결정 펼치기
@@ -280,6 +277,12 @@ def expand(chosen: List[Tuple[dict, dict]], decisions: Dict[str, dict], needs_ac
             for e in events:
                 put(e["native_id"], drop=True)
             continue
+        if d.get("reask"):
+            # AI에게 다시 시키기: 단계 전체가 ai_task 하나가 된다 - 첫 동작 자리에 놓고 나머지는 뺀다.
+            put(events[0]["native_id"], use="reask", reask=dict(d["reask"]))
+            for e in events[1:]:
+                put(e["native_id"], drop=True)
+            continue
         if d.get("judge") and d["judge"].get("as") in ("agent", "human"):
             put(events[0]["native_id"], judge=dict(d["judge"]))
         if d.get("check_file"):
@@ -308,7 +311,16 @@ def expand(chosen: List[Tuple[dict, dict]], decisions: Dict[str, dict], needs_ac
             target = next((e for e in events if e.get("element")), events[0])
             put(target["native_id"], start_url=str(d["start_url"]))
         if d.get("shell"):
-            put(events[0]["native_id"], use="shell", command_sha=str(d["shell"]))
+            # 이어진 명령·파일 고치기는 단계 하나다. 사람이 본 것(지문)과 지금 것이 같을 때만 모두 옮긴다.
+            todo = outside.events_of(step)
+            same = bool(todo) and outside.step_digest(todo) == str(d["shell"])
+            for e in todo:
+                put(e["native_id"], use="shell", command_sha=outside.digest(e) if same else "changed")
+            if d.get("rest") == "drop":
+                done = {e["native_id"] for e in todo}
+                for e in events:
+                    if e["native_id"] not in done:
+                        put(e["native_id"], drop=True)
         if d.get("confirm_text"):
             text = next((t for t in (confirms or {}).get(step["id"], []) if confirm_id(t) == d["confirm_text"]), None)
             target = next((e for e in events if e.get("element")), None)
@@ -321,6 +333,26 @@ def expand(chosen: List[Tuple[dict, dict]], decisions: Dict[str, dict], needs_ac
     return out
 
 
+def step_mark(step: dict) -> str:
+    """이 결정을 고를 때 본 단계인가 - 동작의 종류·대상만으로 만든 지문(입력한 글·명령은 넣지 않는다)."""
+    def spot(e):
+        return [e.get("target_name"), e.get("element"), e.get("ax"), *([p.get("x"), p.get("y")] for p in (e.get("point"), e.get("point2")) if p)]
+    rows = [[e["kind"], e.get("button"), e.get("count"), e.get("keys"), e.get("url"), spot(e)] for e in _action_events(step)]
+    return hashlib.sha256(json.dumps([step["role"] == "human", rows], ensure_ascii=False, default=str).encode()).hexdigest()[:12]
+
+
+def stale_decisions(holder: dict, decisions: Dict[str, dict]) -> set:
+    """기록을 읽는 방법이 바뀌어 다른 동작을 가리키게 된 결정. 단계 번호(호출#순번)는 앞 동작 수가 달라지면 밀린다."""
+    steps = {s["id"]: s for t in holder["tasks"] for s in t["steps"]}
+
+    def old(step_id, d):
+        step = steps.get(step_id)
+        if step is None:
+            return True
+        return bool(d.get("of")) and d["of"] != step_mark(step)      # 지문이 없던 때의 결정은 library.open_record가 판을 보고 표시한다
+    return {k for k, d in decisions.items() if old(k, d)}
+
+
 # ---------------------------------------------------------------- 분석
 def analyze(holder: dict, select: Dict[str, Any], promote: Dict[str, Any], *, desktop=None,
             default_calibration=None) -> Dict[str, Any]:
@@ -330,6 +362,8 @@ def analyze(holder: dict, select: Dict[str, Any], promote: Dict[str, Any], *, de
     chosen_ids = {s["id"] for _t, s in chosen}
     sig = signals(picked["rows"], chosen_ids, holder["ir"])
     decisions = promote.get("decisions") or {}
+    stale = stale_decisions(holder, decisions)
+    decisions = {k: {n: v for n, v in d.items() if n != "of"} for k, d in decisions.items() if k not in stale}
     secret_steps = [s["id"] for _t, s in chosen if s.get("value_source") == "secret_like"]
     multi = any(e["kind"] == "display.switch" for e in holder["ir"].events)
     ir02 = bridge.to_conversion_ir([s for _t, s in chosen], provider=holder["ir"].provider, desktop=desktop,
@@ -337,11 +371,10 @@ def analyze(holder: dict, select: Dict[str, Any], promote: Dict[str, Any], *, de
                                    window_titles=promote.get("window_titles"))
     apps = [e["target"]["window"]["app"] or e["target"]["window"]["title"] for e in ir02["events"]
             if (e.get("target") or {}).get("window")]
-    app_key = _app_key(chosen)
-    calibration = (promote.get("calibration") or {}).get(app_key) or default_calibration
+    calibrations = promote.get("calibration") or {}
     errors: Dict[str, str] = {}
     confirms = confirm_candidates(holder["ir"], picked["rows"], holder.get("values") or [])
-    conv, decided = _convert(ir02, chosen, decisions, calibration, errors, confirms)
+    conv, decided = _convert(ir02, chosen, decisions, (default_calibration, calibrations), errors, confirms)
     rows_by_event = {}
     for row in conv["actions"]:
         rows_by_event.setdefault(row["event"], row)
@@ -354,12 +387,15 @@ def analyze(holder: dict, select: Dict[str, Any], promote: Dict[str, Any], *, de
         view = _step_view(step, rows_by_event, sig.get(step["id"]), decisions.get(step["id"]) or {},
                           errors.get(step["id"]), holder.get("values") or [],
                           needs_start=step["id"] == start_step and not continues,
+                          measured=bool(calibrations.get(_app_key([(task, step)]))),
                           start_choice=step["id"] == start_step)
         if confirms.get(step["id"]) and view["how"] == "browser_locator":
             # 화면 글자는 응답에만(메모리) - 결정에는 지문(id)만 저장한다
             view["confirm"] = [{"id": confirm_id(t), "text": t} for t in confirms[step["id"]]]
         steps_view.append(view)
         blocking += int(view["blocking"])
+    # 창 크기를 재야 할 앱: 위치를 아직 맞추지 않은 단계가 있는 첫 앱. 없으면 처음 쓴 앱.
+    app_key = next((v["window_app"] for v in steps_view if v["why"] == "window_guess"), None) or _app_key(chosen)
     inputs = _inputs_view(conv, chosen, decisions)
     ready = conv["ready"] and blocking == 0 and not errors
     counts = {k: sum(1 for v in steps_view if v["status"] == k) for k in ("confirmed", "review", "unconvertible", "removed")}
@@ -370,7 +406,9 @@ def analyze(holder: dict, select: Dict[str, Any], promote: Dict[str, Any], *, de
     counts["hint"] = sum(1 for v in steps_view if any(x["kind"] == "hint" for x in v["signals"]))
     return {
         "select": select, "task_ids": picked["task_ids"], "steps": steps_view, "excluded": picked["excluded"],
-        "folded": picked["folded"], "counts": counts, "remaining": blocking, "ready": ready,
+        "folded": picked["folded"], "retried": picked["retried"], "stale": len(stale), "counts": counts, "remaining": blocking, "ready": ready,
+        # 매크로에 들어갈 수 있는 단계 수(변환 불가·빠진 단계 말고). 0이면 화면이 '이 작업으로는 만들 수 없다'고 바로 말한다.
+        "usable": sum(1 for v in steps_view if v["status"] in ("confirmed", "review")),
         # 남은 결정이 없는데도 저장할 수 없는 까닭(예: 모두 빼서 옮길 단계가 없음)
         "blocked_reason": None if ready or blocking else next(
             (b["reason"] for b in conv["blockers"] if b.get("status") == "empty"),
@@ -378,9 +416,10 @@ def analyze(holder: dict, select: Dict[str, Any], promote: Dict[str, Any], *, de
         "inputs": inputs, "warnings": conv["warnings"][:20], "quality": _public_quality(conv["quality"]),
         "continues_page": continues,
         # AI가 페이지 안 코드(스크립트)로 한 일 - 재생할 수 없어 옮기지 않는다. 화면을 바꿨을 수 있으니 알린다.
-        "script_skipped": sum(1 for _t, s in picked["rows"] for e in s.get("events") or [] if e.get("op") == "script"),
-        "calibration": {"app": app_key, "source": "measured" if (promote.get("calibration") or {}).get(app_key)
-                        else ("default" if calibration else None), "needed": bool(apps)},
+        "script_skipped": sum(1 for _t, s in picked["rows"] for e in s.get("events") or []
+                              if e.get("op") == "script" and e.get("cls") != "context"),      # 셸 명령은 페이지 스크립트가 아니다
+        "calibration": {"app": app_key, "source": "measured" if calibrations.get(app_key)
+                        else ("default" if default_calibration else None), "needed": bool(apps)},
         "windows": _windows(chosen, promote), "conversion": conv, "errors": errors,
         "versions": {"review": REVIEW_VERSION, "bridge": bridge.BRIDGE_VERSION, "converter": tc.CONVERTER_VERSION},
     }
@@ -391,7 +430,7 @@ def _convert(ir02, chosen, decisions, calibration, errors, confirms=None):
     (변환기는 쓰지 않은 결정을 오류로 본다)."""
     def run(needs_accept):
         dec = expand(chosen, decisions, needs_accept, confirms)
-        return tc.convert(ir02, dec, window_calibration=calibration, secret_mode="input")
+        return tc.convert(ir02, dec, window_calibration=calibration[0], secret_mode="input", app_calibrations=calibration[1])
 
     try:
         first = run(None)
@@ -410,7 +449,8 @@ def _blame(ir02, chosen, decisions, calibration, exc, confirms=None) -> str:
     for step_id in decisions:
         trial = {k: v for k, v in decisions.items() if k != step_id}
         try:
-            tc.convert(ir02, expand(chosen, trial, None, confirms), window_calibration=calibration, secret_mode="input")
+            tc.convert(ir02, expand(chosen, trial, None, confirms), window_calibration=calibration[0], secret_mode="input",
+                       app_calibrations=calibration[1])
             return step_id
         except tc.TraceConversionError:
             continue
@@ -445,14 +485,14 @@ def _status_of(step, rows_by_event) -> Tuple[str, List[dict]]:
 # 앱 안 브라우저 요소 번호(ref)를 풀었나 - 검토에서 '왜 브라우저 동작으로 옮겼나/못 옮겼나'를 보이는 글.
 _REF_NOTE = {
     "resolved": "같은 탭·같은 페이지에서 AI가 읽은 화면 구조로 확인한 대상입니다.",
-    "stale": "페이지가 바뀐 뒤의 옛 요소 번호라 대상을 확인할 수 없습니다.",
-    "no_observation": "이 요소 번호를 보여 준 화면 읽기가 동작 앞에 없습니다.",
+    "stale": "페이지가 변경된 뒤의 옛 요소 번호라 대상을 확인할 수 없습니다.",
+    "no_observation": "이 요소 번호를 표시한 화면 읽기가 동작 앞에 없습니다.",
     "no_context": "어느 탭에서 한 동작인지 증명할 수 없습니다.",
     "ambiguous": "같은 번호가 다른 요소로도 보여 대상을 정할 수 없습니다.",
     "action_failed": "AI의 이 동작은 실패했거나 실행되지 않았습니다.",
 }
-_REF_WEAK = "대상에 쓸 이름이 없습니다(이름 없음·잘린 이름·입력칸 이름은 값일 수 있어 쓰지 않음)."
-_PANE_NOTE = "앱 안 브라우저의 좌표·키·이동·포커스 입력은 브라우저 대상 근거가 없어 옮기지 않습니다."
+_REF_WEAK = "대상에 사용할 이름이 없습니다(이름 없음·잘린 이름·입력란 이름은 값일 수 있어 사용하지 않음)."
+_PANE_NOTE = "앱 안 브라우저의 좌표·키·이동·포커스 입력은 브라우저 대상 근거가 없어 변환하지 않습니다."
 
 
 def _ref_view(step) -> Tuple[List[Dict[str, Any]], List[str]]:
@@ -472,14 +512,57 @@ def _ref_view(step) -> Tuple[List[Dict[str, Any]], List[str]]:
     return refs, list(dict.fromkeys(notes))
 
 
+# 변환기(trace_conversion)의 까닭 글 → 화면 문장의 갈래. 앞의 것부터 맞춰 본다.
+_WHY_WORDS = (
+    ("other_tool", ("도구는 RUNNIVE 단계로",)),
+    ("unknown_action", ("어댑터가 해석하지 못한 동작", "알 수 없는 준비 동작")),
+    ("no_position", ("누른 대상도 좌표도",)),
+    ("element_unknown", ("요소 번호로 눌렀지만", "요소가 있던 창이")),
+    ("dialog_fit", ("대화 상자 안 좌표를 변환하려면",)),
+    ("dialog_name", ("대화 상자 안의 클릭입니다",)),
+    ("position_unknown", ("화면 좌표로 변경할 근거", "창 안 좌표로 변경할 근거", "페이지 안 좌표 클릭")),
+    ("click_kind", ("누르는 방식", "보조키를 누른 채", "연달아 누르기", "더블클릭은", "왼쪽 클릭만", "왼쪽 한 번 클릭만")),
+    ("scroll_kind", ("방향 스크롤은", "하는 스크롤은", "스크롤한 양을", "휠 100칸보다")),
+    ("drag_kind", ("하는 끌기는", "거쳐 간 끌기", "드래그 시작·끝")),
+    ("key_kind", ("누른 키가 기록에", "밖의 보조키", "누를 수 없는 키", "키를 누르고 있는", "같은 키를 몇 번")),
+)
+
+
+def _why_code(step, needs, rows, how, todo, measured) -> Optional[str]:
+    """이 단계를 왜 정해야 하는지의 갈래. 화면(main.js cuReviewWhy)이 이 갈래로 '무엇을 누르면 되는지'까지 적은 문장을 만든다.
+    모르는 갈래는 "other" - 화면이 변환기의 까닭(reasons)을 그대로 보인다(까닭을 지어내지 않는다)."""
+    if not needs:
+        return None
+    if "unconvertible" in needs:
+        kinds = {e["kind"] for e in step.get("events") or []}
+        if todo:
+            return "shell"
+        if "app.open" in kinds:
+            return "no_program"
+        if "browser.navigate" in kinds:
+            return "no_address"
+        reason = next((r["reason"] or "" for r in rows if r["blocking"]), "")
+        for code, words in _WHY_WORDS:
+            if any(w in reason for w in words):
+                return code
+        return "other"
+    if "review" in needs:
+        if any(str(r["reason"]).startswith(tc.DOUBT) for r in rows):
+            return "other"
+        if any(r["status"] == tc.ORIGINAL for r in rows):
+            return "screen_position"
+        return "window_guess" if how in ("window_relative", "drag", "scroll") and not measured else "other"
+    return needs[0]
+
+
 def _step_view(step, rows_by_event, sig, decision, error, values, needs_start=False,
-               start_choice=False) -> Dict[str, Any]:
+               start_choice=False, measured=False) -> Dict[str, Any]:
     status, rows = _status_of(step, rows_by_event)
     keep = decision.get("keep")
     judge = decision.get("judge") or {}
     raw_status = [r["status"] for r in rows]
     included = any(r["outcome"] == "included" for r in rows)
-    dropped = keep == "drop" or (rows and all("검토: 빼기" in (r.get("reason") or "") for r in rows))
+    dropped = keep == "drop" or (rows and all("검토: 제외" in (r.get("reason") or "") for r in rows))
     needs = []
     if not dropped:
         if any(r["blocking"] for r in rows):
@@ -498,7 +581,9 @@ def _step_view(step, rows_by_event, sig, decision, error, values, needs_start=Fa
     if needs_start and not dropped:
         needs.append("start_url")
     how = next((r.get("chosen") for r in rows if r.get("chosen")), None)
-    shell = next((e for e in step.get("events") or [] if e.get("command") and e.get("shell")), None)
+    if decision.get("reask") and not dropped:
+        status = "review"            # 같이 있던 동작은 뺐다 - 남은 것은 사람이 고른 '다시 시키기' 하나
+    todo = outside.events_of(step)
     refs, ref_notes = _ref_view(step)
     view = {
         "id": step["id"], "role": step["role"], "type": step["type"], "label": step_label(step),
@@ -507,20 +592,23 @@ def _step_view(step, rows_by_event, sig, decision, error, values, needs_start=Fa
         "reasons": list(dict.fromkeys(ref_notes + [r["reason"] for r in rows]))[:3],
         "signals": visible, "debug_signals": [x["code"] for x in sig or [] if x["kind"] == "debug"],
         "decision": _public_decision(decision), "needs": needs, "blocking": bool(needs),
-        "error": error, "irreversible": bool(step.get("irreversible")), "human_reason": step.get("human_reason"),
-        "options": _options(step, status, rows, kinds, shell)
+        "why": _why_code(step, needs, rows, how, todo, measured),
+        "error": error, "irreversible": bool(step.get("irreversible")) or any(outside.danger(e) for e in todo),
+        "human_reason": step.get("human_reason"),
+        "options": _options(step, status, rows, kinds, todo)
         + (["start_url", "continue_page"] if start_choice or decision.get("start_url") else []),
+        "window_app": _app_key([(None, step)]),
         "has_point": any(e.get("point") for e in step.get("events") or []),
     }
     if refs:
         view["refs"] = refs
-    if shell:
-        view["shell"] = {"shell": shell["shell"], "ornel_ok": shell["shell"] in tc._ORNEL_SHELLS,
-                         "length": len(shell["command"]), "has_cwd": bool(shell.get("cwd"))}
+    if todo:
+        view["shell"] = {"count": len(todo), "danger": sum(1 for e in todo if outside.danger(e)),
+                         "rest": sum(1 for r in rows if r["status"] == tc.UNRESOLVED)}
     return view
 
 
-def _options(step, status, rows, signal_kinds, shell) -> List[str]:
+def _options(step, status, rows, signal_kinds, todo) -> List[str]:
     if step["role"] == "human":
         return ["drop", "human_check"]
     opts = ["drop"]
@@ -535,20 +623,26 @@ def _options(step, status, rows, signal_kinds, shell) -> List[str]:
         opts.append("dialog_title")
     if step["role"] == "act" and status != "removed" and kinds & {"key.press", "text.input"}:
         opts.append("check_file")
-    if shell and shell["shell"] in tc._ORNEL_SHELLS:
-        opts.append("shell")
+    if todo:
+        if "accept" in opts:
+            opts.remove("accept")               # 내용을 보지 않고 '그대로 쓰기'로 넘어가지 못하게
+        opts.insert(0, "shell")
+    if reask.possible(rows):
+        opts.insert(1 if todo else 0, "reask")        # 그대로 재생할 수 없는 동작 - AI에게 다시 시키기
     if signal_kinds & {"input", "dynamic"}:
         opts += ["input_run", "input_literal"]          # 실행 입력으로 받기 / 고정값(원래 글자)으로
     if "dynamic" in signal_kinds:
         opts += ["judge_fixed", "judge_agent", "judge_human"]
-    elif status != "removed" and step["role"] == "act":
-        opts += ["judge_agent", "judge_human"]         # 참고 신호만 있거나 신호가 없어도 고를 수는 있다
+    elif status not in ("removed", "unconvertible") and step["role"] == "act":
+        # 참고 신호만 있거나 신호가 없어도 고를 수는 있다. 변환 불가 단계에는 주지 않는다 - 물어본 뒤에 할 동작이 없어서
+        # 질문을 다 적어도 저장이 계속 막혔다(2026-12-27 사용자 시험에서 여기에 갇혔다).
+        opts += ["judge_agent", "judge_human"]
     return opts
 
 
 def _public_decision(decision: dict) -> Dict[str, Any]:
     out = {k: decision[k] for k in ("keep", "input", "launch", "goto", "start_url", "continue_page", "confirm_text",
-                                    "dialog_title", "check_file")
+                                    "dialog_title", "check_file", "rest")
            if decision.get(k)}
     if decision.get("judge"):
         out["judge"] = {k: decision["judge"].get(k) for k in ("as", "prompt", "output", "options", "into", "ask")
@@ -557,6 +651,8 @@ def _public_decision(decision: dict) -> Dict[str, Any]:
         out["image"] = decision["image"]
     if decision.get("shell"):
         out["shell"] = True
+    if decision.get("reask"):
+        out["reask"] = {k: decision["reask"].get(k) for k in ("text", "ai", "folder", "edits")}
     return out
 
 
@@ -615,10 +711,21 @@ JUDGE_OUTPUTS = ("boolean", "choice", "text")
 JUDGE_ASK = ("codex_cli", "claude_cli", "local_ai", "claude_cli,codex_cli", "codex_cli,claude_cli")     # 먼저 물을 창 없는 AI. 답을 못 하면 사람에게 넘어간다
 
 
-def clean_decision(step_view: Optional[dict], raw: Dict[str, Any], *, command: Optional[str] = None) -> Dict[str, Any]:
-    """화면에서 온 결정 하나를 검사해 덮개에 쓸 모양으로. 값·명령 글자는 받지 않는다."""
+def clean_decision(step_view: Optional[dict], raw: Dict[str, Any], *, seen: Optional[str] = None,
+                   reask_seen: Optional[str] = None) -> Dict[str, Any]:
+    """화면에서 온 결정 하나를 검사해 덮개에 쓸 모양으로. 값·명령 글자는 받지 않는다.
+    예외: AI에게 다시 시킬 글(reask)은 사람이 초안을 보고 고친 글이라 받는다(computer_use/reask.py)."""
     if not isinstance(raw, dict):
         raise ReviewError("bad_decision", "결정은 객체여야 합니다.")
+    if raw.get("reask") is not None:
+        if not reask_seen:
+            raise ReviewError("bad_decision", "이 단계는 AI에게 다시 요청할 수 없습니다.")
+        if any(raw.get(k) for k in raw if k != "reask"):
+            raise ReviewError("bad_decision", "다시 요청은 다른 결정과 함께 선택할 수 없습니다.")
+        try:
+            return {"reask": reask.clean(raw["reask"], reask_seen)}
+        except reask.ReaskError as exc:
+            raise ReviewError(exc.code, str(exc)) from exc
     out: Dict[str, Any] = {}
     if raw.get("keep") is not None:
         if raw["keep"] not in _KEEP:
@@ -632,24 +739,24 @@ def clean_decision(step_view: Optional[dict], raw: Dict[str, Any], *, command: O
         if j["as"] != "fixed":
             prompt = " ".join(str(j.get("prompt") or "").split())
             if not prompt or len(prompt) > 300:
-                raise ReviewError("bad_decision", "판단 질문을 1~300자로 적어 주세요.")
+                raise ReviewError("bad_decision", "판단 질문을 1~300자로 입력해 주세요.")
             output = j.get("output") or "boolean"
             if output not in JUDGE_OUTPUTS:
-                raise ReviewError("bad_decision", "판단 결과 형식은 예/아니오·고르기·글자입니다.")
+                raise ReviewError("bad_decision", "판단 결과 형식은 예/아니오·선택·텍스트입니다.")
             clean.update(prompt=prompt, output=output)
             if j["as"] == "agent" and j.get("ask"):
                 if j["ask"] not in JUDGE_ASK:
-                    raise ReviewError("bad_decision", "판단을 물을 곳이 올바르지 않습니다.")
+                    raise ReviewError("bad_decision", "판단을 질문할 곳이 올바르지 않습니다.")
                 clean["ask"] = j["ask"]
             if output != "boolean":
                 into = str(j.get("into") or "").strip()
                 if not into or len(into) > 30:
-                    raise ReviewError("bad_decision", "판단 결과를 담을 변수 이름이 필요합니다.")
+                    raise ReviewError("bad_decision", "판단 결과를 저장할 변수 이름이 필요합니다.")
                 clean["into"] = into
             if output == "choice":
                 options = [str(o).strip() for o in j.get("options") or [] if str(o).strip()]
                 if len(options) < 2 or len(options) > 50:
-                    raise ReviewError("bad_decision", "고르기 후보를 2~50개 적어 주세요.")
+                    raise ReviewError("bad_decision", "선택 후보를 2~50개 입력해 주세요.")
                 clean["options"] = options
         out["judge"] = clean
     if raw.get("input") is not None:
@@ -680,12 +787,16 @@ def clean_decision(step_view: Optional[dict], raw: Dict[str, Any], *, command: O
         out["confirm_text"] = value                      # 화면 글자가 아니라 지문만 덮개에 둔다
     if raw.get("continue_page"):
         if out.get("start_url"):
-            raise ReviewError("bad_decision", "시작 주소와 '앞 단계 페이지에서 이어서'는 함께 고를 수 없습니다.")
+            raise ReviewError("bad_decision", "웹 주소와 '앞 페이지에서 이어서 하기'는 함께 선택할 수 없습니다.")
         out["continue_page"] = True
     if raw.get("shell"):
-        if not command:
-            raise ReviewError("bad_decision", "옮길 명령이 없습니다.")
-        out["shell"] = command_sha(command)
+        if not seen:
+            raise ReviewError("bad_decision", "변환할 명령이나 파일 수정이 없습니다.")
+        if raw["shell"] is not True and raw["shell"] != seen:
+            raise ReviewError("command_changed", "확인한 내용과 지금 기록의 내용이 다릅니다. 다시 확인하세요.")
+        out["shell"] = seen
+        if raw.get("rest") == "drop":
+            out["rest"] = "drop"                # 함께 이어진 '옮길 수 없는 것'은 뺀다
     return out
 
 

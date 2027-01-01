@@ -272,9 +272,9 @@ def test_대화_상자는_앱_창의_제목_표시줄_값을_쓰지_않는다():
     assert result["steps"][0]["steps"][0]["at"] == [124, 212]
 
 
-def test_보정_전에는_누르지_않고_보정하라고_한다():
+def test_창에_맞추기_전에는_누르지_않고_맞추라고_한다():
     row = _convert([_dialog_click()], {"d1": {"dialog_title": "다른 이름으로 저장"}})["actions"][0]
-    assert row["status"] == tc.UNRESOLVED and "보정" in row["reason"]
+    assert row["status"] == tc.UNRESOLVED and "창에 맞추기" in row["reason"]
 
 
 def test_대화_상자를_누른_뒤_입력은_대화_상자로_간다():

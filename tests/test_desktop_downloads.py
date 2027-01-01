@@ -30,9 +30,9 @@ def test_화면의_내려받기는_저장창_길_하나만_거친다():
     end = js.index("\n    async ", start + 10)
     helper = js[start:end]
     downloads = [m.start() for m in re.finditer(r"\.download\s*=", js)]
-    assert downloads, "내려받기 자리를 못 찾았다 - 시험을 고칠 것"
+    assert downloads, "내려받기 위치를 찾지 못했다 - 시험을 수정할 것"
     outside = [pos for pos in downloads if not (start <= pos < end)]
-    assert not outside, "_saveServerFile 밖에서 <a download>를 쓴다 - 앱 창은 이것을 조용히 취소한다"
+    assert not outside, "_saveServerFile 밖에서 <a download>를 사용한다 - 앱 창은 이것을 알림 없이 취소한다"
     assert "save_dialog=true" in helper
     # 앱 창의 새 창은 기본 브라우저로 나가 세션 비밀값 없이 /api/를 부른다(403).
     assert not re.search(r"window\.open\([^)]*baseUrl", js), "새 창으로 /api/ 주소를 연다 - 브라우저에선 403이다"
@@ -43,9 +43,9 @@ def test_화면의_내려받기는_저장창_길_하나만_거친다():
 def test_저장창으로_고른_곳에_파일을_쓰고_확장자를_붙인다(monkeypatch):
     srv = _server()
     folder = tempfile.mkdtemp()
-    target = os.path.join(folder, "내 꾸러미")
+    target = os.path.join(folder, "내 패키지")
     monkeypatch.setattr(srv, "_pick_path", lambda kind, **options: target)
-    result = srv._save_bytes_via_dialog(b"abc", "작업.ornel", ("Ornel 꾸러미 (*.ornel)",))
+    result = srv._save_bytes_via_dialog(b"abc", "작업.ornel", ("Ornel 패키지 (*.ornel)",))
     assert result["status"] == "saved"
     assert result["path"].endswith(".ornel")
     with open(result["path"], "rb") as handle:

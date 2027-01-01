@@ -77,7 +77,7 @@ def _sha(path):
 
 
 BASIC = [
-    {"turn": "메모장을 열고 '안녕하세요'를 써 줘"},
+    {"turn": "메모장을 열고 '안녕하세요'를 사용해 줘"},
     {"shot": 1}, {"open": "Notepad"}, {"shot": 2},
     {"click": [300, 200], "desc": "Click the text area"},
     {"type": "안녕하세요", "desc": "Type 안녕하세요 into the note"},
@@ -113,8 +113,8 @@ def test_Claude_어댑터는_묶음_오류_그림을_읽고_생각_글은_IR에_
 # ---------------------------------------------------------------- 2. Codex 어댑터
 def test_Codex_어댑터는_셀_안_여러_호출_옛_cua_압축줄_중단을_다룬다(env):
     built = env.codex("x1", [
-        {"turn": "메모장에 써 줘"},
-        {"batch": [{"shot": 1}, {"click": [300, 200]}, {"type": "hello"}], "desc": "메모장에 쓰기"},
+        {"turn": "메모장에 사용해 줘"},
+        {"batch": [{"shot": 1}, {"click": [300, 200]}, {"type": "hello"}], "desc": "메모장에 사용"},
         {"abort": True},
     ])
     path = env.codex_path("x1")
@@ -321,7 +321,7 @@ def test_덮개_나누기_합치기_이름은_버전이_바뀌어도_남고_기�
 def test_이름에_입력값이_들어가면_경고한다(env):
     env.claude("w1", BASIC)
     rid, out = env.open("claude_code", "w1")
-    r = env.lib.edit_overlay(rid, {"op": "label", "anchor": out["tasks"][0]["first_step"], "text": "안녕하세요 쓰기"})
+    r = env.lib.edit_overlay(rid, {"op": "label", "anchor": out["tasks"][0]["first_step"], "text": "안녕하세요 사용"})
     assert r["warning"]
 
 

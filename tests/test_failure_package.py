@@ -47,7 +47,7 @@ def _failure(**overrides):
         "action_name": "로그인 버튼 찾기", "action_type": "find_click", "action_index": 6,
         "cycle_name": "로그인", "cycle_index": 0,
         "what": "화면에서 대상을 찾아 클릭",
-        "why": "저장된 대상을 지금 화면에서 찾지 못했습니다.",
+        "why": "저장된 대상을 현재 화면에서 찾지 못했습니다.",
         "detail": {"요구 유사도": 90.0, "최고 탐지 유사도": 46.2},
         "outcome": "매크로 정지",
     }
@@ -94,9 +94,9 @@ def test_사람용과_기계용은_같은_원본에서_나온다():
         with open(result["report"], encoding="utf-8") as handle:
             report = handle.read()
 
-        assert payload["failure"]["why"] == "저장된 대상을 지금 화면에서 찾지 못했습니다."
+        assert payload["failure"]["why"] == "저장된 대상을 현재 화면에서 찾지 못했습니다."
         # 보고서가 같은 값을 말한다.
-        for text in ("로그인 버튼 찾기", "저장된 대상을 지금 화면에서 찾지 못했습니다.",
+        for text in ("로그인 버튼 찾기", "저장된 대상을 현재 화면에서 찾지 못했습니다.",
                      "46.2", "화면에서 대상을 찾아 클릭", "매크로 정지"):
             assert text in report, f"보고서에 {text}가 없다"
         # 액션 번호는 0부터가 아니라 사람이 세는 방식으로.
@@ -123,7 +123,7 @@ def test_보고서는_기술정보를_접어두고_본문에_예외를_노출하
     with tempfile.TemporaryDirectory() as data_dir:
         result = failure_package.build(
             _failure(at=now, kind="action_error",
-                     why="액션을 실행하는 중 오류가 나서 매크로가 멈췄습니다.",
+                     why="액션을 실행하는 중 오류가 나서 매크로가 정지했습니다.",
                      detail={"내부 오류": "IndexError: list index out of range",
                              "기술 정보": "Traceback (most recent call last): ..."}),
             engine=_FakeEngine(), execution_log=_log(now), data_dir=data_dir)
@@ -163,7 +163,7 @@ def test_전체_로그를_통째로_넣지_않고_실패_직전만_담는다():
             payload = json.load(handle)
 
         steps = payload["recent_steps"]
-        assert 0 < len(steps) <= 25, f"실패 직전만 담아야 하는데 {len(steps)}줄"
+        assert 0 < len(steps) <= 25, f"실패 직전만 저장해야 하는데 {len(steps)}줄"
         assert all("한참 뒤의 일" != s["message"] for s in steps), "실패 이후의 줄이 들어갔다"
 
 

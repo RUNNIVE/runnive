@@ -73,8 +73,8 @@ def test_켜져_있는지_한_번에_본다():
     apps = r.running_apps(snapshot=lambda: procs, image_path=image_path)
     assert apps == {"claude": {"label": "Claude Desktop", "running": True},
                     "codex": {"label": "Codex 앱", "running": False}}
-    assert len(seen) == len(set(seen)), "같은 프로그램의 경로를 두 번 묻지 않는다"
-    assert 400 not in seen, "후보 이름이 아닌 프로그램은 경로도 묻지 않는다"
+    assert len(seen) == len(set(seen)), "같은 프로그램의 경로를 두 번 확인하지 않는다"
+    assert 400 not in seen, "후보 이름이 아닌 프로그램은 경로도 확인하지 않는다"
     # 훑기가 실패해도 화면은 열린다
     assert r.running_apps(snapshot=lambda: (_ for _ in ()).throw(OSError()))["claude"]["running"] is False
 

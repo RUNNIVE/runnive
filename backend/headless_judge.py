@@ -139,7 +139,7 @@ def _prefix(exe: str) -> List[str]:
             raise JudgeError(
                 "provider_error",
                 f"{os.path.basename(exe)}은(는) 명령 포장 파일이라 안전하게 부를 수 없습니다(인자가 명령으로 "
-                "해석될 수 있음). 정식 설치판(claude.exe·codex.exe)을 쓰거나 설정에 실행 파일 경로를 적어 주세요.")
+                "해석될 수 있음). 정식 설치판(claude.exe·codex.exe)을 사용하거나 설정에 실행 파일 경로를 입력해 주세요.")
         return target
     return [exe]
 
@@ -173,7 +173,7 @@ def local_base_url(raw: Any = "") -> str:
         host = "127.0.0.1"
     if (parts.scheme not in ("http", "https") or host not in ("127.0.0.1", "::1")
             or parts.username or parts.password or parts.path.strip("/") or parts.query):
-        raise JudgeError("provider_error", "PC 안 AI 주소는 이 PC(127.0.0.1 또는 localhost)와 포트만 적을 수 있습니다. "
+        raise JudgeError("provider_error", "PC 안 AI 주소는 이 PC(127.0.0.1 또는 localhost)와 포트만 입력할 수 있습니다. "
                                            "예: http://127.0.0.1:11434")
     netloc = "[::1]" if host == "::1" else host
     return f"{parts.scheme}://{netloc}" + (f":{port}" if port else "")
@@ -210,7 +210,7 @@ def _local_http(base: str, path: str, body: Optional[Dict[str, Any]] = None, tim
     except ValueError as exc:
         raise JudgeError("provider_error", "PC 안 AI의 응답을 읽지 못했습니다(Ollama 방식 주소인가요?).") from exc
     if not isinstance(value, dict):
-        raise JudgeError("provider_error", "PC 안 AI의 응답 모양이 다릅니다.")
+        raise JudgeError("provider_error", "PC 안 AI의 응답 형식이 다릅니다.")
     return value
 
 
@@ -218,8 +218,8 @@ def local_json(base: str, prompt: str, schema: Dict[str, Any], png: Optional[byt
                timeout: float, job: "_Job", model: str = "") -> Dict[str, Any]:
     """PC 안 AI에게 정해진 JSON 모양으로 한 번 묻는다(그림은 있을 때만). workdir는 쓰지 않는다(파일을 남기지 않는다)."""
     if not model:
-        raise JudgeError("provider_error", "PC 안 AI의 모델 이름이 비어 있습니다. ⚙️ 설정 → AI 연결 → 창 없이 묻기에서 "
-                                           "적어 주세요(예: gemma3).")
+        raise JudgeError("provider_error", "PC 안 AI의 모델 이름이 비어 있습니다. ⚙️ 설정 → AI 연결 → 창 없이 질문에서 "
+                                           "입력해 주세요(예: gemma3).")
     if job.cancelled.is_set():
         raise JudgeError("provider_error", "판단이 취소되었습니다.")
     message: Dict[str, Any] = {"role": "user", "content": prompt}
@@ -363,6 +363,8 @@ def _run(job: _Job, cmd: List[str], stdin_bytes: bytes, cwd: str, timeout: float
             stderr=subprocess.PIPE, creationflags=_creationflags())
     except OSError as exc:
         raise JudgeError("provider_error", f"실행 파일을 열 수 없습니다: {exc}") from exc
+    if job.cancelled.is_set():
+        job.kill()          # 켜지는 순간에 멈춤을 눌렀다 - 그때 kill()은 끝낼 프로세스를 아직 몰랐다
     try:
         out, err = job.process.communicate(stdin_bytes, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -371,7 +373,7 @@ def _run(job: _Job, cmd: List[str], stdin_bytes: bytes, cwd: str, timeout: float
             job.process.communicate(timeout=10)
         except Exception:
             pass
-        raise JudgeError("timeout", f"{timeout:g}초 안에 답하지 않아 끝냈습니다.")
+        raise JudgeError("timeout", f"{timeout:g}초 안에 답하지 않아 종료했습니다.")
     if job.cancelled.is_set():
         raise JudgeError("provider_error", "판단이 취소되었습니다.")
     return job.process.returncode, out or b"", err or b""
@@ -386,9 +388,9 @@ def _parse_answer(raw: Any) -> Dict[str, Any]:
     try:
         value = json.loads(text)
     except ValueError as exc:
-        raise JudgeError("provider_error", f"답이 정해진 JSON 모양이 아닙니다: {text[:200]}") from exc
+        raise JudgeError("provider_error", f"답이 정해진 JSON 형식이 아닙니다: {text[:200]}") from exc
     if not isinstance(value, dict):
-        raise JudgeError("provider_error", "답이 정해진 JSON 모양이 아닙니다.")
+        raise JudgeError("provider_error", "답이 정해진 JSON 형식이 아닙니다.")
     return value
 
 
@@ -473,7 +475,7 @@ def claude_json(exe: str, prompt: str, schema: Dict[str, Any], png: Optional[byt
     if result.get("is_error"):
         text = str(result.get("result") or result.get("subtype") or "오류")
         if is_quota_message(text):
-            raise QuotaError("claude_cli", "Claude 구독의 사용 한도에 도달했습니다. 한도가 풀릴 때까지 Claude에게 묻지 않습니다.",
+            raise QuotaError("claude_cli", "Claude 구독의 사용 한도에 도달했습니다. 한도가 풀릴 때까지 Claude에게 질문하지 않습니다.",
                              quota_reset_at(text))
         if "login" in text.lower() or "not logged in" in text.lower():
             text = "Claude Code에 로그인되어 있지 않습니다. 명령 프롬프트에서 `claude auth login`을 한 번 실행하세요."
@@ -527,7 +529,7 @@ def codex_json(exe: str, prompt: str, schema: Dict[str, Any], png: Optional[byte
     if not os.path.isfile(last) or os.path.getsize(last) == 0:
         text = _codex_failure_text(err, prompt)
         if is_quota_message(text):
-            raise QuotaError("codex_cli", "Codex 계정의 사용 한도에 도달했습니다. 한도가 풀릴 때까지 Codex에게 묻지 않습니다.",
+            raise QuotaError("codex_cli", "Codex 계정의 사용 한도에 도달했습니다. 한도가 풀릴 때까지 Codex에게 질문하지 않습니다.",
                              quota_reset_at(text))
         if any(word in text.lower() for word in LOGIN_WORDS):
             raise JudgeError("provider_error", "Codex에 로그인되어 있지 않습니다. Codex 앱이나 `codex login`으로 로그인하세요.")
@@ -567,7 +569,45 @@ def continue_args(provider: str, allow_edits: bool = False) -> List[str]:
             "-c", "sandbox_workspace_write.exclude_slash_tmp=true", "resume", "--last", "-"]
 
 
+def task_args(provider: str, allow_edits: bool = False) -> List[str]:
+    """🤖 AI에게 일 시키기(매크로 단계 ai_task): **새 대화**로 일을 맡긴다. 권한은 이어가기(continue_args)와 똑같이 좁힌다 -
+    다른 점은 그 폴더의 지난 대화를 잇지 않는 것뿐이다(그 대화에 무엇이 있었는지 매크로는 모른다).
+    사람이 실행할 때마다 보낼 글을 확인하지만, 보낸 뒤에는 AI가 혼자 돈다. 그래서 권한을 넓히지 않는다."""
+    args = continue_args(provider, allow_edits)
+    if provider == "claude_cli":
+        return [a for a in args if a != "--continue"]
+    return args[:args.index("resume")] + ["-"]
+
+
+TASK_PROVIDERS = CONTINUE_PROVIDERS
+TASK_TIMEOUT_DEFAULT = 30 * 60.0
+TASK_TIMEOUT_MAX = WORK_TIMEOUT
 NO_LAST_ANSWER = "끝났지만 마지막 답이 없습니다. 그 AI의 대화에서 무엇을 했는지 확인하세요."
+
+
+class TaskRun:
+    """뒤에서 도는 AI 일 하나. 엔진은 done을 기다리며 정지·제한 시간을 본다 - 멈추면 cancel()로 프로세스 나무째 끝낸다."""
+
+    def __init__(self, work: Callable[["_Job"], str]):
+        self.job = _Job()
+        self.done = threading.Event()
+        self.answer: Optional[str] = None
+        self.error: Optional[JudgeError] = None
+
+        def run():
+            try:
+                self.answer = work(self.job)
+            except JudgeError as exc:
+                self.error = exc
+            except Exception as exc:          # 예상 밖 오류도 실패로 - 엔진이 영원히 기다리지 않게
+                self.error = JudgeError("provider_error", f"AI 요청에 실패하였습니다: {exc}")
+            finally:
+                self.done.set()
+
+        threading.Thread(target=run, daemon=True, name="ornel-ai-task").start()
+
+    def cancel(self):
+        self.job.kill()
 
 
 def _claude_work_answer(code: int, out: bytes, err: bytes) -> str:
@@ -586,13 +626,13 @@ def _claude_work_answer(code: int, out: bytes, err: bytes) -> str:
     if not result:
         if b"unknown option" in err:
             # 예전 Claude Code는 권한을 묶는 옵션(--restricted)을 모른다 - 묶지 못한 채 돌리지 않고 업데이트를 안내한다.
-            raise JudgeError("provider_error", "설치된 Claude Code가 오래돼 사람 없이 도는 일의 권한을 묶지 못합니다. "
+            raise JudgeError("provider_error", "설치된 Claude Code가 오래돼 사람 없이 실행되는 일의 권한을 묶지 못합니다. "
                                                "터미널에서 `claude update`로 업데이트한 뒤 다시 시도하세요. %s" % _tail(err))
         raise JudgeError("provider_error", "Claude Code가 답 없이 끝났습니다(종료 코드 %s). %s" % (code, _tail(err)))
     text = str(result.get("result") or result.get("subtype") or "")
     if result.get("is_error"):
         if is_quota_message(text):
-            raise QuotaError("claude_cli", "Claude 구독의 사용 한도에 도달해 보내지 못했습니다.", quota_reset_at(text))
+            raise QuotaError("claude_cli", "Claude 구독의 사용 한도에 도달해 전송하지 못했습니다.", quota_reset_at(text))
         raise JudgeError("provider_error", f"Claude Code 오류: {text[:300]}")
     return text if result.get("result") else NO_LAST_ANSWER
 
@@ -602,10 +642,10 @@ def _codex_work_answer(code: int, out: bytes, err: bytes, prompt: str) -> str:
         return out.decode("utf-8", "replace").strip() or NO_LAST_ANSWER
     text = _codex_failure_text(err, prompt)
     if is_quota_message(text):
-        raise QuotaError("codex_cli", "Codex 계정의 사용 한도에 도달해 보내지 못했습니다.", quota_reset_at(text))
+        raise QuotaError("codex_cli", "Codex 계정의 사용 한도에 도달해 전송하지 못했습니다.", quota_reset_at(text))
     if any(word in text.lower() for word in LOGIN_WORDS):
         raise JudgeError("provider_error", "Codex에 로그인되어 있지 않습니다. Codex 앱이나 `codex login`으로 로그인하세요.")
-    raise JudgeError("provider_error", "Codex가 끝내지 못했습니다(종료 코드 %s). %s" % (code, text[-300:]))
+    raise JudgeError("provider_error", "Codex가 작업을 완료하지 못했습니다(종료 코드 %s). %s" % (code, text[-300:]))
 
 
 _ASKERS = {"claude_cli": ask_claude, "codex_cli": ask_codex, "local_ai": ask_local}
@@ -618,7 +658,7 @@ def interpret(output: Dict[str, Any], answer: Dict[str, Any]) -> Tuple[str, Any,
     if answer.get("cannot_decide") is True:
         return "cannot_decide", None, reason or "화면만으로는 판단할 수 없다고 답했습니다."
     if "answer" not in answer:
-        return "provider_error", None, "답에 answer 칸이 없습니다."
+        return "provider_error", None, "답에 answer 항목이 없습니다."
     return "decided", answer.get("answer"), reason
 
 
@@ -708,7 +748,7 @@ class HeadlessJudge:
             return info
         model = info["model"]
         if not model:
-            info["detail"] = ("모델 이름을 적어 주세요. 받아 둔 모델: " + ", ".join(names[:8])) if names else                 "받아 둔 모델이 없습니다. 명령 프롬프트에서 `ollama pull gemma3`처럼 그림을 보는 모델을 받으세요."
+            info["detail"] = ("모델 이름을 입력해 주세요. 받아 둔 모델: " + ", ".join(names[:8])) if names else                 "받아 둔 모델이 없습니다. 명령 프롬프트에서 `ollama pull gemma3`처럼 이미지를 보는 모델을 받으세요."
             return info
         if not _same_model(model, names):
             info["detail"] = f"모델 '{model}'이(가) 없습니다. 명령 프롬프트에서 `ollama pull {model}`을 실행하세요."
@@ -721,8 +761,8 @@ class HeadlessJudge:
         except JudgeError:
             pass
         info["detail"] = (f"모델 준비됨: {model}" if info["vision"] is not False else
-                          f"모델 '{model}'은(는) 그림을 볼 수 없어 AI 판단에 쓰지 않습니다(말로 만들기에는 씁니다). "
-                          "그림을 보는 모델(예: gemma3, qwen2.5vl)을 적으세요.")
+                          f"모델 '{model}'은(는) 이미지를 볼 수 없어 AI 판단에 사용하지 않습니다(말로 만들기에는 사용합니다). "
+                          "이미지를 보는 모델(예: gemma3, qwen2.5vl)을 입력하세요.")
         return info
 
     def check(self, provider: str) -> Dict[str, Any]:
@@ -806,7 +846,7 @@ class HeadlessJudge:
     @staticmethod
     def _default_capture(_region: Optional[List[int]]) -> bytes:
         # 안 가린 화면을 AI 회사로 보내는 기본값을 두지 않는다 - server._judgment_capture를 넘겨받는다.
-        raise RuntimeError("가리기를 거치는 화면 찍기가 연결되지 않았습니다")
+        raise RuntimeError("가리기를 거치는 화면 캡처가 연결되지 않았습니다")
 
     def ask(self, provider: str, payload: Dict[str, Any], job: Optional[_Job] = None) -> Tuple[str, Any, str]:
         """한 번 묻는다 → (상태, 값, 이유). 시험·설정 화면 '시험 질문'과 엔진 창구가 같은 길을 쓴다."""
@@ -814,23 +854,23 @@ class HeadlessJudge:
         until = self.limited_until(provider)
         if until:
             # 한도에 걸린 실행기는 풀릴 때까지 묻지 않는다 - 판단마다 같은 실패를 되풀이하지 않고 다음 실행기로 넘긴다.
-            raise JudgeError("provider_error", f"{LABELS[provider]}은(는) 사용 한도에 걸려 "
-                                               f"{time.strftime('%H:%M', time.localtime(until))}까지 쉽니다.")
+            raise JudgeError("provider_error", f"{LABELS[provider]}은(는) 사용 한도에 도달해 "
+                                               f"{time.strftime('%H:%M', time.localtime(until))}까지 사용할 수 없습니다.")
         conf = self.provider_settings(provider)
         exe = self._target(provider, conf)
         if provider == "local_ai" and self._cached_status(provider).get("vision") is False:
             # 그림을 못 보는 모델은 화면 질문에 답을 지어낸다 - 묻지 않고 실패로 돌려 다음 실행기(보통 사람)에게 넘긴다.
-            raise JudgeError("provider_error", f"PC 안 AI 모델 '{conf.get('model') or ''}'은(는) 그림을 볼 수 없습니다.")
+            raise JudgeError("provider_error", f"PC 안 AI 모델 '{conf.get('model') or ''}'은(는) 이미지를 볼 수 없습니다.")
         import judgment
         try:
             png = self.capture(judgment.photo_target(payload))
         except Exception as exc:
-            raise JudgeError("provider_error", f"화면을 찍지 못했습니다: {exc}") from exc
+            raise JudgeError("provider_error", f"화면을 캡처하지 못했습니다: {exc}") from exc
         workdir = tempfile.mkdtemp(prefix="ornel-judge-", dir=self.workdir_root)
         if provider != "local_ai":
             # 📤 PC 밖(AI 회사)으로 화면 사진과 질문이 간다 - 내용 없이 기록만(4차 점검 A7). PC 안 AI는 밖으로 안 나간다.
             from . import outbound_log
-            outbound_log.record(f"{LABELS[provider]}(AI 회사)", "창 없이 묻는 판단",
+            outbound_log.record(f"{LABELS[provider]}(AI 회사)", "창 없이 질문하는 판단",
                                 photo=judgment.photo_label(payload), size=len(png or b""))
         try:
             answer = self.askers[provider](exe, payload, png, workdir, self.timeout(), job,
@@ -841,7 +881,7 @@ class HeadlessJudge:
             if self.log:
                 try:
                     self.log(f"💳 {LABELS[provider]} 사용 한도 - {time.strftime('%H:%M', time.localtime(reset))}까지 "
-                             "이 실행기는 건너뛰고 다음 실행기(사람 등)에게 묻습니다.")
+                             "이 AI를 건너뛰고 다음 순서의 AI나 사용자에게 질문합니다.")
                 except Exception:
                     pass
             raise
@@ -857,15 +897,15 @@ class HeadlessJudge:
         if provider not in PROVIDERS:
             raise JudgeError("provider_error", f"알 수 없는 실행기입니다: {provider}")
         if not self.available(provider):
-            raise JudgeError("provider_error", f"{LABELS[provider]}을(를) 지금 쓸 수 없습니다. ⚙️ 설정 → AI 연결 → "
-                                               "'창 없이 묻기'에서 켜고 설치·로그인 상태를 확인하세요.")
+            raise JudgeError("provider_error", f"{LABELS[provider]}을(를) 지금 사용할 수 없습니다. ⚙️ 설정 → AI 연결 → "
+                                               "'창 없이 질문'에서 켜고 설치·로그인 상태를 확인하세요.")
         job = job or _Job()
         conf = self.provider_settings(provider)
         exe = self._target(provider, conf)
         workdir = tempfile.mkdtemp(prefix="ornel-ask-", dir=self.workdir_root)
         if provider != "local_ai":
             from . import outbound_log
-            outbound_log.record(f"{LABELS[provider]}(AI 회사)", "글로 묻기(사진 없음)")
+            outbound_log.record(f"{LABELS[provider]}(AI 회사)", "텍스트로 질문(스크린샷 없음)")
         try:
             return self.json_askers[provider](exe, prompt, schema, None, workdir,
                                               float(timeout or self.timeout()), job,
@@ -883,16 +923,16 @@ class HeadlessJudge:
 
         판단과 달리 도구를 끄지 않는다 - 일을 시키는 것이 목적이다. 대신 사람이 없으니 권한을 좁혀 돌린다(continue_args)."""
         if provider not in CONTINUE_PROVIDERS:
-            raise JudgeError("provider_error", f"이어가기를 보낼 수 없는 실행기입니다: {provider}")
+            raise JudgeError("provider_error", f"이어가기를 전송할 수 없는 실행기입니다: {provider}")
         if not self.available(provider):
-            raise JudgeError("provider_error", f"{LABELS[provider]}을(를) 지금 쓸 수 없습니다. ⚙️ 설정 → AI 연결 → "
-                                               "'창 없이 묻기'에서 켜고 설치·로그인 상태를 확인하세요.")
+            raise JudgeError("provider_error", f"{LABELS[provider]}을(를) 지금 사용할 수 없습니다. ⚙️ 설정 → AI 연결 → "
+                                               "'창 없이 질문'에서 켜고 설치·로그인 상태를 확인하세요.")
         if not os.path.isdir(folder or ""):
             raise JudgeError("provider_error", f"작업 폴더를 찾지 못했습니다: {folder}")
         job = job or _Job()
         exe = self._target(provider, self.provider_settings(provider))
         from . import outbound_log
-        outbound_log.record(f"{LABELS[provider]}(AI 회사)", "⏰ 이어가기 글(사진 없음)")
+        outbound_log.record(f"{LABELS[provider]}(AI 회사)", "⏰ 이어가기 프롬프트(스크린샷 없음)")
         code, out, err = _run(job, _prefix(exe) + continue_args(provider, allow_edits), text.encode("utf-8"), folder, WORK_TIMEOUT)
         try:
             if provider == "claude_cli":
@@ -901,6 +941,37 @@ class HeadlessJudge:
         except QuotaError as exc:
             self._note_limited(provider, exc)
             raise
+
+    def run_task(self, provider: str, folder: str, text: str, *, allow_edits: bool = False,
+                 timeout: Optional[float] = None, job: Optional[_Job] = None) -> str:
+        """🤖 AI에게 일 시키기: 그 폴더에서 새 대화로 글을 보내고, 끝나면 마지막 답을 돌려준다(task_args).
+        켜 둔 실행기만 쓴다. 사람에게 보낼지 묻는 것은 엔진(_run_ai_task)이 이 앞에서 한다."""
+        if provider not in TASK_PROVIDERS:
+            raise JudgeError("provider_error", f"작업을 요청할 수 없는 실행기입니다: {provider}")
+        if not self.available(provider):
+            raise JudgeError("provider_error", f"{LABELS[provider]}을(를) 지금 사용할 수 없습니다. ⚙️ 설정 → AI 연결 → "
+                                               "'창 없이 질문'에서 켜고 설치·로그인 상태를 확인하세요.")
+        if not os.path.isdir(folder or ""):
+            raise JudgeError("provider_error", f"작업 폴더를 찾지 못했습니다: {folder}")
+        job = job or _Job()
+        exe = self._target(provider, self.provider_settings(provider))
+        from . import outbound_log
+        outbound_log.record(f"{LABELS[provider]}(AI 회사)", "🤖 AI에게 작업 요청 내용(스크린샷 없음)")
+        limit = max(10.0, min(float(timeout or TASK_TIMEOUT_DEFAULT), TASK_TIMEOUT_MAX))
+        code, out, err = _run(job, _prefix(exe) + task_args(provider, allow_edits), text.encode("utf-8"), folder, limit)
+        try:
+            if provider == "claude_cli":
+                return str(self.scrub(_claude_work_answer(code, out, err)))
+            return str(self.scrub(_codex_work_answer(code, out, err, text)))
+        except QuotaError as exc:
+            self._note_limited(provider, exc)
+            raise
+
+    def start_task(self, provider: str, folder: str, text: str, allow_edits: bool = False,
+                   timeout: Optional[float] = None) -> TaskRun:
+        """엔진 창구(engine.ai_task_runner): 뒤에서 run_task를 돌리고 바로 돌아온다."""
+        return TaskRun(lambda job: self.run_task(provider, folder, text, allow_edits=allow_edits,
+                                                 timeout=timeout, job=job))
 
     def _note_limited(self, provider: str, exc: "QuotaError"):
         """한도에 걸린 실행기는 풀릴 때까지 판단에서 건너뛴다(ask와 같은 규칙)."""
@@ -944,7 +1015,7 @@ class HeadlessJudge:
                             if self.log:
                                 try:
                                     self.log(f"💳 {LABELS[provider]} 사용 한도 - "
-                                             f"{time.strftime('%H:%M', time.localtime(until))}에 풀리면 다시 묻습니다.")
+                                             f"{time.strftime('%H:%M', time.localtime(until))}에 풀리면 다시 질문합니다.")
                                 except Exception:
                                     pass
                             if job.cancelled.wait(max(1.0, until - time.time() + QUOTA_WAIT_SLACK)):
@@ -978,4 +1049,5 @@ class HeadlessJudge:
         engine.cli_judgment_callbacks = {p: self.publisher(engine, p) for p in PROVIDERS}
         engine.cli_judgment_available = self.available
         engine.cli_judgment_limited = self.limited_until     # 💳 한도로 쉬는 동안은 묻지도 세지도 않는다
+        engine.ai_task_runner = self.start_task               # 🤖 AI에게 일 시키기(ai_task 액션)
         return engine

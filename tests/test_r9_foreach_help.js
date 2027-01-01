@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 ORNel
 // SPDX-License-Identifier: GPL-3.0-only
 // 처음 쓰는 사람 시험 9차(2026-11-22): 메모장에 사과/배/귤/포도를 목록 + '항목마다' 반복으로 적기. 도움을 4번 받았다.
-//  1) 붙여넣기 창에서 ${항목}을 몰랐다 → '이번 항목' 단추   2) 값 담기 직접 입력이 한 줄 칸 → 여러 줄 칸
+//  1) 붙여넣기 창에서 ${항목}을 몰랐다 → '이번 항목' 단추   2) 변수에 값 저장 직접 입력이 한 줄 칸 → 여러 줄 칸
 //  3) 리허설 "한 바퀴만"(엔진 쪽은 tests/test_for_each_rehearsal_r9.py)   4) 홈의 반복·대기 창에 '목록의 항목마다'가 없다 → 속성으로 가는 단추
 const assert = require('assert');
 const fs = require('fs');
@@ -37,10 +37,10 @@ d.appState = {
     ],
 };
 d.openPasteModal();
-assert.strictEqual(els['paste-foreach-hint'].hidden, true, '목록마다 돌지 않는 사이클에는 단추가 없다');
+assert.strictEqual(els['paste-foreach-hint'].hidden, true, '목록마다 실행되지 않는 사이클에는 버튼이 없다');
 d.openPasteModal('p');
-assert.strictEqual(els['paste-foreach-hint'].hidden, false, '고치는 붙여넣기가 든 사이클이 목록마다 돌면 보인다');
-assert.strictEqual(els['paste-foreach-chip'].textContent, '이번 항목: ${과일하나}', '사이클의 항목 변수 이름을 쓴다');
+assert.strictEqual(els['paste-foreach-hint'].hidden, false, '수정하는 붙여넣기가 든 사이클이 목록마다 실행되면 보인다');
+assert.strictEqual(els['paste-foreach-chip'].textContent, '이번 항목: ${과일하나}', '사이클의 항목 변수 이름을 사용한다');
 d.appState.current_cycle_idx = 2;
 d.openPasteModal();
 assert.strictEqual(els['paste-foreach-chip'].textContent, '이번 항목: ${항목}', '항목 변수를 비우면 기본 이름 항목');
@@ -63,17 +63,17 @@ d.openKeyEntryModal();
 assert.strictEqual(els['key-entry-foreach-hint'].hidden, true);
 assert(/id="key-entry-foreach-hint"[^>]*hidden>[^<]*<code class="foreach-item-name">/.test(html));
 
-// ── 2) 값 담기 직접 입력은 여러 줄 칸 ────────────────────────────────────
-assert(/<textarea id="capture-literal" class="input-field" rows="3"/.test(html), '직접 입력 칸이 여러 줄이어야 목록을 적는다');
+// ── 2) 변수에 값 저장 직접 입력은 여러 줄 칸 ────────────────────────────────────
+assert(/<textarea id="capture-literal" class="input-field" rows="3"/.test(html), '직접 입력란이 여러 줄이어야 목록을 적는다');
 assert(!/<input[^>]*id="capture-literal"/.test(html));
-assert(html.includes('한 줄에 하나씩 적으면 목록이 됩니다'));
+assert(html.includes('한 줄에 하나씩 입력하면 목록이 됩니다'));
 
 // ── 4) 홈의 '반복·대기 고치기'에서 사이클 속성으로 ───────────────────────
 d._renderStepForEachHint({ type: 'cycle', cycle_index: 0 });
 assert.strictEqual(els['step-loop-foreach-hint'].hidden, false);
 assert(els['step-loop-foreach-text'].textContent.includes('🔧 속성'), els['step-loop-foreach-text'].textContent);
 d._renderStepForEachHint({ type: 'cycle', cycle_index: 1 });
-assert(els['step-loop-foreach-text'].textContent.includes('이미 ‘과일’ 목록의 항목마다'), '이미 목록마다 돌면 그렇게 말한다');
+assert(els['step-loop-foreach-text'].textContent.includes('이미 ‘과일’ 목록의 항목마다'), '이미 목록마다 실행되면 그렇게 말한다');
 d._renderStepForEachHint(null);
 assert.strictEqual(els['step-loop-foreach-hint'].hidden, true, '액션 스텝 창에서는 숨긴다');
 assert(source.includes('this._renderStepForEachHint(isGlobal ? step : null);'));
@@ -88,8 +88,8 @@ assert(source.includes('this._renderStepForEachHint(isGlobal ? step : null);'));
     assert(html.includes('onclick="api.openForEachCycleSettingsFromStep()"'));
 
     // ── 도움말도 같은 말을 한다 ──────────────────────────────────────────
-    assert(html.includes('이번 항목: ${항목}</b> 단추'), '도움말에 이번 항목 단추');
-    assert(html.includes('<span class="ui-icon ui-icon-settings" aria-hidden="true"></span> 이 사이클 속성 열기</b>로 바로'), '도움말에 속성 바로 가기');
-    assert(html.includes('4바퀴: 사과, 배, 귤, 포도'), '도움말에 리허설 바퀴');
+    assert(html.includes('이번 항목: ${항목}</b> 버튼'), '도움말에 이번 항목 버튼');
+    assert(html.includes('<span class="ui-icon ui-icon-settings" aria-hidden="true"></span> 이 사이클 속성 열기</b>를 눌러'), '도움말에 속성 바로 가기');
+    assert(html.includes('4회차: 사과, 배, 귤, 포도'), '도움말에 리허설 회차');
     console.log('r9 for-each help passed');
 })().catch(err => { console.error(err); process.exit(1); });

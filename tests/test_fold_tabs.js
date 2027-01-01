@@ -19,7 +19,7 @@ const html = fs.readFileSync(path.join(ROOT, 'frontend', 'index.html'), 'utf8');
 // ── 화면 모양 ──
 const groupHtml = html.slice(html.indexOf('<div class="nav-group" id="nav-detail-group" hidden>'), html.indexOf('<div class="nav-section-label">도구</div>'));
 for (const tab of ['action', 'cycle', 'condition', 'global', 'flowchart']) {
-    assert.strictEqual(html.split(`data-tab="${tab}"`).length - 1, 1, `${tab} 탭 단추는 한 번만`);
+    assert.strictEqual(html.split(`data-tab="${tab}"`).length - 1, 1, `${tab} 탭 버튼은 한 번만`);
     assert(groupHtml.includes(`data-tab="${tab}"`), `${tab} 탭이 세부 편집 안에 없다`);
 }
 assert(!groupHtml.includes('data-tab="home"') && html.includes('data-tab="home"'), '홈은 묶음 밖에 있어야 한다');
@@ -33,9 +33,9 @@ assert(homeHelp.includes('세부 편집') && homeHelp.includes('액션 추가 �
 // ── 탭을 바꾸는 길은 하나 ──
 const handler = source.slice(source.indexOf("document.querySelectorAll('.nav-item').forEach(button => {"), source.indexOf('// Sub-Tab Navigation Logic'));
 assert(handler.includes("button.classList.add('active');\n") || handler.includes("button.classList.add('active');\r\n"));
-assert(handler.indexOf("api._revealNavItem(button);") > handler.indexOf("button.classList.add('active');"), '탭을 바꾼 뒤 묶음을 펼쳐야 한다');
+assert(handler.indexOf("api._revealNavItem(button);") > handler.indexOf("button.classList.add('active');"), '탭을 변경한 뒤 묶음을 펼쳐야 한다');
 assert.strictEqual(source.split(".tab-pane').forEach(pane => pane.classList.remove('active'))").length - 1, 1,
-    '탭 화면을 바꾸는 곳이 가운데 클릭 처리 말고 또 생겼다 - 그 길에서도 세부 편집을 펼쳐야 한다');
+    '탭 화면을 변경하는 곳이 가운데 클릭 처리 말고 또 생겼다 - 그 길에서도 세부 편집을 펼쳐야 한다');
 for (const file of ['main.js', 'onelist.js', 'flowchart.js', 'blocks.js', 'record_review.js']) {
     const text = fs.readFileSync(path.join(ROOT, 'frontend', file), 'utf8');
     assert(!/\.tab-pane[^\n]*classList\.add\('active'\)/.test(text), `${file}가 탭 화면을 직접 켠다`);
@@ -76,7 +76,7 @@ const group = els['nav-detail-group'];
     d._revealNavItem(navButtons.cycle);
     assert.strictEqual(group.hidden, false);
     assert.strictEqual(els['nav-detail-toggle'].attrs['aria-expanded'], 'true');
-    assert.deepStrictEqual(d.posts, [], '저절로 펼친 것을 저장하면 안 된다');
+    assert.deepStrictEqual(d.posts, [], '자동으로 펼친 것을 저장하면 안 된다');
     d.toggleDetailNav();
     assert.strictEqual(group.hidden, true);
     assert.deepStrictEqual(d.posts, [['settings/app', { detail_nav_open: false }]]);
@@ -92,7 +92,7 @@ const group = els['nav-detail-group'];
     await d._applyDetailNavSettings();
     assert.strictEqual(group.hidden, false);
     assert.strictEqual(d.toasts.length, 1);
-    assert(d.toasts[0][0].includes('세부 편집') && d.toasts[0][1], '알림에 도움말 단추가 있어야 한다');
+    assert(d.toasts[0][0].includes('세부 편집') && d.toasts[0][1], '알림에 도움말 버튼이 있어야 한다');
     assert.deepStrictEqual(d.posts, [['settings/app', { detail_nav_intro_done: true, detail_nav_open: true }]]);
     await d._applyDetailNavSettings();
     assert.strictEqual(d.toasts.length, 1, '한 번만');
@@ -140,7 +140,7 @@ const group = els['nav-detail-group'];
     assert(collapsed(), '내용 있는 매크로를 열면 접는다');
     assert.strictEqual(els['home-add-toggle'].attrs['aria-expanded'], 'false');
     d._syncHomeAdd(true, 1);
-    assert(collapsed(), '같은 매크로를 고치는 동안은 그대로');
+    assert(collapsed(), '같은 매크로를 수정하는 동안은 그대로');
     d.toggleHomeAdd();
     assert(!collapsed());
     assert.deepStrictEqual(d.posts.pop(), ['settings/app', { home_add_open: true }]);
@@ -150,7 +150,7 @@ const group = els['nav-detail-group'];
     assert(collapsed());
     assert.deepStrictEqual(d.posts.pop(), ['settings/app', { home_add_open: false }]);
     d._syncHomeAdd(false, 2);
-    assert(!collapsed(), '다 지워 비면 펼친다');
+    assert(!collapsed(), '다 삭제해 비면 펼친다');
     d._syncHomeAdd(true, 2);
     assert(!collapsed(), '빈 데서 다시 만들어 가는 중에는 접지 않는다');
     d._syncHomeAdd(false, 3);

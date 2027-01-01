@@ -100,7 +100,7 @@ async def main(argv):
             path = os.path.join(SHOTS, f"shot_{int(time.time() * 1000)}.png")
             with open(path, "wb") as f:
                 f.write(base64.b64decode(shot["result"]["data"]))
-            print("화면 사진:", path)
+            print("스크린샷:", path)
             print("맨 위 화면:", data["layer"])
             for it in data["items"]:
                 n = it.pop("n")

@@ -119,7 +119,7 @@ def test_지난_회차에_아무_줄도_없으면_구분_줄만_쌓이지_않는
     assert events[-1]["message"] == "— 전체 반복 · 6회차 —"
     engine.dry_run = False
     engine._dry_run_round_marker(("cycle", 0), "날짜", "count", 0, 4)
-    assert len(events) == 3, "실제 실행에는 구분 줄을 보내지 않는다"
+    assert len(events) == 3, "실제 실행에는 구분 줄을 전송하지 않는다"
 
 
 def test_화면이_구분_줄을_나누어_그리고_리허설을_시작하면_결과_칸으로_간다():

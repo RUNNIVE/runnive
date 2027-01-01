@@ -45,13 +45,13 @@ def test_다른_오류는_기다리지_않는다():
     def call():
         raise AgentClientError("모르는 매크로", code="invalid_macro")
     with pytest.raises(AgentClientError):
-        _waiting_for_turn(call, 600, sleep=lambda s: (_ for _ in ()).throw(AssertionError("기다렸다")))
+        _waiting_for_turn(call, 600, sleep=lambda s: (_ for _ in ()).throw(AssertionError("대기했다")))
 
 
 def test_앱은_멈추고_시작과_끝나면_시작을_고르게_한다():
     js = open(os.path.join(ROOT, "frontend", "main.js"), encoding="utf-8").read()
     assert "res?.reason === 'agent_run_active'" in js
-    assert "멈추고 지금 시작" in js and "끝나면 시작" in js
+    assert "정지하고 지금 시작" in js and "끝나면 시작" in js
     assert "_queueStartAfterRun(body, inputs)" in js
     stop = js[js.index("    stopEngine() {"):js.index("    stopEngine() {") + 200]
     assert "_cancelQueuedStart()" in stop        # ■ 정지가 기다리던 시작을 취소한다

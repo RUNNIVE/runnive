@@ -171,11 +171,11 @@ def test_켜_둔_채로_분리했다가_다시_붙인다():
     browser.navigate("goto", "example.com")
     status = browser.set_mode("window")
     assert status["mode"] == "window" and not status["embedded"]
-    assert ("detach", 1001, 0x14CF0000) in windows.calls, "붙일 때의 원래 모양으로 되돌려야 합니다"
+    assert ("detach", 1001, 0x14CF0000) in windows.calls, "붙일 때의 원래 모양으로 복원해야 합니다"
     assert ("front", 1001) in windows.calls
     status = browser.set_mode("embedded")
     assert status["embedded"] and windows.calls[-2][0] == "embed"
-    assert len(launcher.launches) == 1, "모드를 바꾼다고 브라우저를 다시 켜면 페이지·로그인이 날아갑니다"
+    assert len(launcher.launches) == 1, "모드를 변경한다고 브라우저를 다시 켜면 페이지·로그인이 날아갑니다"
     assert ("goto", "https://example.com") in log
     browser.shutdown()
 
@@ -195,7 +195,7 @@ def test_사용자가_창을_닫으면_다음에_다시_띄운다():
     launcher.procs[0].killed = True
     assert browser.status()["open"] is False
     browser.run(op="goto", url="https://example.com")
-    assert len(launcher.launches) == 2, "닫힌 창을 다시 띄우지 않았습니다"
+    assert len(launcher.launches) == 2, "닫힌 창을 다시 표시하지 않았습니다"
     assert browser.status()["open"] is True
     browser.shutdown()
 
@@ -396,11 +396,11 @@ def test_리허설에서_못_한_것은_실행_실패로_기록하지_않는다(
     engine.app_browser.fail_with = LookupError("없습니다")
     engine._dry_run_simulate_action(_action("read", backend="managed"))
     assert recorded == [] and _results(events) == [("failed", "managed", False)]
-    assert engine.is_running, "'계속 진행' 단계인데 리허설이 멈췄습니다"
+    assert engine.is_running, "'계속 진행' 단계인데 리허설이 정지했습니다"
     with pytest.raises(MacroTriggerException):
         engine._dry_run_simulate_action(_action("read", backend="managed", on_error="stop"))
     assert recorded == [] and not engine.is_running
-    assert "리허설도 여기서 멈춥니다" in events[-1]["message"]
+    assert "리허설도 여기서 정지합니다" in events[-1]["message"]
 
 
 def test_확인하지_못한_까닭은_개발자_말이_아니라_쉬운_말로():
@@ -576,7 +576,7 @@ def test_데이터_지우기는_창_프로세스의_공식_기능을_부르고_�
     browser.navigate("goto", "https://example.com/login")
     browser.clear_data()
     assert launcher.commands == [(launcher.procs[0], "clear-browsing-data")]
-    assert log[-1] == ("reload",), "지운 뒤 로그아웃된 모습을 보여 주지 않았습니다"
+    assert log[-1] == ("reload",), "삭제한 뒤 로그아웃된 모습을 표시하지 않았습니다"
     assert browser.status()["open"] and len(launcher.launches) == 1
     browser.shutdown()
 
@@ -591,10 +591,10 @@ def test_꺼져_있으면_잠깐_켜서_지우고_다시_끈다():
 
 def test_지우기에_실패하면_성공이라고_하지_않는다():
     browser, _windows, launcher, _log, _ = _browser()
-    launcher.command_reply = {"ok": False, "error": "프로필을 쓸 수 없습니다"}
+    launcher.command_reply = {"ok": False, "error": "프로필을 사용할 수 없습니다"}
     with pytest.raises(AppBrowserError) as caught:
         browser.clear_data()
-    assert "프로필을 쓸 수 없습니다" in caught.value.message
+    assert "프로필을 사용할 수 없습니다" in caught.value.message
     browser.shutdown()
 
 
@@ -668,7 +668,7 @@ def test_스크립트_단계는_이름으로_보이고_스크립트_글은_안_�
         engine._dry_run_simulate_action(action)
     texts = [e["message"] for e in events if e.get("browser")]
     assert "스크립트 실행: 로그인 상태 확인" in texts[0] and "— 로그인 상태 확인" not in texts[0]
-    assert '스크립트 실행: 결과를 변수 "상태"에 담는 스크립트' in texts[1]
+    assert '스크립트 실행: 결과를 변수 "상태"에 저장하는 스크립트' in texts[1]
     assert "스크립트 실행: 이름 없는 스크립트" in texts[2]
     assert all(secret_script not in t for t in texts)
     assert all("지원하지 않습니다" in t for t in texts)
@@ -685,11 +685,11 @@ def test_Ornel_끌_때까지면_닫기_전에_사이트_세션만_지운다():
     browser.keep_cookies = False
     browser.navigate("goto", "https://example.com/login")
     marker = _os.path.join(browser._storage, SESSION_MARKER)
-    assert _os.path.exists(marker), "지울 것이 생겼는데 표시가 없습니다(갑자기 꺼지면 다음에 못 지웁니다)"
+    assert _os.path.exists(marker), "삭제할 것이 생겼는데 표시가 없습니다(갑자기 꺼지면 다음에 못 삭제합니다)"
     browser.shutdown()
     assert launcher.commands == [(launcher.procs[0], "clear-browsing-data")]
-    assert launcher.command_args[0]["kinds"] == "site-session", "수동 전체 지우기와 같은 범위를 썼습니다"
-    assert launcher.command_args[0]["timeout"] <= 10, "앱 종료를 오래 막을 수 있습니다"
+    assert launcher.command_args[0]["kinds"] == "site-session", "수동 전체 삭제와 같은 범위를 사용했습니다"
+    assert launcher.command_args[0]["timeout"] <= 10, "앱 종료를 오래 차단할 수 있습니다"
     assert launcher.procs[0].killed and not _os.path.exists(marker)
 
 
@@ -710,7 +710,7 @@ def test_못_지우면_표시를_남기고_다음에_켤_때_먼저_지운다():
     browser.close()
     marker = _os.path.join(browser._storage, SESSION_MARKER)
     assert _os.path.exists(marker) and any("프로필이 바쁩니다" in m for m in logged)
-    assert launcher.procs[0].killed, "지우기에 실패해도 창은 닫혀야 합니다(종료를 막지 않음)"
+    assert launcher.procs[0].killed, "삭제에 실패해도 창은 닫혀야 합니다(종료를 차단하지 않음)"
     launcher.command_reply = {"ok": True}
     browser.navigate("goto", "https://example.com")       # 다시 켠다
     assert launcher.commands[-1] == (launcher.procs[1], "clear-browsing-data")
@@ -723,7 +723,7 @@ def test_못_지우면_표시를_남기고_다음에_켤_때_먼저_지운다():
 def test_수동_전체_지우기는_범위를_좁히지_않는다():
     browser, _windows, launcher, _log, _ = _browser()
     browser.clear_data()
-    assert "kinds" not in launcher.command_args[0], "수동 지우기가 사이트 세션만 지웠습니다"
+    assert "kinds" not in launcher.command_args[0], "수동 삭제가 사이트 세션만 삭제했습니다"
     browser.shutdown()
 
 
@@ -770,7 +770,7 @@ def test_꺼_두면_창도_조종_통로도_열지_않는다():
     with pytest.raises(AppBrowserError) as caught:
         browser.open("https://example.com")
     assert caught.value.code == "app_browser_disabled"
-    assert launcher.launches == [], "꺼 두었는데 브라우저 창을 띄웠다"
+    assert launcher.launches == [], "꺼 두었는데 브라우저 창을 표시했다"
     assert browser.status()["enabled"] is False
     browser.enabled = True
     browser.open()
@@ -786,10 +786,10 @@ def test_설정을_끄면_켜져_있던_브라우저를_닫고_다시_열지_않
     assert cfg["app_browser_enabled"] is True, "기본은 켜짐"
     cfg["app_browser_enabled"] = False
     srv._apply_app_settings_to_engine(cfg)
-    assert closed == [False], "로그인은 지우지 않고 창만 닫는다"
+    assert closed == [False], "로그인은 삭제하지 않고 창만 닫는다"
     assert srv.app_browser.enabled is False
     if srv.engine is not None:
-        assert srv.engine.rehearsal_web_in_app is False, "꺼 두면 리허설에서도 이 브라우저를 대신 쓰지 않는다"
+        assert srv.engine.rehearsal_web_in_app is False, "꺼 두면 리허설에서도 이 브라우저를 대신 사용하지 않는다"
     cfg["app_browser_enabled"] = True
     srv._apply_app_settings_to_engine(cfg)
     assert srv.app_browser.enabled is True and closed == [False]

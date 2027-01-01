@@ -83,17 +83,17 @@ def set_enabled(app_root: str, enabled: bool) -> Dict[str, Any]:
             return {"enabled": False, "how": "store", "message": f"Windows가 시작 프로그램 설정을 받지 않았습니다: {exc}"}
         result = {"enabled": new_state in ("enabled", "enabled_by_policy"), "how": "store", "detail": new_state}
         if enabled and new_state == "disabled_by_user":
-            result["message"] = ("Windows 설정 → 앱 → 시작 프로그램에서 'RUNNIVE'를 직접 꺼 두셨습니다. "
-                                 "그 화면에서 켜 주세요(앱이 대신 켤 수 없습니다).")
+            result["message"] = ("Windows 설정 → 앱 → 시작 프로그램에서 'RUNNIVE'가 꺼져 있습니다. "
+                                 "시작 프로그램 화면에서 켜 주세요(앱이 대신 켤 수 없습니다).")
         elif enabled and new_state == "disabled_by_policy":
-            result["message"] = "회사 정책이 시작 프로그램을 막고 있습니다. IT 담당자에게 문의하세요."
+            result["message"] = "회사 정책이 시작 프로그램을 차단하고 있습니다. IT 담당자에게 문의하세요."
         return result
     # 다른 데이터 폴더로 켠 Ornel(ORNEL_DATA_DIR - 처음 쓰는 사람 시험 앱·개발용)은 시작 프로그램에 적지 않는다. 적는 명령에는
     # 그 폴더가 없어, 다음 로그인 때 **사용자의 진짜 데이터로** 시험용 사본이 켜졌다(2026-11-22 12차 시험이 실제로 남겼다).
     # 이름(RUN_VALUE)이 하나라 사용자의 진짜 Ornel 설정도 덮어쓴다. 끄기(지우기)도 같은 까닭으로 하지 않는다.
     if os.environ.get("ORNEL_DATA_DIR"):
         return {"enabled": False, "how": "registry",
-                "message": "다른 데이터 폴더로 켠 RUNNIVE(시험용)이라 시작 프로그램은 바꾸지 않습니다."}
+                "message": "다른 데이터 폴더로 켠 RUNNIVE(시험용)이라 시작 프로그램은 변경하지 않습니다."}
     import winreg
     try:
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:

@@ -131,7 +131,15 @@ class RecordingOverlay:
             # PC가 바쁘면 '실시간 녹화 중' 창이 한동안 남았다(부하 시험에서 재현). 만든 스레드에서 직접 닫는다.
             self._dispose_root()
             return
-        self._inbox.run(self.root, hwnd)    # mainloop 대신 - 다른 스레드가 넘긴 일을 깨우는 메시지로 받는다
+        self._scene_hwnd = ctypes.c_void_p(hwnd)
+        self._scene_monitor = None
+        try:
+            self._inbox.run(self.root, hwnd)    # mainloop 대신 - 다른 스레드가 넘긴 일을 깨우는 메시지로 받는다
+        finally:
+            if self._scene_monitor:
+                ctypes.windll.wtsapi32.WTSUnRegisterSessionNotification(self._scene_hwnd)
+                ctypes.windll.comctl32.RemoveWindowSubclass(self._scene_hwnd, self._scene_monitor, 1)
+                self._scene_monitor = None
 
     def _dispose_root(self):
         try:
@@ -169,6 +177,9 @@ class RecordingOverlay:
                 text, dot = text[len(mark):].lstrip(), color
                 break
         cx, cy = w // 2 - ox, 30 - oy
+        if getattr(self, "scene_bounds", None):
+            left, top, right, _ = self.scene_bounds
+            cx, cy = (left + right) // 2 - ox, top + 30 - oy
         self.prompt_text_id = self.canvas.create_text(cx, cy, text=text, fill="#ff3b30", font=("Malgun Gothic", 16, "bold"))
         bbox = self.canvas.bbox(self.prompt_text_id)
         if bbox and dot:
@@ -183,6 +194,41 @@ class RecordingOverlay:
             self.prompt_rect_id = self.canvas.create_rectangle(bbox[0]-10, bbox[1]-5, bbox[2]+10, bbox[3]+5, fill="white", outline="#ff3b30", width=2)
             # 글이 원보다 먼저 만들어져 맨 아래라, 글 밑으로만 내리면 원과 글 모두 배경 위에 온다.
             self.canvas.tag_lower(self.prompt_rect_id, self.prompt_text_id)
+
+    def _monitor_changes(self):
+        # Observe transitions during Pause as well as while frames are arriving.
+        c = ctypes
+        common = c.WinDLL("comctl32")
+        common.DefSubclassProc.restype = c.c_ssize_t
+        self.scene_invalid = False
+
+        @c.WINFUNCTYPE(c.c_ssize_t, c.c_void_p, c.c_uint, c.c_size_t, c.c_ssize_t, c.c_size_t, c.c_size_t)
+        def watch(hwnd, msg, wp, lp, subclass, data):
+            if msg in (0x7E, 0x2B1) or (msg == 0x218 and wp in (4, 7, 18)):
+                self.scene_invalid = True
+            return common.DefSubclassProc(c.c_void_p(hwnd), msg, c.c_size_t(wp), c.c_ssize_t(lp))
+
+        if not common.SetWindowSubclass(self._scene_hwnd, watch, 1, 0):
+            raise PermissionError
+        self._scene_monitor = watch
+        if not c.windll.wtsapi32.WTSRegisterSessionNotification(self._scene_hwnd, 0):
+            self.scene_invalid = True
+            raise PermissionError
+
+    def confirm_prompt(self, text):
+        drawn = threading.Event()
+
+        def show():
+            if not self._scene_monitor:
+                self._monitor_changes()
+            self.prompt_text = text
+            self._draw_prompt()
+            self.root.update_idletasks()
+            drawn.set()
+
+        self._post(show)
+        if not drawn.wait(1):
+            raise TimeoutError
 
     def update_prompt(self, new_prompt):
         if not self.is_running or not self.root: return

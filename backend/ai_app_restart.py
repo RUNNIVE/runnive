@@ -33,13 +33,13 @@ APPS = {
     "claude": {
         "label": "Claude Desktop", "main": "claude.exe", "names": ("claude.exe",), "prefixes": (),
         "store": "Claude", "installer": "AnthropicClaude", "app_id": "Claude",
-        "manual": "트레이의 Claude 아이콘을 오른쪽 클릭해 끝내기(Quit)를 누른 뒤 다시 켜 주세요.",
+        "manual": "트레이의 Claude 아이콘을 오른쪽 클릭해 종료(Quit)를 누른 뒤 다시 켜 주세요.",
         "relaunch": "시작 메뉴에서 Claude를 켜 주세요.",
     },
     "codex": {
         "label": "Codex 앱", "main": "chatgpt.exe", "names": ("chatgpt.exe",), "prefixes": ("codex",),
         "store": "OpenAI.Codex", "installer": None, "app_id": "App",
-        "manual": "작업 표시줄 오른쪽 아래 트레이에서 Codex를 끝낸 뒤(없으면 작업 관리자에서) 다시 켜 주세요.",
+        "manual": "작업 표시줄 오른쪽 아래 트레이에서 Codex를 종료한 뒤(없으면 작업 관리자에서) 다시 켜 주세요.",
         "relaunch": "시작 메뉴에서 Codex를 켜 주세요.",
     },
 }

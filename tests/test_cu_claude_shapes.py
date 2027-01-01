@@ -101,8 +101,8 @@ class _Env:
 
 DESKTOP = [("mcp__computer-use__request_access", {"apps": ["메모장"]}, False),
            ("mcp__computer-use__screenshot", {}, (64, 40)),
-           ("mcp__computer-use__left_click", {"coordinate": [120, 80], "action_summary": "입력칸 누르기"}, False),
-           ("mcp__computer-use__type", {"text": "글자표식", "action_summary": "글자 넣기"}, False)]
+           ("mcp__computer-use__left_click", {"coordinate": [120, 80], "action_summary": "입력란 누르기"}, False),
+           ("mcp__computer-use__type", {"text": "텍스트표식", "action_summary": "텍스트 입력"}, False)]
 B = "mcp__Claude_Browser__"
 # 실측 모양: 미리보기 서버 켜기 → 창 크기 → 페이지 스크립트 → 좌표 클릭 → 캡처 → 묶음(ref 클릭·입력·기다림·캡처) → 이동·읽기
 BROWSER_PANE = [(B + "preview_start", {"name": "서버표식"}, False),
@@ -235,11 +235,19 @@ def test_대상을_못_푼_앱_안_브라우저_동작은_4_3으로_옮기지_�
     for e in cu:
         if e["op"] == "observe":
             assert shapes[e["native_id"]][0] == "observation"
+        elif e["kind"] == "wait":
+            assert shapes[e["native_id"]] == ("action", "wait.explicit")        # 기다리기는 대상이 없어도 그대로 된다(0.5)
+        elif e["kind"] in bridge._PANE_GOTO and str(e.get("url") or "").startswith("http"):
+            assert shapes[e["native_id"]] == ("control", "page.setup")          # 주소 가기는 그대로 된다(2026-12-15)
+        elif e["kind"] in bridge._PANE_TIDY:
+            assert shapes[e["native_id"]] == ("control", "tidy")                # 정리만 한 일은 재생할 필요가 없다(0.5)
         else:
             assert shapes[e["native_id"]] == ("context", "browser_pane")       # 0.3 때와 같은 맥락 사건
     rows = tc.convert(ir02)["actions"]
+    kinds = {e["native_id"]: e["kind"] for e in cu}
+    rows = [r for r in rows if kinds[r["event"]] not in ("wait", "browser.navigate")]
     assert rows and all(r["status"] in (tc.UNRESOLVED, tc.REMOVED) for r in rows)
-    assert not any(r.get("step") for r in rows)             # Ornel 단계가 하나도 생기지 않는다
+    assert not any(r.get("step") for r in rows)             # 기다리기 말고는 Ornel 단계가 하나도 생기지 않는다
 
 
 # ── 맥락 도구는 browser로 오탐하지 않는다 · 상태 ──────────────────────────────
@@ -447,7 +455,7 @@ def _review(env, sid, calls):
 
 def test_풀린_역할·글자_대상_클릭은_관리형_브라우저_후보가_된다():
     env = _Env()
-    tree = TREE + '  generic "글자표식" [ref_7]\n'
+    tree = TREE + '  generic "텍스트표식" [ref_7]\n'
     read = (B + "read_page", {}, False, {"text": tree + _ctx("seed", "http://localhost:1/a")})
     rid, select, view, store = _review(env, "c-lift", [read, _click("ref_3"), _click("ref_7")])
     acts = [v for v in view["steps"] if v["role"] == "act"]
@@ -456,8 +464,8 @@ def test_풀린_역할·글자_대상_클릭은_관리형_브라우저_후보가
     steps = view["conversion"]["steps"]
     assert steps == [{"do": "browser", "backend": "managed", "by": "role", "target": "저장표식", "role": "button",
                       "op": "click", "name": "'저장표식' 클릭"},
-                     {"do": "browser", "backend": "managed", "by": "text", "target": "글자표식", "op": "click",
-                      "name": "'글자표식' 클릭"}]
+                     {"do": "browser", "backend": "managed", "by": "text", "target": "텍스트표식", "op": "click",
+                      "name": "'텍스트표식' 클릭"}]
     first = next(v for v in env.lib.review(rid, select)["steps"] if "start_url" in v["needs"])
     env.lib.review_decide(rid, select, first["id"], {"start_url": "http://localhost:1/a"})   # 기록에 이동이 없다
     made = env.lib.review_build(rid, select, "브라우저 작업", store)        # 기존 컴파일러·Script v2 검증을 그대로 통과
@@ -470,13 +478,15 @@ def test_못_푼_ref·좌표·포커스_입력은_좌표로_바꾸지_않고_이
     nav = (B + "navigate", {"url": "http://localhost:1/b"}, False, {"text": "navigated" + _ctx("seed", "http://localhost:1/b")})
     coord = (B + "computer", {"action": "left_click", "coordinate": [5, 6]}, False,
              {"text": "left_click at (5, 6)" + _ctx("seed", "http://localhost:1/b")})
-    typed = (B + "computer", {"action": "type", "text": "글자표식"}, False, {"text": "typed 4 chars" + _ctx("seed", "http://localhost:1/b")})
+    typed = (B + "computer", {"action": "type", "text": "텍스트표식"}, False, {"text": "typed 4 chars" + _ctx("seed", "http://localhost:1/b")})
     _rid, _select, view, _store = _review(env, "c-block", [READ, nav, _click("ref_3", url="http://localhost:1/b"), coord, typed])
     conv = view["conversion"]
     assert not any(s.get("do") in ("click", "type") for s in conv["steps"])          # 좌표·데스크톱 입력으로 빠지지 않음
     stale = next(v for v in view["steps"] if (v.get("refs") or [{}])[0].get("state") == "stale")
-    assert stale["status"] == "unconvertible" and any("페이지가 바뀐" in r for r in stale["reasons"])
-    others = [v for v in view["steps"] if v["role"] == "act" and not v.get("refs")]
+    assert stale["status"] == "unconvertible" and any("페이지가 변경된" in r for r in stale["reasons"])
+    moves = [v for v in view["steps"] if v["type"] == "navigate"]
+    assert moves and all(v["status"] != "unconvertible" for v in moves)               # 주소 가기는 그대로 된다(2026-12-15)
+    others = [v for v in view["steps"] if v["role"] == "act" and not v.get("refs") and v["type"] != "navigate"]
     assert others and all(v["status"] == "unconvertible" for v in others)
     assert all(any("좌표·키·이동·포커스" in r for r in v["reasons"]) for v in others)
 
@@ -512,7 +522,7 @@ def test_체크박스·실패한_동작은_후보가_아니고_안내_글_칸은
 # ── 4.3 끝까지: 시작 주소 → 승격(새 파일·열린 매크로·액션) → 리허설 ─────────────────
 def _ready_browser_task(env, sid):
     """풀린 클릭 두 개뿐인 Claude 브라우저 작업(기록에 페이지 이동이 없다 - 실측 후보 작업 34개 중 28개가 이 모양)."""
-    tree = TREE + '  generic "글자표식" [ref_7]\n'
+    tree = TREE + '  generic "텍스트표식" [ref_7]\n'
     read = (B + "read_page", {}, False, {"text": tree + _ctx("seed", "http://localhost:1/a")})
     rid, select, _result, store = _review(env, sid, [read, _click("ref_3"), _click("ref_7")])
     return rid, select, store
@@ -629,7 +639,7 @@ def test_사람이_시작한_4_3_리허설은_브라우저_단계를_Ornel_브�
     assert state["status"] == "completed", state.get("failure_message")
     # 이동은 실제로 열고, 클릭은 대상을 찾아 표시만 한다(누르지 않음). 데스크톱 입력은 없다.
     assert calls == [("run", "goto", "http://localhost:1/a"), ("highlight", "click", "저장표식"),
-                     ("highlight", "click", "글자표식")]
+                     ("highlight", "click", "텍스트표식")]
     assert touched == []
     # AI가 부른 리허설(기본)은 지금처럼 사용자가 보는 브라우저를 건드리지 않는다
     state2, calls2, touched2 = _rehearse(env, store, made, None, monkeypatch)
@@ -789,10 +799,10 @@ def test_변환_불가는_한꺼번에_빼고_대안을_고른_단계와_스크�
     import backend.server as srv
     env = _Env()
     ctx = _ctx("seed", "http://localhost:1/a")
-    nav = (B + "navigate", {"url": "http://localhost:1/a"}, False, {"text": "navigated" + ctx})
+    nav = (B + "navigate", {"url": "back"}, False, {"text": "navigated" + ctx})          # 뒤로 가기는 주소가 없다
     coord = (B + "computer", {"action": "left_click", "coordinate": [5, 6]}, False, {"text": "left_click at (5, 6)" + ctx})
     script = (B + "javascript_tool", {"action": "javascript_exec", "text": "스크립트표식()"}, False, {"text": "1" + ctx})
-    rid, select, _res, store = _review(env, "s-bulk", [nav, READ, script, _click("ref_3"), coord, _type("글자표식")])
+    rid, select, _res, store = _review(env, "s-bulk", [nav, READ, script, _click("ref_3"), coord, _type("텍스트표식")])
     view = env.lib.review(rid, select)
     assert view["script_skipped"] == 1                     # 접힌 페이지 스크립트 1개는 옮기지 않는다고 알린다
     open_ids = [v["id"] for v in view["steps"] if "unconvertible" in v["needs"] and not v["decision"]]
@@ -848,10 +858,10 @@ def test_AI가_누른_뒤_확인한_새_글자는_결과_확인_후보가_되고
 
 def test_다른_기록에서도_비슷한_일을_시켰으면_또_시킨_일로_표시하고_지문만_남긴다():
     env = _Env()
-    tree = TREE + '  generic "글자표식" [ref_7]\n  link "다음표식" [ref_9]\n'
+    tree = TREE + '  generic "텍스트표식" [ref_7]\n  link "다음표식" [ref_9]\n'
     read = (B + "read_page", {}, False, {"text": tree + _ctx("seed", "http://localhost:1/a")})
     same = [read, _click("ref_3"), _click("ref_7"), _click("ref_9")]
-    other_tree = 'button "전혀다른표식" [ref_3]\n  link "엉뚱한표식" [ref_9]\n'
+    other_tree = 'button "전혀다른표식" [ref_3]\n  link "잘못된표식" [ref_9]\n'
     other = [(B + "read_page", {}, False, {"text": other_tree + _ctx("seed", "http://localhost:1/a")}),
              _click("ref_3"), _click("ref_9")]
     env.transcript("s-sim-a", same)

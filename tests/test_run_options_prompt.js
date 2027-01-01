@@ -41,11 +41,20 @@ function client(appState) {
     return { c, els };
 }
 
+{
+    const {c,els} = client({});
+    context.window.RecordScenes = {blockStart:()=>true};
+    c.startEngine();
+    assert.notEqual(els['run-options-modal'].style.display,'flex');
+    assert.deepEqual(c.calls,[]);
+    delete context.window.RecordScenes;
+}
+
 async function testAsksBeforeARealStart() {
     const { c, els } = client({ use_antiban: true, stop_on_user_input: false, hide_overlay: false });
     c.startEngine();
-    assert.strictEqual(els['run-options-modal'].style.display, 'flex', '시작 전에 실행 설정 창이 떠야 합니다');
-    assert.deepStrictEqual(c.calls, [], '고르기 전에 시작하면 안 됩니다');
+    assert.strictEqual(els['run-options-modal'].style.display, 'flex', '시작 전에 실행 설정 창이 표시돼야 합니다');
+    assert.deepStrictEqual(c.calls, [], '선택하기 전에 시작하면 안 됩니다');
     assert.strictEqual(els['ro-use-antiban'].checked, true, '저장된 값으로 채워야 합니다');
 
     els['ro-hide-overlay'].checked = true;
@@ -69,7 +78,7 @@ async function testRehearsalAndStepModeNeverAsk() {
     for (const args of [[true, false], [false, true]]) {
         const { c, els } = client({});
         c.startEngine(...args);
-        assert.notStrictEqual(els['run-options-modal'].style.display, 'flex', `${args}: 확인용 실행은 묻지 않습니다`);
+        assert.notStrictEqual(els['run-options-modal'].style.display, 'flex', `${args}: 확인용 실행은 확인하지 않습니다`);
         assert.strictEqual(c.calls[0].p, 'engine/start');
     }
 }
@@ -94,13 +103,13 @@ async function testResumeQuestionStillComesAfterOptions() {
     const { c, els } = client({ last_stop_point: { label: '사이클 1' } });
     c.startEngine();
     await c.confirmRunOptions();
-    assert.strictEqual(els['resume-confirm-modal'].style.display, 'flex', '실행 설정 다음에 이어서 시작할지 묻습니다');
+    assert.strictEqual(els['resume-confirm-modal'].style.display, 'flex', '실행 설정 다음에 이어서 시작할지 확인합니다');
     assert.ok(!c.calls.some(x => x.p === 'engine/start'));
 }
 
 function testMarkup() {
-    assert.ok(html.includes('id="run-options-modal"') && html.includes('다음부터는 이 설정을 따르고 묻지 않음'));
-    assert.ok(html.includes('id="global-ask-run-options"'), '설정에서 다시 묻게 할 수 있어야 합니다');
+    assert.ok(html.includes('id="run-options-modal"') && html.includes('다음부터는 이 설정을 따르고 확인하지 않음'));
+    assert.ok(html.includes('id="global-ask-run-options"'), '설정에서 다시 확인하게 할 수 있어야 합니다');
     assert.ok(source.includes("data.command === 'open_run_options'"), 'F9도 같은 창을 거쳐야 합니다');
 }
 

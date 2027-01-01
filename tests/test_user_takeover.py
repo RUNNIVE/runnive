@@ -59,7 +59,7 @@ def test_커서가_그대로면_계속_실행한다():
 
 def test_사람이_마우스를_움직이면_멈추고_이유를_알린다():
     engine, notices = _run([(100, 100), (100, 100)] + [(400, 400)] * 20)
-    assert engine.is_running is False, "안 멈췄다"
+    assert engine.is_running is False, "정지하지 않았다"
     assert notices and "마우스" in notices[0], notices
 
 
@@ -89,7 +89,7 @@ def test_마우스_훅을_쓰지_않는다():
     import inspect
     source = inspect.getsource(MacroEngine._user_took_over)
     for forbidden in ("mouse.hook", "keyboard.hook", "add_hotkey"):
-        assert forbidden not in source, f"{forbidden}을 쓰고 있다"
+        assert forbidden not in source, f"{forbidden}을 사용하고 있다"
 
 
 def test_매크로_파일에_함께_저장된다():

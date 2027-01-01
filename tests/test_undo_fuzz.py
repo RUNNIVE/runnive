@@ -76,7 +76,7 @@ def _무작위편집(st, rnd):
         st["current_cycle_idx"] = min(st["current_cycle_idx"], len(st["cycles"]) - 1)
         return "cycle"
     if 무엇 == "사이클이름":
-        rnd.choice(st["cycles"])["name"] = "바뀐%d" % rnd.randrange(1000)
+        rnd.choice(st["cycles"])["name"] = "변경된%d" % rnd.randrange(1000)
         return "cycle"
     if 무엇 == "스텝추가":
         if st["action_order"]:
@@ -183,7 +183,7 @@ def test_한_탭을_되돌려도_다른_탭이_한_일은_남는다():
 
         for 칸 in (set(맨끝) | set(뒤)) - 건드린칸:
             if 뒤.get(칸) != 맨끝.get(칸):
-                어긋남.append((씨앗, "안 건드린 칸 '%s'이 바뀜" % 칸))
+                어긋남.append((씨앗, "안 변경한 칸 '%s'이 변경됨" % 칸))
 
         for path, before, after in 되돌릴것.changes:
             try:
@@ -199,7 +199,7 @@ def test_한_탭을_되돌려도_다른_탭이_한_일은_남는다():
             if 지금 is _NoPath and before is _NoPath:
                 continue
             if not _jsonish_equal(지금, before):
-                어긋남.append((씨앗, "건드린 자리가 안 돌아감: %s" % (path,)))
+                어긋남.append((씨앗, "변경한 위치가 안 돌아감: %s" % (path,)))
 
     assert 돌린것 >= 150, "탭을 오가는 묶음이 거의 안 만들어졌습니다: %d" % 돌린것
     assert not 어긋남, "어긋남 %d건: %s" % (len(어긋남), 어긋남[:3])

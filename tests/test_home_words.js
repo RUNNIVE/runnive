@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // 홈에서 연 창은 홈 목록의 말(사이클·줄)로, 세부 편집 탭에서 연 같은 창은 예전 말(사이클·스텝) 그대로.
 // 처음 쓰는 사람 시험에서 사이클·사이클·트리거·스텝이 섞여 헷갈렸다 - 말을 통째로 바꾸지 않고, 홈에서 열었을 때만 바꾼다.
-// 지키는 것: 만들기 창 단추(1), 기다리기·갈림길 창 이름(2)·자리 고르개(3)·고르개 글(5), 반복·대기 창 이름(6)·미리보기(7).
+// 지키는 것: 만들기 창 단추(1), 기다리기·조건 분기 창 이름(2)·자리 고르개(3)·고르개 글(5), 반복·대기 창 이름(6)·미리보기(7).
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -47,7 +47,7 @@ const c = Object.create(context.ApiClient.prototype);
 const at = tab => { nav.tab = tab; };
 
 const state = (names, extra = {}) => Object.assign({
-    actions: { a: { id: 'a', name: '메모 쓰기', type: 'key_down' }, b: { id: 'b', name: '저장', type: 'key_down' } },
+    actions: { a: { id: 'a', name: '메모 사용', type: 'key_down' }, b: { id: 'b', name: '저장', type: 'key_down' } },
     conditions: [],
     cycles: names.map(n => ({ name: n, actions: [{ action_id: 'a' }, { action_id: 'b' }] })),
     global_sequence: names.map((_n, i) => ({ type: 'cycle', cycle_index: i, loop_mode: 'once', loop_count: 1 })),
@@ -60,13 +60,13 @@ const keyLabel = () => { c.openKeyEntryModal(); return get('key-entry-save-btn')
 c.uiMode = 'advanced';
 c.appState = state(['사이클 1']);
 at('home');
-assert.strictEqual(keyLabel(), '목록에 넣기', '홈에서 연 만들기 창은 목록에 넣는다고 말한다');
+assert.strictEqual(keyLabel(), '목록에 추가', '홈에서 연 만들기 창은 목록에 추가한다고 말한다');
 c.appState = state(['준비', '메일 확인부터']);
-assert.strictEqual(keyLabel(), '‘메일 확인부터’ 끝에 넣기', '사이클이 여럿이면 어느 사이클 끝인지 말한다');
-c.appState = state(['준비', '아주아주 긴 사이클 이름이라 단추가 넘친다']);
-assert.strictEqual(keyLabel(), '‘아주아주 긴 사이클 이름이라…’ 끝에 넣기', '긴 이름은 줄여서');
+assert.strictEqual(keyLabel(), '‘메일 확인부터’ 끝에 추가', '사이클이 여러 개면 어느 사이클 끝인지 말한다');
+c.appState = state(['준비', '아주아주 긴 사이클 이름이라 버튼이 넘친다']);
+assert.strictEqual(keyLabel(), '‘아주아주 긴 사이클 이름이라 버튼이 넘친다’ 끝에 추가', '긴 이름도 자르지 않는다');
 c.appState = state(['사이클 1'], { place_new_actions: false });
-assert.strictEqual(keyLabel(), '액션 만들기 (사이클에 넣지 않음)', '넣지 않기로 한 때는 만들기만 한다고 말한다');
+assert.strictEqual(keyLabel(), '액션 만들기 (사이클에 추가하지 않음)', '추가하지 않기로 한 때는 만들기만 한다고 말한다');
 c.appState = state(['사이클 1']);
 at('action');                                       // Ctrl+K로 세부 편집 탭에서 연 창
 assert.strictEqual(keyLabel(), '현재 사이클에 추가');
@@ -75,7 +75,7 @@ at('home');
 assert.strictEqual(keyLabel(), '실행 순서에 추가', '간단 모드는 그대로');
 c.uiMode = 'advanced';
 
-// ── 2·3·5. 기다리기·갈림길 창 ──
+// ── 2·3·5. 기다리기·조건 분기 창 ──
 c._fillCycleTriggerFields = step => { get('trigger-check-mode').value = step.check_once ? 'once' : 'wait'; c.onTriggerCheckModeChange(); };
 c.renderConditionPicker = () => {};
 c._updateCycleTriggerModeHelp = () => {};
@@ -87,25 +87,25 @@ const title = () => get('cycle-trigger-title').textContent;
 const positions = () => get('trigger-bind-action').options.map(o => o.text);
 
 at('home');
-c._homeListAddTrigger(0, false);                    // 홈 목록의 '⏳ 기다리기 넣기'
-assert.strictEqual(title(), '⏳ 기다리기 넣기');
-assert.deepStrictEqual(positions(), ['‘메모 쓰기’ 앞 (1번 줄)', '‘저장’ 앞 (2번 줄)', '사이클 맨 끝 (모든 줄 뒤)']);
-assert(get('trigger-bind-help').textContent.startsWith('고른 줄 바로 앞에서'), get('trigger-bind-help').textContent);
+c._homeListAddTrigger(0, false);                    // 홈 목록의 '⏳ 조건 대기 추가'
+assert.strictEqual(title(), '⏳ 조건 대기 추가');
+assert.deepStrictEqual(positions(), ['‘메모 사용’ 앞 (1번 줄)', '‘저장’ 앞 (2번 줄)', '사이클 맨 끝 (모든 줄 뒤)']);
+assert(get('trigger-bind-help').textContent.startsWith('선택한 줄 바로 앞에서'), get('trigger-bind-help').textContent);
 assert.strictEqual(opt('#trigger-after option[value="resume"]').textContent, '다음 줄로 계속');
 assert.strictEqual(opt('#trigger-nd-sequence-after option[value="resume"]').textContent, '다음 줄로 계속');
-assert.strictEqual(opt('#trigger-after option[value="stop_after_action"]').textContent, '이 기다리기를 마치고 정지');
-c._homeListAddTrigger(0, true);                     // '🔀 갈림길 넣기'
-assert.strictEqual(title(), '🔀 갈림길 넣기');
-assert.strictEqual(opt('#trigger-not-detected option[value="stop_after_action"]').textContent, '이 갈림길을 마치고 정지');
+assert.strictEqual(opt('#trigger-after option[value="stop_after_action"]').textContent, '이 대기를 마치고 정지');
+c._homeListAddTrigger(0, true);                     // '🔀 조건 분기 추가'
+assert.strictEqual(title(), '🔀 조건 분기 추가');
+assert.strictEqual(opt('#trigger-not-detected option[value="stop_after_action"]').textContent, '이 조건 분기를 마치고 정지');
 c.openCycleTriggerModal(0, 0, { check_once: false, cond_index: null });
-assert.strictEqual(title(), '⏳ 기다리기 고치기', '홈에서 고치면 고치기');
+assert.strictEqual(title(), '⏳ 조건 대기 수정', '홈에서 수정하면 수정');
 
 at('cycle');                                        // 사이클 관리 탭의 ➕ 트리거 추가
 get('cycle-select').value = '0';
 c.addCycleTrigger();
 assert.strictEqual(title(), '사이클 트리거 추가', '세부 편집 탭에서 연 창은 예전 이름');
-assert.deepStrictEqual(positions(), ['‘메모 쓰기’ 전에 (1번째 액션)', '‘저장’ 전에 (2번째 액션)', '사이클 맨 끝 (모든 액션 뒤)']);
-assert(get('trigger-bind-help').textContent.startsWith('고른 액션 바로 앞에서'));
+assert.deepStrictEqual(positions(), ['‘메모 사용’ 전에 (1번째 액션)', '‘저장’ 전에 (2번째 액션)', '사이클 맨 끝 (모든 액션 뒤)']);
+assert(get('trigger-bind-help').textContent.startsWith('선택한 액션 바로 앞에서'));
 assert.strictEqual(opt('#trigger-after option[value="resume"]').textContent, '다음 액션으로 계속', '홈 말이 남아 있으면 안 된다');
 assert.strictEqual(opt('#trigger-after option[value="stop_after_action"]').textContent, '이 트리거를 마치고 정지');
 c.openCycleTriggerModal(0, 0, { check_once: true, cond_index: null });

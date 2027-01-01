@@ -349,6 +349,26 @@ class _SceneRun:
         self.location_only_checks = 0
         self.examples = {(item.action_id, item.slot): item.clipboard for item in scenario.examples}
 
+    def checkpoint(self):
+        # Explicit allowlist. Wall clocks, callbacks and live inputs are never saved.
+        return dict(now_us=self.now_us, response_at_us=self.response_at_us, page=self.page,
+                    window=self.window, cells=dict(self.cells), focus=self.focus, selected=self.selected,
+                    clipboard=self.clipboard, clipboard_example=self.clipboard_example,
+                    example_cells=sorted(self.example_cells), used_example=self.used_example,
+                    writes=dict(self.writes), held=sorted(self.held), location_only_checks=self.location_only_checks,
+                    uncertain=self.first_unverified_effect is not None)
+
+    def restore(self, state):
+        self.now_us, self.response_at_us = state["now_us"], state["response_at_us"]
+        self.page, self.window = state["page"], state["window"]
+        self.cells, self.focus, self.selected = dict(state["cells"]), state["focus"], state["selected"]
+        self.clipboard, self.clipboard_example = state["clipboard"], state["clipboard_example"]
+        self.example_cells, self.used_example = set(state["example_cells"]), state["used_example"]
+        self.writes, self.held = Counter(state["writes"]), set(state["held"])
+        self.location_only_checks = state["location_only_checks"]
+        if state["uncertain"]:
+            self.first_unverified_effect = self.emit("unsupported", reason="prefix")
+
     def check(self) -> None:
         if self.cancelled():
             raise _Stopped("cancelled")
@@ -553,7 +573,7 @@ class _SceneRun:
             verdict = reason
         elif any(check.status == "failed" for check in checks):
             verdict = "failed"
-        elif reason == "unsupported":
+        elif reason in {"unsupported", "partial"}:
             verdict = "unverified"
         elif self.first_unverified_effect or self.used_example or any(check.status == "example_only" for check in checks):
             verdict = "unverified"
@@ -582,7 +602,7 @@ def run_rehearsal(
     limits: RunLimits | None = None, cancelled: Callable[[], bool] | None = None,
 ) -> RunResult:
     if program.scenario_revision != scenario.revision:
-        raise ValueError("연습 장면이 바뀌었습니다. 다시 준비해 주세요.")
+        raise ValueError("연습 장면이 변경됐습니다. 다시 준비해 주세요.")
     if start != scenario.initial:
         raise ValueError("연습을 시작할 상태를 확인하지 못했습니다.")
     run = _SceneRun(scenario, start, limits or RunLimits(), cancelled or (lambda: False))

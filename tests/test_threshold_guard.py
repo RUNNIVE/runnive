@@ -28,15 +28,15 @@ from macro_core import MacroEngine
 
 def test_엔진이_쓰는_임계값을_범위_안으로_되돌린다():
     clamp = MacroEngine._usable_threshold
-    assert clamp(0.0) == 0.1, "0이면 없는 그림도 찾았다고 한다"
+    assert clamp(0.0) == 0.1, "0이면 없는 이미지도 찾았다고 한다"
     assert clamp(-5) == 0.1
-    assert clamp(1.5) == 0.999, "1을 넘으면 있는 그림도 못 찾는다"
+    assert clamp(1.5) == 0.999, "1을 넘으면 있는 이미지도 못 찾는다"
     assert clamp(99) == 0.999
     assert clamp(0.5) == 0.5, "제대로 된 값은 그대로 둬야 한다"
     assert clamp(0.1) == 0.1
     # 화면에서 고를 수 있는 최대값 100%(=1.0)로 둬도 자기 자신은 찾아야 한다.
     # OpenCV 유사도는 float32라 똑같은 그림도 0.99999976이 나온다(실측).
-    assert clamp(1.0) == 0.999, "100%로 두면 픽셀까지 같은 그림도 못 찾게 된다"
+    assert clamp(1.0) == 0.999, "100%로 두면 픽셀까지 같은 이미지도 못 찾게 된다"
 
 
 def test_숫자가_아니면_기본값으로():
@@ -83,7 +83,7 @@ def test_임계값이_너무_높아도_있는_그림은_찾는다():
     for thr in (1.0, 1.5, 99, "999"):
         got = engine._evaluate_single_condition(
             {"cond_type": "image", "images": [present], "threshold": thr}, screen, "")
-        assert got is True, f"임계값 {thr!r}에서 화면에 있는 그림을 못 찾았다"
+        assert got is True, f"임계값 {thr!r}에서 화면에 있는 이미지를 찾지 못했다"
 
 
 def test_제대로_된_임계값은_그대로_판단한다():
@@ -99,7 +99,7 @@ def test_제대로_된_임계값은_그대로_판단한다():
 
 
 def test_찾아_클릭도_같은_확인을_거친다():
-    """조건만 고치고 '찾아 클릭'을 두면 같은 고장이 그쪽에 남는다."""
+    """조건만 고치고 '화면 인식 클릭'을 두면 같은 고장이 그쪽에 남는다."""
     import ast
     import inspect
     import textwrap
@@ -107,10 +107,10 @@ def test_찾아_클릭도_같은_확인을_거친다():
     tree = ast.parse(src)
     names = [n.func.attr for n in ast.walk(tree)
              if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)]
-    assert "_usable_threshold" in names, "찾아 클릭이 임계값을 확인하지 않습니다."
+    assert "_usable_threshold" in names, "화면 인식 클릭이 임계값을 확인하지 않습니다."
 
 
-# ── 반복 찾아 클릭의 시간·간격 ────────────────────────────────────────────────
+# ── 반복 화면 인식 클릭의 시간·간격 ────────────────────────────────────────────────
 
 def test_반복_시간이_0이면_기본값으로_되돌린다():
     """'지정 시간 동안 반복 클릭'을 0초로 두면 **한 번도 안 돌고** 끝난다(실측).
@@ -126,7 +126,7 @@ def test_반복_시간이_0이면_기본값으로_되돌린다():
     assert pos(10 ** 10000, 10.0) == 10.0
     assert pos(True, 10.0) == 10.0
     assert pos(3.5, 10.0) == 3.5, "제대로 된 값은 그대로 둬야 한다"
-    assert pos("2.5", 10.0) == 2.5, "스크립트는 손으로 적어서 글자로 올 수 있다"
+    assert pos("2.5", 10.0) == 2.5, "스크립트는 손으로 적어서 텍스트로 올 수 있다"
 
 
 def test_스캔_간격이_0이면_쉬지_않고_돈다():

@@ -115,4 +115,4 @@ def test_지난_파일_주의는_원격_알림도_보낸다(monkeypatch):
     server._report_run_issues({}, {"errors": 0, "skips": 0, "warnings": 1, "items": [other]})
     assert sent == [], "보통 경고는 예전처럼 알리지 않는다"
     server._report_run_issues({}, {"errors": 0, "skips": 0, "warnings": 2, "items": [other, stale]})
-    assert len(sent) == 1 and "주간보고.csv" in sent[0], "알림에는 알리게 된 까닭(지난 파일)을 적는다"
+    assert len(sent) == 1 and "주간보고.csv" in sent[0], "알림에는 알리게 된 이유(지난 파일)을 적는다"

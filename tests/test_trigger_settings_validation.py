@@ -74,7 +74,7 @@ def test_제대로_된_값은_그대로_저장된다():
     """검사를 더했다고 평범한 저장까지 막히면 안 된다."""
     srv = _srv()
     for directive in srv.TRIGGER_DIRECTIVES:
-        # '현재 사이클 중단'은 대기(포그라운드) 자리에 끊을 사이클이 없어 막는다(Step A) -
+        # '이 사이클 중단'은 대기(포그라운드) 자리에 끊을 사이클이 없어 막는다(Step A) -
         # 백그라운드에서는 그대로 저장된다. tests/test_trigger_runtime_cleanup.py 참고.
         background = directive == "break_cycle"
         out = _순서저장(srv, after_trigger=directive, not_detected_action="skip", is_background=background)

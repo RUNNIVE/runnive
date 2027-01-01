@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """사용자에게는 .json도 .ams도 그냥 "내 매크로"여야 한다.
 
-사용자가 만든 매크로는 `.json`, AI가 만든 워크플로는 `.ams`로 저장된다. 예전에는
+사용자가 만든 매크로는 `.json`, AI가 만든 매크로는 `.ams`로 저장된다. 예전에는
 불러오기·저장이 확장자를 `.json`으로 강제해서:
 
   - AI가 만든 매크로가 **불러오기 목록에 아예 안 보였다.** 사용자가 한 번도 연 적이
@@ -88,7 +88,7 @@ def test_확장자를_안_적으면_예전처럼_json으로_본다():
 
 
 def test_ams를_열어_고치고_저장하면_ams로_되돌아간다():
-    """.json으로 바꿔 저장하면 AI가 보던 워크플로는 옛 내용에 멈춰 있는데
+    """.json으로 바꿔 저장하면 AI가 보던 매크로는 옛 내용에 멈춰 있는데
     사용자는 자기가 고친 것이 반영된 줄 안다."""
     srv = _server(tempfile.mkdtemp(prefix="ornel_test_fmt4_"))
     파일 = _make_agent_macro(srv)
@@ -102,19 +102,19 @@ def test_ams를_열어_고치고_저장하면_ams로_되돌아간다():
     assert 결과.get("status") == "saved", 결과
     assert 결과.get("filename") == "주간보고서.ams"
     본문 = open(os.path.join(srv.SAVES_DIR, "주간보고서.ams"), encoding="utf-8").read()
-    assert "새 문서(수정됨)" in 본문, "고친 내용이 .ams에 반영되지 않았다"
+    assert "새 문서(수정됨)" in 본문, "수정한 내용이 .ams에 반영되지 않았다"
     assert not os.path.exists(os.path.join(srv.SAVES_DIR, "주간보고서.ams.json")), \
-        "엉뚱한 이름(.ams.json)으로 저장됐다"
+        "잘못된 이름(.ams.json)으로 저장됐다"
 
 
 def test_없어진_파일은_목록에서_빠진다():
     """지워진 파일이 목록에 남아 있으면 눌렀을 때 실패한다."""
     srv = _server(tempfile.mkdtemp(prefix="ornel_test_fmt5_"))
-    srv.save_macro(srv.SaveRequest(filename="지울것"))
-    assert "지울것.json" in srv.get_recent()["recent_files"]
+    srv.save_macro(srv.SaveRequest(filename="삭제할것"))
+    assert "삭제할것.json" in srv.get_recent()["recent_files"]
 
-    os.remove(os.path.join(srv.SAVES_DIR, "지울것.json"))
-    assert "지울것.json" not in srv.get_recent()["recent_files"]
+    os.remove(os.path.join(srv.SAVES_DIR, "삭제할것.json"))
+    assert "삭제할것.json" not in srv.get_recent()["recent_files"]
 
 
 def test_매크로가_아닌_저장폴더_파일은_목록에_안_섞인다():

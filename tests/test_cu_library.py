@@ -343,10 +343,11 @@ def test_Ornel_저장소에는_대화_내용이_하나도_없다(env):
     text = blob.decode("utf-8")
     for name, marker in SENT.items():
         assert marker not in text, f"{name} 표식이 Ornel 저장소에 들어갔습니다"
-    # 화면에 보일 제목은 메모리에서 만든다(Claude는 세션 제목, Codex는 첫 요청 첫 줄 - 숫자는 가림)
+    # 화면에 보일 제목은 메모리에서 만든다(Claude는 세션 제목, Codex는 첫 요청 첫 줄). 위에서 본 대로 디스크에는 없다.
+    # 비밀번호·전화·카드로 보이는 번호만 가린다(test_제목은_계산할_숫자를_보여_주고_…)
     titles = {r["provider"]: (r["title"], r["title_source"]) for r in listed["records"]}
     assert titles["claude_code"][1] == "provider_title"
-    assert titles["codex"][1] == "first_request" and "7731" not in titles["codex"][0]
+    assert titles["codex"] == (SENT["request"], "first_request")
 
 
 # ---------------------------------------------------------------- 11. 묘비·깨진 파일
@@ -401,3 +402,18 @@ def test_목록_조회는_앱_화면_표식이_있어야_하고_바꾸기는_앱
     rid = ok["records"][0]["record_id"]
     assert getattr(srv.cu_record_forget(rid, _Req()), "status_code", 200) == 403
     assert srv.cu_record_forget(rid, _Req({"origin": "http://127.0.0.1:8000"}))["status"] == "forgotten"
+
+
+def test_제목은_계산할_숫자를_보여_주고_비밀일_수_있는_것은_무엇을_가렸는지_적는다():
+    """●●●로 바꾼 제목이 깨진 화면처럼 보였다(2026-12-27). 가릴 것은 그대로 가리되 이름을 적는다."""
+    from backend.computer_use.library import _clean_title
+    for shown in ("계산기로 4837 × 29를 계산해", "2026-12-24 보고서 정리", "매출 합계 10000원"):
+        assert _clean_title(shown) == shown
+    for text, hidden, word in (("비밀번호 4837을 입력해", "4837", "(가린 번호)"), ("otp code 482913 입력", "482913", "(가린 번호)"),
+                               ("010-1234-5678로 문자", "1234", "(가린 번호)"), ("1234-5678-9012-3456 결제", "9012", "(가린 번호)"),
+                               ("900101-1234567 확인", "900101", "(가린 번호)"), ("주문 12345678 조회", "12345678", "(가린 번호)"),
+                               ("https://a.b/c?key=1 열어줘", "key", "(웹 주소)"), ("a@b.com 에게 메일", "a@b", "(이메일)"),
+                               ("sk-abcdefghijklmnopqrstuv 추가해", "abcdef", "(가린 값)")):
+        title = _clean_title(text)
+        assert hidden not in title and word in title and "●" not in title, title
+    assert _clean_title("https://a.b/c") is None      # 가린 것뿐이면 제목으로 쓰지 않는다

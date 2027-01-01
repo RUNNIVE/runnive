@@ -34,7 +34,7 @@ def test_같은_변수를_여러_번_써도_전부_바뀐다():
 
 def test_자리표시자가_없으면_원문_그대로다():
     engine = _engine(a="1")
-    assert engine._expand_placeholders("그냥 글자") == "그냥 글자"
+    assert engine._expand_placeholders("텍스트") == "텍스트"
     assert engine._expand_placeholders("") == ""
     assert engine._expand_placeholders(None) == ""
 
@@ -77,7 +77,7 @@ def test_모르는_이름은_실행_로그에_남는다():
     engine = _engine()
     engine.update_status = seen.append
     engine._expand_placeholders("${오타}", label="붙여넣기")
-    assert any("오타" in m for m in seen), "모르는 변수를 조용히 넘어갔다"
+    assert any("오타" in m for m in seen), "모르는 변수를 알림 없이 넘어갔다"
 
 
 # ── 자격증명이 변수 경유로 새지 않는가 ──────────────────────────────────
@@ -111,7 +111,7 @@ def test_리허설_설명에는_비밀이_펼쳐지지_않는다():
     engine.secret_resolver = lambda ref: "진짜비밀번호"
     label = engine._describe_action_for_dry_run(
         {"type": "paste", "source": "text", "text": "${이름} ${비밀:pw}"})
-    assert "철수" in label, "리허설에서 변수가 안 보이면 확인할 수가 없다"
+    assert "철수" in label, "리허설에서 변수가 보이지 않으면 확인할 수가 없다"
     assert "진짜비밀번호" not in label
 
 

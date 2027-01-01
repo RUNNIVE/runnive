@@ -50,7 +50,7 @@ def test_일시중지시간은_monotonic_시계로만_정산한다():
         assert engine.pause_macro() is True
         clock.wall -= 60 * 60
         clock.mono += 3.0
-        assert engine._now() == started, "멈춰 있는 동안 실행 시계가 흘렀다"
+        assert engine._now() == started, "정지해 있는 동안 실행 시계가 흘렀다"
 
         assert engine.resume_macro() is True
         assert engine._pause_total == 3.0

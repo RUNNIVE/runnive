@@ -201,7 +201,7 @@ def test_agent_녹화확정은_명시적으로_보낸_빈_액션이름을_자동
 
         try:
             runtime.commit_recording(session["session_id"], action_name="")
-            raise AssertionError("빈 액션 이름을 자동 이름으로 바꿔 저장함")
+            raise AssertionError("빈 액션 이름을 자동 이름으로 변경해 저장함")
         except AuthoringError as exc:
             assert exc.code == "invalid_action_name"
 
@@ -286,7 +286,7 @@ def test_agent_만료된_녹화승인과_미리보기는_실행하거나_게시�
         runtime._sessions[preview_id]["updated_at"] -= 31
         try:
             runtime.commit_recording(preview_id)
-            raise AssertionError("만료된 녹화 미리보기가 실제 워크플로에 게시됨")
+            raise AssertionError("만료된 녹화 미리보기가 실제 매크로에 게시됨")
         except AuthoringError as exc:
             assert exc.code == "invalid_recording_state"
         assert runtime._sessions[preview_id]["state"] == "expired"
@@ -488,7 +488,7 @@ def test_agent_녹화중지와_취소가_겹치면_취소된_세션을_미리보
 
 def test_agent_녹화확정과_취소가_겹치면_취소뒤에_저장하지_않는다():
     """확정이 격리 엔진을 수정하는 동안 사용자가 취소했다면, 취소 응답 뒤에
-    녹화 내용이 워크플로에 저장되어서는 안 된다."""
+    녹화 내용이 매크로에 저장되어서는 안 된다."""
     commit_entered = threading.Event()
     release_commit = threading.Event()
 
@@ -644,7 +644,7 @@ def test_agent_작성도구는_검색영역의_불리언과_소수를_정수좌�
                     condition_type="text", texts=["완료"],
                     search_regions=search_regions,
                 )
-                raise AssertionError(f"검색 영역이 정수로 조용히 바뀌어 저장됨: {search_regions!r}")
+                raise AssertionError(f"검색 영역이 정수로 알림 없이 변경돼 저장됨: {search_regions!r}")
             except AuthoringError as exc:
                 assert exc.code == "invalid_region", (search_regions, exc.code)
 
@@ -683,7 +683,7 @@ def test_agent_API가_불리언을_좌표_변수값_이벤트번호로_바꾸지
         except Exception:
             pass
         else:
-            raise AssertionError(f"{model.__name__}가 bool을 숫자로 조용히 변환함: {values}")
+            raise AssertionError(f"{model.__name__}가 bool을 숫자로 알림 없이 변환함: {values}")
 
     valid = server.AgentConditionCreateRequest(
         workflow_id="업무.ams", expected_fingerprint="fp",
@@ -1002,7 +1002,7 @@ def test_agent_화면관찰은_소수좌표를_버린_다른영역을_캡처하�
         )
         try:
             runtime.observe_screen(region=[10.7, 20, 100, 200])
-            raise AssertionError("소수 화면 영역이 정수로 조용히 바뀜")
+            raise AssertionError("소수 화면 영역이 정수로 알림 없이 변경됨")
         except AuthoringError as exc:
             assert exc.code == "invalid_region"
         assert _Capture.calls == []

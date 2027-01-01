@@ -69,7 +69,7 @@ def test_사용자가_알림창을_직접_닫으면_다음_요청에_다시_뜬�
         fake.windows.remove(window)          # 사용자가 Alt+F4로 닫았다
 
         assert app_notifier.show_approval_notice() is True
-        assert len(created) == 2, "닫힌 줄 모르고 새로 띄우지 않았습니다"
+        assert len(created) == 2, "닫힌 줄 모르고 새로 표시하지 않았습니다"
     finally:
         restore()
 
@@ -106,7 +106,7 @@ def test_webview가_없으면_기억도_남기지_않는다():
         app_notifier._window = _FakeWindow()      # 이전 실행의 잔재
         sys.modules["webview"] = None             # import webview가 실패하는 상태
         assert app_notifier.show_approval_notice() is False
-        assert app_notifier._window is None, "띄울 수 없는데 떠 있다고 기억합니다"
+        assert app_notifier._window is None, "표시할 수 없는데 열려 있다고 기억합니다"
     finally:
         if saved_module is None:
             sys.modules.pop("webview", None)

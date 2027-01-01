@@ -21,7 +21,7 @@ def test_복구_방법은_최근_것부터_패치_없이_나온다():
     assert listed["count"] == 2
     assert [r["title"] for r in listed["recipes"]] == ["새것", "옛것"]
     assert all("patch" not in r for r in listed["recipes"])
-    assert store.get(first["recipe_id"])["patch"] == "x\n", "목록이 원본을 건드렸습니다"
+    assert store.get(first["recipe_id"])["patch"] == "x\n", "목록이 원본을 변경했습니다"
 
 
 def test_설정_목록은_작업과_복구_방법을_함께_준다(monkeypatch):

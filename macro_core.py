@@ -16,12 +16,15 @@ import cv2
 import numpy as np
 from PIL import Image
 from datetime import datetime, timedelta
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 import window_utils  # 창 바인딩(사이클을 특정 창에 고정 + 상대 좌표) - _bind_cycle_window 참고
 from variable_expressions import VariableExpressionError, evaluate_variable_expression
 import workflow_inputs  # 실행 입력 계약(4.0b) - 선언 규칙·실행 전 검사·값 표기의 단일 공급원
 import judgment  # AI 판단 계약(4.0c) - 판단 실행기·출력 형식·답 검사·결과의 단일 공급원
+import command_shells
+from backend import recording_media
+from shown_text import shown_text  # 화면·로그에 보일 글: 자르지 않고, 아주 길 때만 남은 글자 수를 적는다
 import irreversible  # 되돌릴 수 없는 액션 알아보기 - AI가 길을 정한 뒤 그 앞에서 멈춘다(_guard_irreversible)
 
 import asyncio
@@ -82,11 +85,11 @@ def _korean_ocr_message(status):
     if status.get("korean_ready"):
         return None
     if status.get("error"):
-        return ("Windows 글자 인식 기능을 쓸 수 없어 화면의 글자를 읽지 못합니다 "
+        return ("Windows 텍스트 인식 기능을 사용할 수 없어 화면의 텍스트를 읽지 못합니다 "
                 f"({status['error']})")
     if any(_is_korean_tag(t) for t in status.get("available") or []):
         engine = status.get("engine") or "다른 언어"
-        return ("한국어 글자 인식은 설치돼 있지만 Windows 언어 목록에서 "
+        return ("한국어 텍스트 인식은 설치돼 있지만 Windows 언어 목록에서 "
                 f"{engine}이(가) 먼저라 화면의 한글을 읽지 못합니다 — "
                 f"{_KOREAN_OCR_SETTINGS_PATH}에서 '한국어'를 맨 위로 올린 뒤 RUNNIVE를 다시 켜세요.")
     return ("이 PC에는 한국어 언어팩이 없어 화면의 한글을 읽지 못합니다 — "
@@ -165,7 +168,7 @@ async def _winrt_ocr_async(pil_image):
         LAST_OCR_ERROR = f"{type(e).__name__}: {e}"
         return ""
 
-# 마지막 OCR 실패 이유(성공하면 비운다). OCR은 실패해도 빈 글자를 돌려줘 왔다 - 부르는 쪽이 '글자가 없음'과
+# 마지막 OCR 실패 이유(성공하면 비운다). OCR은 실패해도 빈 텍스트를 돌려줘 왔다 - 부르는 쪽이 '글자가 없음'과
 # '읽지 못함'을 가를 수 있게 남긴다.
 LAST_OCR_ERROR = None
 OCR_MAX_SIDE = 9900          # WinRT OCR이 받는 그림 한 변의 한계(약 10000px) 바로 안쪽
@@ -213,7 +216,7 @@ def perform_ocr(pil_image):
 
 async def _winrt_ocr_boxes_async(pil_image):
     """perform_ocr와 같은 WinRT 엔진을 쓰되, 텍스트만이 아니라 단어별 위치까지 돌려준다.
-    반환: [(word_text, x, y, w, h), ...] - 좌표는 넘긴 이미지의 픽셀 기준. "찾아 클릭"이
+    반환: [(word_text, x, y, w, h), ...] - 좌표는 넘긴 이미지의 픽셀 기준. "화면 인식 클릭"이
     텍스트의 화면 위치를 알아야 하기 때문에 필요하다(조건 평가는 위치가 필요없어 perform_ocr로
     충분하다). bounding_rect는 WinRT가 이미 단어마다 제공한다."""
     try:
@@ -352,7 +355,7 @@ def web_url_refusal(url):
     if scheme in ("http", "https"):
         return None
     return (f"매크로의 웹 주소 이동은 http·https 주소만 갑니다({scheme}: 는 갈 수 없습니다). "
-            "이 PC의 파일을 열려면 🌐 브라우저 패널의 '파일 열기'를 쓰세요.")
+            "이 PC의 파일을 열려면 🌐 브라우저 패널의 '파일 열기'를 사용하세요.")
 
 
 # 비밀값을 붙여넣은 뒤 클립보드를 비우기까지 기다리는 시간(초). 대상 프로그램이 Ctrl+V로 읽을 틈은 둔다.
@@ -528,7 +531,7 @@ def ambiguous_window_note(wb, matches, 무엇):
     이름들 = ", ".join('"%s"' % (w.get("title") or "") for w in matches[:3])
     return (f"'{(wb or {}).get('title_pattern', '')}'에 맞는 창이 {len(matches)}개입니다"
             f"({이름들}). 어느 창을 기준으로 {무엇} 알 수 없으니, 창 제목을 더 자세히 "
-            f"적어 하나만 남겨 주세요.")
+            f"입력해 하나만 남겨 주세요.")
 
 
 # 엔진이 **실행 중에 변수 목록에 넣어 주는** 이름.
@@ -541,7 +544,7 @@ def ambiguous_window_note(wb, matches, 무엇):
 # 매크로가 AI 실행에서 "필요한 입력값이 없습니다: 반복횟수"로 막혔고, 스크립트 검사는
 # "아무도 안 채우는 변수"라고 잘못 나무랐다. 더 나쁜 것은 그 오류가 시키는 대로 값을
 # 넘기면 `${반복횟수}`가 **넘긴 숫자로 굳어져** 회차마다 늘어나는 대기가 사라진다는
-# 점이다 - 오류를 따르면 조용히 틀리게 되는 길이다(값 담기에서 이미 한 번 겪은 일).
+# 점이다 - 오류를 따르면 조용히 틀리게 되는 길이다(변수에 값 저장에서 이미 한 번 겪은 일).
 #
 # **`현재값`/`current`는 여기 없다.** 그 둘은 변수 목록에 들어가는 것이 아니라 계산기가
 # 따로 받는 값이라(evaluate_variable_expression의 current_value), 맨이름으로만 통하고
@@ -595,6 +598,9 @@ _BROWSER_KEY_NAMES = {
     "printscreen": "print screen", "pagedown": "page down", "pageup": "page up",
     "scrolllock": "scroll lock", "numlock": "num lock", "capslock": "caps lock",
     "hangulmode": "hangeul", "hanjamode": "hanja", "del": "delete",
+    "audiovolumeup": "volume up", "audiovolumedown": "volume down", "audiovolumemute": "volume mute",
+    "mediaplaypause": "play/pause media", "mediatracknext": "next track", "mediatrackprevious": "previous track",
+    "mediastop": "stop media",
 }
 
 
@@ -605,6 +611,129 @@ def _bare_key_name(name):
         if key.startswith(side):
             key = key[len(side):]
     return {"control": "ctrl", "win": "windows", "escape": "esc"}.get(key, key)
+
+
+_COMBO_KEYS = frozenset({"ctrl", "shift", "alt", "windows"})
+_NO_REPEAT_KEYS = _COMBO_KEYS | {"alt gr", "caps lock", "num lock", "scroll lock", "ime hangul mode", "hanja", "ime kanji mode"}
+
+
+def _name_media_keys():
+    """음량·재생 같은 특수 키(가상 키 0xA6~0xB7)에 제 이름을 준다(2026-12-25).
+
+    keyboard 라이브러리는 키 번호로 Windows에 이름을 묻는데, 이 키들은 번호가 글자 키와 같고 앞에 E0만 더 붙는다
+    (음량 올림 = E0 30, B = 30). 그래서 음량 올림이 'B'로 녹화됐고, 거꾸로 대문자 'B'를 재생하면 음량 키가 나갔다.
+    음소거=D, 음량 내림=C, 다음 곡=P, 이전 곡=Q, 재생=G, 정지=J, 홈페이지=M, 계산기=F도 같다. 이름표를 만드는 한 곳에서
+    고쳐 녹화·키 캡처·재생·단축키가 모두 같은 이름을 쓴다."""
+    try:
+        import keyboard._winkeyboard as winkb
+        original, official = winkb.get_event_names, winkb.official_virtual_keys
+    except Exception:
+        return
+    if getattr(original, "names_media_keys", False):
+        return
+
+    def get_event_names(scan_code, vk, is_extended, modifiers):
+        if 0xA6 <= vk <= 0xB7 and vk in official:
+            return iter((official[vk][0],))
+        return original(scan_code, vk, is_extended, modifiers)
+
+    get_event_names.names_media_keys = True
+    with winkb.tables_lock:
+        winkb.get_event_names = get_event_names
+        for table in (winkb.to_name, winkb.from_name, winkb.scan_code_to_vk):
+            table.clear()               # 이미 만든 이름표가 있으면 다음에 쓸 때 새로 만든다
+
+
+_name_media_keys()
+
+
+# 진짜 키보드가 '확장 키'(E0) 표시를 붙여 보내는 키: Page Up~↓, Insert·Delete, Windows·메뉴, 숫자판 /, Num Lock,
+# 오른쪽 Ctrl·Alt, 음량·재생 키. 이 표시가 없으면 번호로 읽는 프로그램(게임 등)에는 ←가 숫자판 4로, 음량 올림이 B로 보인다.
+_EXTENDED_KEYS = frozenset({*range(0x21, 0x29), 0x2D, 0x2E, 0x5B, 0x5C, 0x5D, 0x6F, 0x90, 0xA3, 0xA5, *range(0xA6, 0xB8)})
+_NUMPAD_OPERATORS = {"*": 0x6A, "+": 0x6B, "-": 0x6D, "/": 0x6F}
+
+
+def _send_keys_like_a_keyboard():
+    """keyboard 라이브러리가 키를 내보내는 자리를 진짜 키보드와 같게 한다(2026-12-26 실제 입력 시험).
+
+    - 확장 키 표시를 붙인다.
+    - '- / + *'는 이름이 같은 숫자판 키가 먼저 골라져, 글자판의 '-'가 숫자판 '-'로 나갔다. 글자판을 먼저 고른다."""
+    try:
+        import keyboard._winkeyboard as winkb
+        send, setup = winkb._send_event, winkb._setup_name_tables
+    except Exception:
+        return
+    if getattr(send, "like_a_keyboard", False):
+        return
+
+    def send_event(code, event_type):
+        vk = -code if code < 0 else winkb.scan_code_to_vk.get(code, 0)
+        return send(code, event_type | 1 if vk in _EXTENDED_KEYS else event_type)
+
+    def setup_name_tables():
+        setup()
+        for name, numpad in _NUMPAD_OPERATORS.items():
+            entries = winkb.from_name.get(name)
+            if entries and entries[0][1][1] == numpad:
+                entries.sort(key=lambda item: item[1][1] == numpad)
+
+    send_event.like_a_keyboard = True
+    winkb._send_event, winkb._setup_name_tables = send_event, setup_name_tables
+
+
+_send_keys_like_a_keyboard()
+
+
+def replay_key_code(key):
+    """재생이 누를 키. '+'와 '*'는 글자판에서 Shift를 눌러야 나온다 - Shift 없이 적혀 있으면 숫자판에서 친 것이다."""
+    if key in ("+", "*") and not window_utils.shift_is_down():
+        try:
+            import keyboard._winkeyboard as winkb
+            for code in keyboard.key_to_scan_codes(key):
+                if winkb.scan_code_to_vk.get(code) == _NUMPAD_OPERATORS[key]:
+                    return code
+        except Exception:
+            pass
+    return key
+
+
+def _keep_mouse_points():
+    """마우스 단추·휠 신호에 **그 순간의 자리**(point)를 담는다(2026-12-26 실제 입력 시험).
+
+    mouse 라이브러리는 자리를 알면서도 버린다. 그래서 신호를 나중에 처리하는 스레드에서 그때의 커서 자리를 읽었고, 처리가
+    밀리면(첫 클릭 그림을 찍는 0.2초) 이미 옮겨 간 자리가 적혔다: 한 곳을 누르고 다음 곳으로 간 클릭이 두 곳을 잇는
+    '끌기'로 녹화됐다. 신호를 만드는 순간은 Windows가 훅을 부른 그때라 커서가 아직 누른 자리에 있다."""
+    try:
+        import mouse._winmouse as winmouse
+        from mouse._mouse_event import ButtonEvent, WheelEvent
+    except Exception:
+        return
+    if getattr(winmouse.ButtonEvent, "keeps_point", False):
+        return
+
+    def keeping(kind):
+        class Kept(kind):
+            keeps_point = True
+
+            def __new__(cls, *args):
+                event = super().__new__(cls, *args)
+                try:
+                    event.point = winmouse.get_position()
+                except Exception:
+                    event.point = None
+                return event
+        Kept.__name__ = kind.__name__
+        return Kept
+
+    winmouse.ButtonEvent, winmouse.WheelEvent = keeping(ButtonEvent), keeping(WheelEvent)
+
+
+_keep_mouse_points()
+
+
+def mouse_event_point(event, mouse):
+    """이 신호가 일어난 자리. 자리가 없는 신호면 지금 커서 자리."""
+    return getattr(event, "point", None) or mouse.get_position()
 
 
 def normalize_key_name(name):
@@ -628,6 +757,34 @@ def _recorded_key_identity(name):
     return _RECORDED_CONTROL_NAMES.get(normalized, normalized)
 
 
+def _recorded_step_time(step):
+    """녹화한 입력의 시각에서 Pause로 멈춰 있던 시간을 뺀 것. timestamp는 장면 사진을 찾는 열쇠라 따로 둔다."""
+    return step.get("at", step["timestamp"])
+
+
+def _release_open_holds(steps, pending, keys):
+    """녹화 도중 끊긴 키(keys)를 정리한다. 누른 채 다른 입력을 했으면 그 자리에서 뗀 것으로 적고(지우면 Ctrl+C의 'c'만
+    글자로 남는다), 아무것도 안 했으면 누름을 지운다. pending: 아직 안 뗀 키 → steps의 자리들(_pending_key_downs)."""
+    own = {i for key in keys for i in pending[key]}
+    for key in [k for k in reversed(list(pending)) if k in keys]:
+        first = pending[key][0]
+        if any(i > first and i not in own and step["type"] not in ("move", "key_up") for i, step in enumerate(steps)):
+            start = steps[first]
+            start["type"] = "key_down"
+            steps.append({
+                "type": "key_up", "key": start["key"], "x": start["x"], "y": start["y"],
+                "duration_ms": 0, "path": None, "timestamp": time.time(),
+            })
+            del pending[key]
+    removed = {i for key in keys for i in pending.pop(key, ())}
+    if removed:
+        order = [i for i in range(len(steps)) if i not in removed]
+        steps[:] = [steps[i] for i in order]
+        moved = {old: new for new, old in enumerate(order)}
+        for key, indices in pending.items():
+            pending[key] = [moved[i] for i in indices]
+
+
 def types_as_character(key):
     """키보드 액션의 키가 '누를 키'가 아니라 '칠 글자'인가 - 기호·한글·전각처럼 Shift나 자판 배치에 따라 자리가 다른 글자.
 
@@ -642,7 +799,7 @@ def step_is_enabled(step):
 
     **없는 필드 = 활성**이다 - 이 문법을 모르는 옛 저장 파일이 그대로 돌아야 한다.
     문제는 `is False`로만 보면 `"enabled": "false"`나 `0`처럼 **글자·숫자로 적힌 거짓**을
-    못 알아본다는 것이다. 화면은 늘 불리언을 쓰지만 손으로 고친 .json과 AI가 쓴 워크플로는
+    못 알아본다는 것이다. 화면은 늘 불리언을 쓰지만 손으로 고친 .json과 AI가 쓴 매크로는
     그렇지 않고, 그러면 **꺼둔 줄 아는 스텝이 그대로 돈다**(실측). 결제 확인을 누르는
     스텝이라면 이 방향의 실수가 훨씬 비싸다.
 
@@ -672,7 +829,7 @@ SCHEMA_VERSION = 1
 # 저장 칸 개정 번호. SCHEMA_VERSION(읽는 방식이 바뀔 때)과 달리 **칸을 더하기만 해도** 올린다 - 형식 번호가 그대로라
 # 새 앱이 저장한 파일을 옛 앱이 열면 경고가 없었고, 다시 저장하면 새 설정(예: 📌 고정한 판단)이 말없이 사라졌다.
 # 아는 칸 목록(script_known_fields)이 바뀌면 tests/test_format_revision.py가 이 번호를 올리라고 알려 준다.
-FORMAT_REVISION = 1
+FORMAT_REVISION = 2
 
 
 # Dry-run (rehearsal) mode: caps how many simulated action steps a single dry run can log before
@@ -693,7 +850,7 @@ CLICK_JITTER_PX = 3
 # **완전 단색 템플릿은 화면 어디에나 1.0000점으로 맞는다.** 무작위 잡음에서도 그렇다 -
 # 쓰는 비교 방식(TM_CCOEFF_NORMED)이 평균을 빼고 표준편차로 나누는데, 단색이면 그
 # 나누는 값이 0이라 계산이 무너지기 때문이다. 그러면 "이 버튼이 보이면 눌러라"가
-# **언제나 참**이 되고, 찾아 클릭은 엉뚱한 자리를 누른다. 사용자는 조건이 일하고 있다고
+# **언제나 참**이 되고, 화면 인식 클릭은 엉뚱한 자리를 누른다. 사용자는 조건이 일하고 있다고
 # 믿는데 실은 아무것도 안 거르고 있다.
 #
 # 경계가 절벽이라 잡기 쉽다: 픽셀 하나만 1 달라도 점수가 0.037로 떨어진다(표준편차 0.02).
@@ -756,7 +913,7 @@ def normalized_search_texts(raw_texts, on_blank=None):
     """글자 조건이 찾을 말들을 견주기 좋은 모양으로. **비어버리는 것은 걸러낸다.**
 
     양쪽 다 소문자로 바꾸고 공백을 지운다 - OCR이 띄어쓰기를 자주 틀리기 때문이다.
-    그런데 **공백만 적힌 말**은 지우고 나면 빈 글자가 되고, 빈 글자는 어떤 글자 안에도
+    그런데 **공백만 적힌 말**은 지우고 나면 빈 텍스트가 되고, 빈 텍스트는 어떤 글자 안에도
     들어 있다. 그러면 "이 글자가 보이면 눌러라"가 **언제나 참**이 되어 화면과 무관하게
     발동한다 - 무늬 없는 이미지가 화면 아무 데나 맞던 것과 같은 모양이다.
 
@@ -858,6 +1015,10 @@ CLOSE_WINDOW_CONFIRM_SECONDS = 1.5
 # 의도된 것이다(backend/credentials.py 주석 참고) - 사용자가 문법을 하나만 배우면 된다.
 # 여기서 둘을 함께 처리하는 이유는 _expand_placeholders 주석에 적어 두었다.
 PLACEHOLDER_RE = re.compile(r"\$\{([^{}]{1,200})\}")
+# `${}`(빈 이름)는 **`$` 글자 하나**다. 명령·파일 내용에 `${HOME}` 같은 글이 그대로 있어야 할 때 `${}{HOME}`으로 적는다.
+# 빈 이름은 변수·입력·비밀을 찾는 모든 검사가 지나치는 모양이라 "없는 변수"로 잘못 걸리지 않는다.
+_FILL_RE = re.compile(r"\$\{([^{}]{0,200})\}")
+LITERAL_DOLLAR = "${}"
 SECRET_PREFIX = "비밀:"
 
 class _TimerBoost:
@@ -1048,8 +1209,8 @@ def _tail_can_lead_to(acc, target):
     return False
 
 
-# 📥 화면 글자를 담을 때 줄을 어떻게 이을지(4차 점검 D2). joined = 예전처럼 한 줄(칸이 없는 옛 값 담기),
-# lines = 줄마다 줄바꿈(새 값 담기의 기본 - 목록 반복에 바로 쓴다), table = 줄은 줄바꿈·칸은 탭.
+# 📥 화면 글자를 담을 때 줄을 어떻게 이을지(4차 점검 D2). joined = 예전처럼 한 줄(칸이 없는 옛 변수에 값 저장),
+# lines = 줄마다 줄바꿈(새 변수에 값 저장의 기본 - 목록 반복에 바로 쓴다), table = 줄은 줄바꿈·칸은 탭.
 OCR_LAYOUTS = ("joined", "lines", "table")
 
 
@@ -1120,14 +1281,55 @@ def _ocr_words_are_adjacent(left_word, right_word):
 # 이름이 되어(예: 'RUN_COMMAND 3') 목록·실행 기록·알림에 찍혔다(2026-11-07 실제 앱 확인, 12종이 빠져 있었다).
 # 이름은 액션 목록이 보여 주는 종류 이름(main.js describeAction)과 같게 둔다. tests/test_names_not_touched.py가 맞댄다.
 DEFAULT_ACTION_NAMES = {
-    'single': '좌클릭', 'right': '우클릭', 'middle': '휠클릭', 'multi': '다중클릭', 'drag': '드래그',
-    'scroll_up': '스크롤 위로', 'scroll_down': '스크롤 아래로', 'record': '화면녹화', 'key_down': '키보드키',
-    'find_click': '찾아 클릭', 'ui_element': '요소 조작',
-    'paste': '붙여넣기', 'close_window': '창 닫기', 'capture_value': '값 담기', 'text_edit': '글자 손질',
+    'single': '좌클릭', 'right': '우클릭', 'middle': '휠 클릭', 'multi': '다중 클릭', 'drag': '드래그',
+    'scroll_up': '스크롤 위로', 'scroll_down': '스크롤 아래로', 'record': '화면 녹화', 'key_down': '키보드',
+    'find_click': '화면 인식 클릭', 'ui_element': '앱 요소 조작',
+    'paste': '텍스트 붙여넣기', 'close_window': '창 닫기', 'capture_value': '변수에 값 저장', 'text_edit': '텍스트 가공',
     'browser': '웹페이지 조작', 'window_ctl': '창 크기·위치 조절', 'process_ctl': '프로그램 확인·종료',
-    'screenshot': '화면 저장', 'notify': '알림', 'file_op': '파일 작업', 'launch': '프로그램 실행',
-    'run_command': '명령 실행',
+    'screenshot': '화면 저장', 'notify': '알림 전송', 'file_op': '파일·폴더 작업', 'launch': '프로그램 실행',
+    'run_command': '명령 실행', 'ai_task': 'AI에게 작업 요청',
 }
+
+# 🆕 실행 중 동작 - '모든 매크로 기본값'(학교 규칙)과 '이 매크로만'(반 규칙). 2026-12-17 사용자 결정.
+# 매크로 파일에는 run_overrides(이 매크로만 다르게 한 칸)를 적고, 나머지 칸은 기본값을 따른다 - 기본값을
+# 바꾸면 따르는 매크로가 모두 같이 바뀐다. 기본값은 앱 설정(macro_run_defaults)이고 서버가 set_run_defaults로 꽂는다.
+# 아래 여섯 값을 따로 저장하는 것은 예전 RUNNIVE·글 형식·다른 도구가 읽을 수 있게 두는 것일 뿐, 판단은 run_overrides로 한다.
+RUN_BEHAVIOR_FACTORY = {
+    "skip_run_options_prompt": False, "hide_overlay": False, "use_antiban": True,
+    "stop_on_user_input": False, "takeover_pause": False, "yield_to_others": False,
+}
+RUN_BEHAVIOR_KEYS = tuple(RUN_BEHAVIOR_FACTORY)
+_RUN_DEFAULTS = dict(RUN_BEHAVIOR_FACTORY)
+
+
+def set_run_defaults(values):
+    """모든 매크로 기본값을 바꾼다(모르는 칸·참거짓이 아닌 값은 버리고 처음 값). 어느 엔진이 여는 파일이든 이 값을 따른다."""
+    global _RUN_DEFAULTS
+    merged = dict(RUN_BEHAVIOR_FACTORY)
+    if isinstance(values, dict):
+        merged.update({key: values[key] for key in RUN_BEHAVIOR_KEYS if isinstance(values.get(key), bool)})
+    _RUN_DEFAULTS = merged
+    return dict(merged)
+
+
+def run_defaults():
+    return dict(_RUN_DEFAULTS)
+
+
+def run_overrides_from(data):
+    """매크로 데이터에서 '이 매크로만' 칸. run_overrides가 없는 옛 파일은 기본값이 없던 때(처음 값)와 다른 칸만
+    이 매크로만으로 본다 - 그때 기본값은 처음 값뿐이었으니, 같은 값은 '따름'으로 봐야 지금 동작도 안 바뀌고
+    나중에 기본값을 바꿀 때 같이 따라온다."""
+    if not isinstance(data, dict):
+        return {}
+    raw = data.get("run_overrides")
+    if isinstance(raw, dict):
+        return {key: raw[key] for key in RUN_BEHAVIOR_KEYS if isinstance(raw.get(key), bool)}
+    overrides = {}
+    for key in RUN_BEHAVIOR_KEYS:
+        if data.get(key) is not None and bool(data[key]) != RUN_BEHAVIOR_FACTORY[key]:
+            overrides[key] = bool(data[key])
+    return overrides
 
 
 class MacroEngine:
@@ -1136,7 +1338,7 @@ class MacroEngine:
         # 실행 번호 - 시작할 때마다 하나씩 는다(_this_run_check). is_running만 보면 정지 직후 다시
         # 시작했을 때 **앞 실행의 브라우저 기다림이 새 실행의 is_running=True를 보고 되살아난다.**
         self._run_generation = 0
-        # 지금 돌고 있는 사이클이 몇 겹인가(_execute_cycle_logic). "현재 사이클 중단"은 이 값이 0이면
+        # 지금 돌고 있는 사이클이 몇 겹인가(_execute_cycle_logic). "이 사이클 중단"은 이 값이 0이면
         # 끊을 사이클이 없다 - 예전엔 그때 예외가 매크로 맨 바깥까지 올라가 **매크로 전체가 멈췄다.**
         self._active_cycle_depth = 0
         self.macro_thread = None
@@ -1154,8 +1356,12 @@ class MacroEngine:
         # by the macro so an early stop or exception never leaves them logically held in Windows.
         self._held_input_lock = threading.Lock()
         self._held_keys = set()
+        self._held_key_codes = {}       # 누른 키 이름 → 실제로 보낸 키(replay_key_code)
         # 지금 누르고 있는 마우스 버튼. 누른 동안은 백그라운드 트리거를 미룬다(그 클릭이 끌기가 된다).
         self._held_buttons = {}
+        self._keys_before_replay = None        # 녹화를 재생하는 동안만: 그 전부터 눌려 있던 키들
+        self._replay_ime_fixed = False         # 재생 중인 녹화가 첫 키에서 한/영을 맞췄는가
+        self._trigger_deferred_at = None       # 조합 키 때문에 트리거를 미루기 시작한 때
 
         self.actions = {}
         self.action_order = []
@@ -1211,11 +1417,15 @@ class MacroEngine:
         self.human_judgment_callback = None
         # AI 판단 기록(backend/judgment_history.py). 실제 실행에서 답이 정해질 때만 부른다 - 리허설 답은 가정이다.
         self.judgment_record_callback = None
+        self.action_time_callback = None       # (액션, 걸린 초) - 화면의 '소요 시간'이 쓴다
         # 창 없이 터미널 AI에게 묻는 실행기들(claude_cli·codex_cli). {이름: 창구}. 서버가
         # backend/headless_judge.HeadlessJudge.attach로 채운다. 쓸 수 있는지는 cli_judgment_available(이름)로 본다
         # (설정에서 켰고 · 설치·로그인돼 있나). 비어 있으면(시험·CLI) 그 실행기는 '없음'이다.
         self.cli_judgment_callbacks = {}
         self.cli_judgment_available = None
+        # 🤖 AI에게 일 시키기(ai_task) 창구 - (실행기, 폴더, 글, 고치기 허용, 제한 초) → headless_judge.TaskRun.
+        # 같은 HeadlessJudge.attach가 채운다. 없으면 그 액션은 실패로 멈춘다.
+        self.ai_task_runner = None
         # connected_agent 창구를 지금 쓸 수 있는가(서버가 채운다: 지금 Ornel에 연결된 AI가 있나).
         # 사람 실행·AI 실행이 **같은 함수**를 쓴다 - 실행을 누가 시작했는지는 보지 않는다.
         # 비어 있으면(시험·CLI) 창구가 붙어 있는 것만으로 쓸 수 있다고 본다.
@@ -1267,6 +1477,7 @@ class MacroEngine:
         # Mouse and keyboard callbacks run on separate hook threads. Stop must wait for a callback
         # that already entered, otherwise its final event can land after the preview copy was made.
         self._record_event_lock = threading.Lock()
+        self._scene_capture = None
         self.recording_paused = False
         self.is_recording = False
         self.recorded_steps = []
@@ -1294,6 +1505,11 @@ class MacroEngine:
         self.record_move_min_dist = 8          # px: 이만큼 움직이지 않으면 버린다
         self._pending_key_downs = {}           # key -> 누름과 자동 반복의 이벤트 인덱스
         self._record_blocked_keys = set()      # 일시정지 경계에 걸쳐 뗄 때까지 건너뛸 키
+        self._record_key_names = {}            # 누르고 있는 글쇠 -> 누를 때의 키 이름
+        self._record_late_key_ups = []        # 누르는 중인 클릭보다 먼저 뗀 Ctrl·Shift의 뗌(클릭이 끝나면 적는다)
+        self._record_paused_at = None
+        self._record_pauses = []               # (다시 시작한 시각, 멈춰 있던 초)
+        self._record_skipped_buttons = False   # 녹화할 수 없는 마우스 옆 단추를 눌렀는가
         self._record_button_blocks = {}       # 누르고 있는 버튼 -> 일시정지 경계에 걸렸는지
         self._record_button_presses = {}      # 버튼마다 따로 누른 위치·시각·경로와 확인 그림을 기억한다.
         self._last_move_sample = None          # (시각, x, y)
@@ -1303,7 +1519,7 @@ class MacroEngine:
 
         self.variables = {}  # { "var_name": float_value }
         self.variable_initial = {}  # { "var_name": float_value } - set once when a name is first created, display-only (never read by execution logic)
-        # 워크플로 실행 입력 선언(4.0b, workflow_inputs). 매크로에 속하고 저장된다.
+        # 매크로 실행 입력 선언(4.0b, workflow_inputs). 매크로에 속하고 저장된다.
         self.inputs = []
         # 📍 PC마다 다른 값인 변수 이름(4차 점검 D6) - 꾸러미 새 판으로 바꿔도 이 PC의 초기값을 지킨다.
         self.per_pc_variables = []
@@ -1342,6 +1558,9 @@ class MacroEngine:
         # 다른 실행 설정처럼 매크로 파일에 함께 저장된다. 사람이 거는 실행에서만 묻는다 -
         # AI·명령줄 실행은 이 값과 상관없이 저장된 설정대로 돈다.
         self.skip_run_options_prompt = False
+        # 위 여섯 칸 중 '이 매크로만' 다르게 한 칸(나머지는 모든 매크로 기본값을 따른다). 처음엔 모두 따른다.
+        self.run_overrides = {}
+        self.follow_run_defaults()
 
         # 🪟 Ornel 창 안의 브라우저(backend/app_browser.AppBrowser). 서버가 시작할 때 꽂아 준다 -
         # 엔진은 그 브라우저를 만들거나 닫지 않는다(매크로가 끝나도 사용자가 보던 페이지는 남는다).
@@ -1398,7 +1617,9 @@ class MacroEngine:
 
         # 변수 정체(stall) 감시 - _mark_variable_changed / _check_variable_stall.
         self._var_last_changed = {}         # 변수명 -> (마지막 값, time.monotonic())
-        self._stall_alert_fired = False     # 정체 1회당 알림 1번만 (재변경 시 재장전)
+        self._stall_alert_fired = None      # 마지막으로 알린 정체 (변수, 방향, 기준 시각) - 같은 정체는 한 번만 알린다
+        self._var_last_moved = {}           # 변수명 -> {"up": 마지막으로 오른 시각, "down": 마지막으로 준 시각}
+        self._var_start_values = {}         # 실행을 시작할 때의 값 - 첫 변화가 오른 것인지 준 것인지 가른다
         self._stall_last_check_mono = 0.0
         self._stall_watch_start_mono = 0.0
 
@@ -1475,6 +1696,19 @@ class MacroEngine:
         self._current_state_is_temp = False   # 그 항목이 사이클 순서변경(ChangeOrder)의 임시 시퀀스에 속하는지
         self._resume_skip_index = None        # start_macro가 세팅, _macro_loop가 한 번 소비하고 비움
         self._resume_run_count = None
+        self._resume_step_name = ""
+        self._resume_step_more = {}           # {"pos": 실행 순서의 몇 번째, "runs": 그 액션을 이미 몇 번 했나}
+        self._action_runs_done = 0
+        self._trigger_item_acted = False      # 지금 전체 실행 항목(트리거)이 부른 사이클이 무언가를 했나
+        self._resume_cycle_run = None         # (사이클 번호, 끝낸 바퀴 수)
+        self._resume_item_runs = 0            # 이어 가는 항목을 몇 회 끝냈나(전체 실행 항목의 반복)
+        # 지금 전체 실행 항목 안의 자리(_capture_stop_point가 읽는다). 트리거가 부른 사이클은 여기를 건드리지 않는다 -
+        # 예전엔 _current_step*을 같이 써서, 트리거가 부른 사이클에서 멈추면 바깥 사이클의 엉뚱한 액션부터 이어 갔다.
+        # _stop_frame은 고치지 않고 통째로 갈아 끼운다(정지는 다른 스레드에서 온다).
+        self._stop_frame = None               # {"mode","row","total","step","step_name"}, 사이클 밖(항목 뒤 대기)이면 None
+        self._stop_frame_ready = False        # 다음 _execute_cycle_logic이 그 항목의 사이클인가(한 번 쓰고 끈다)
+        self._stop_item_runs = 0              # 지금 항목을 몇 회 끝냈나
+        self._stop_point_lock = threading.RLock()
 
         # 특정 액션부터 시작 - "중단 지점 재개"와 같은 skip 매커니즘(_resume_skip_index)을
         # 전역 시퀀스 레벨에서 재사용하고, 그 사이클 안에서 몇 번째 액션부터인지는 여기 따로 저장.
@@ -1520,7 +1754,8 @@ class MacroEngine:
                 if not getattr(self, "dry_run", False):
                     self._clear_resume_point()
             else:
-                self._capture_stop_point()
+                with self._stop_point_lock:      # 실행 스레드의 진행 기록과 같은 파일에 쓴다
+                    self._capture_stop_point()
 
     @staticmethod
     def _reference_index(value, size):
@@ -1599,37 +1834,134 @@ class MacroEngine:
             "macro_name": self.macro_name or "",
             "structure": self._structure_fingerprint(),
         }
-        # 그 사이클 안에서 몇 바퀴째였나(목록·횟수 반복). 예전엔 사이클 단위로만 기억해서 200행 중
-        # 87행에서 멈추고 이어 하면 1~86행을 **또 입력**했다. 멈춘 바퀴는 처음부터 다시 한다.
+        done = False
         if isinstance(item, dict) and item.get("type", "cycle") == "cycle":
-            c_idx = self._reference_index(item.get("cycle_index", 0), len(self.cycles))
+            frame = self._stop_frame
+            # 이 항목을 5회 반복하는 중 몇 회를 끝냈나. 없으면 이어 할 때 1회부터 다시 돈다.
+            item_runs = self._stop_item_runs
+            item_mode = item.get("loop_mode", "once")
+            if item_runs > 0:
+                point["item_run_count"] = item_runs
+                total = item.get("loop_count", 1) if item_mode == "count" else 1
+                done = frame is None and (item_mode == "once" or item_mode == "count" and item_runs >= float(total))
+                if not done:
+                    point["label"] += (f" · {item_runs + 1}" + (f"/{total}" if item_mode == "count" else "")
+                                       + ("회부터" if frame is None else "회"))
+        else:
+            frame = None
+            point["item_type"] = "trigger"
+            if self._trigger_item_acted:
+                point["check_first"] = "trigger"        # 트리거가 부른 사이클의 어디까지 했는지는 남기지 않는다 - 사람이 고른다
+        if frame is not None and frame.get("phase") == "done":
+            # 액션은 마쳤고 뒤의 대기에서 정지했다: 그 액션을 또 하지 않고 다음 액션부터다. 마지막 액션이었으면 이 바퀴는 끝났다.
+            after, finished = frame.get("next"), str(frame["step_name"] or "")[:80]
+            frame = (dict(frame, step=after[0], pos=after[1], step_name=after[2], phase="before", runs=0, finished=finished)
+                     if after else dict(frame, row=frame["row"] + 1, step=None, step_name=""))
+        if frame is not None:
             # 바퀴 **안** 어느 단계에서 멈췄나(4차 점검 A4) - '보내기' 뒤 '확인'에서 멈췄는데 그 행을 처음부터 다시 하면
             # 또 보낸다. 이어서 할 때 '멈춘 단계부터'를 고를 수 있게 남긴다.
-            step_a_idx = getattr(self, "_current_step_index", None)
-            if isinstance(step_a_idx, int):
-                point["step_a_idx"] = step_a_idx
-                point["step_name"] = str((getattr(self, "_current_step", None) or {}).get("name") or "")[:80]
-            progress = (getattr(self, "_cycle_progress", None) or {}).get(c_idx)
-            if progress and progress.get("mode") in ("for_each", "count"):
-                point["cycle_row"] = int(progress.get("run_count", 0))     # 0부터 - '다음 행부터'에 쓴다
-            if progress and progress.get("mode") in ("for_each", "count") and progress.get("run_count", 0) > 0:
-                point["cycle_run_count"] = progress["run_count"]
-                total = progress.get("total")
-                unit = "항목" if progress["mode"] == "for_each" else "바퀴"
-                point["label"] = (f"{label} · {progress['run_count'] + 1}"
-                                  + (f"/{total}" if total else "") + f"번째 {unit}부터")
+            if isinstance(frame["step"], int):
+                point["step_a_idx"] = frame["step"]
+                point["step_name"] = str(frame["step_name"] or "")[:80]
+                self._describe_step_point(point, frame)
+            # 그 사이클 안에서 몇 바퀴째였나(목록·횟수 반복). 예전엔 사이클 단위로만 기억해서 200행 중
+            # 87행에서 멈추고 이어 하면 1~86행을 **또 입력**했다. 멈춘 바퀴는 처음부터 다시 한다.
+            row, total = frame["row"], frame["total"]
+            counted = frame["mode"] in ("for_each", "count")
+            done = row > 0 and (row >= total if counted and total else frame["mode"] == "once")
+            if row > 0:
+                point["cycle_run_count"] = row
+            if counted and not done:
+                point["cycle_row"] = row     # 0부터 - '다음 행부터'에 쓴다
+                if row > 0:
+                    unit = "항목" if frame["mode"] == "for_each" else "회차"
+                    point["label"] += f" · {row + 1}" + (f"/{total}" if total else "") + f"번째 {unit}부터"
+        if done:
+            point["label"] += " · 모두 실행한 뒤"
         if checkpoint:
             # 실행 중 진행 기록(앱이 꺼지는 경우 대비) - 그 바퀴의 어느 단계였는지는 정확하지 않으니 남기지 않는다.
-            point.pop("step_a_idx", None)
-            point.pop("step_name", None)
+            for key in self.STEP_POINT_KEYS:
+                point.pop(key, None)
             point["interrupted"] = True
-            point["label"] += " 처리 중"
-            self._write_resume_point(point)
+            if not done:
+                point["label"] += " 처리 중"
+                # 그 바퀴를 어디까지 했는지 모른다 - 화면이 사람에게 확인하고 고르게 한다.
+                point["check_first"] = "crash"
+            self._write_resume_point(point, checkpoint=True)
             return
-        if point.get("step_name"):
-            point["label"] += f" · '{point['step_name']}' 액션에서 멈춤"
+        if point.get("step_done_name"):
+            point["label"] += f" · '{point['step_done_name']}' 액션까지 완료"
+        elif point.get("step_name"):
+            point["label"] += f" · '{point['step_name']}' 액션에서 정지"
         self.last_stop_point = point
         self._write_resume_point(point)
+
+    # ---- 액션을 두 번 하지 않게(2027-01-01) ----
+    # 한 액션의 자리는 셋 중 하나다: before(아직 아무것도 내보내지 않음) → running(내보내기 시작함) → done(마치고 대기 중).
+    #   before  → 이어서 하면 그 액션부터. done → 다음 액션부터. 둘 다 같은 일이 두 번 일어나지 않는다.
+    #   running → 이미 전송됐는지 프로그램은 알 수 없다. step_unsure로 남겨 사람이 화면을 보고 고르게 한다.
+    # 모르겠으면 언제나 running 쪽이다 - 말없이 두 번 하거나 말없이 빼먹지 않는다.
+    STEP_POINT_KEYS = ("step_a_idx", "step_name", "step_pos", "step_runs", "step_exact", "step_unsure", "step_after", "step_done_name")
+    # 입력을 _send_input으로만 내보내는 종류: 창·대상을 찾는 동안에는 아직 아무 일도 하지 않은 것이다.
+    _STARTS_AT_INPUT = frozenset({"single", "right", "middle", "scroll_up", "scroll_down", "key_down", "multi", "record",
+                                  "drag", "find_click"})
+
+    @staticmethod
+    def _changes_nothing(action):
+        """다시 해도 같은 일이 두 번 일어나지 않는 액션(화면 읽기·창 기다리기·웹 읽기)."""
+        kind, op = action.get("type"), action.get("op")
+        if kind == "browser":
+            from backend.app_browser import READ_ONLY_OPS
+            return (op or "click") in READ_ONLY_OPS
+        return (kind == "capture_value" or kind == "window_ctl" and (op or "focus") in ("wait", "focus")
+                or kind == "process_ctl" and (op or "running") in ("running", "wait_exit"))
+
+    def _step_moves(self, **change):
+        """지금 액션의 자리를 고친다. 다른 스레드의 정지가 반쯤 고친 것을 보지 않게 통째로 갈아 끼운다."""
+        frame = self._stop_frame
+        if frame is not None and frame.get("step") is not None:
+            self._stop_frame = dict(frame, **change)
+
+    def _is_own_step(self, action):
+        frame = self._stop_frame
+        return (frame is not None and frame.get("action") is action and action is not None
+                and not getattr(self, "_is_handling_trigger", False))
+
+    def _step_acts(self):
+        """지금 액션이 바깥에 무언가를 하기 **직전**에 부른다. 끼어든 감시(백그라운드 트리거)가 한 일은 이 액션의 일이 아니다."""
+        frame = self._stop_frame
+        if getattr(self, "_is_handling_trigger", False):
+            return
+        if frame is None:
+            self._trigger_item_acted = True      # 전체 실행 순서에 넣은 트리거가 부른 사이클
+        elif frame.get("phase") == "before":
+            self._step_moves(phase="running")
+
+    def _step_run_done(self, action):
+        """액션 한 번을 마쳤다(뒤의 대기 앞에서 부른다). 반복 횟수가 남았으면 다음 번부터, 다 했으면 다음 액션부터."""
+        frame = self._stop_frame
+        if not self._is_own_step(action) or not self.is_running or frame.get("confirm") or frame.get("times") is None:
+            return      # 성공 확인·시간 반복이 남아 있으면 끝났다고 하지 않는다
+        runs = frame.get("runs", 0) + 1
+        self._step_moves(runs=runs, phase="done" if runs >= frame["times"] else "before")
+
+    def _describe_step_point(self, point, frame):
+        point["step_exact"] = True          # 이 판부터 남긴다 - 없는 옛 파일은 마쳤는지 모르는 것으로 본다
+        point["step_pos"] = frame.get("pos")
+        runs, times, after = frame.get("runs", 0), frame.get("times"), frame.get("next")
+        if runs:
+            point["step_runs"] = runs
+        if frame.get("finished"):
+            point["step_done_name"] = frame["finished"]
+        if frame.get("phase") != "running":
+            return
+        point["step_unsure"] = True
+        if times is not None and runs + 1 < times:       # 5번 누르기의 3번째에서 정지 → 건너뛰면 4번째부터
+            point["step_after"] = {"a_idx": frame["step"], "pos": frame.get("pos"), "runs": runs + 1, "name": point["step_name"]}
+        elif after:
+            point["step_after"] = {"a_idx": after[0], "pos": after[1], "runs": 0, "name": str(after[2] or "")[:80]}
+        else:
+            point["step_after"] = None                   # 마지막 액션 - 건너뛰면 다음 회차(없으면 다음 순서)
 
     # ---- 앱이 꺼져도 남는 멈춘 자리(4차 점검 A4) ----
     # 예전엔 멈춘 자리가 메모리에만 있어서, 밤새 200행을 넣다 Windows 업데이트 재부팅·정전·강제 종료로 앱이 꺼지면
@@ -1638,7 +1970,7 @@ class MacroEngine:
     resume_point_path = None
     CHECKPOINT_MIN_SECONDS = 1.0
 
-    def _write_resume_point(self, point):
+    def _write_resume_point(self, point, checkpoint=False):
         path = getattr(self, "resume_point_path", None)
         if not path or self.dry_run:
             return
@@ -1649,9 +1981,11 @@ class MacroEngine:
                 _json.dump(point, handle, ensure_ascii=False, default=str)
                 handle.flush()
                 os.fsync(handle.fileno())
-            window_utils.retry_locked(os.replace, tmp, path)
+            # 진행 기록을 다시 시도하는 사이 정지했으면 그만둔다 - 정지 쪽이 이 자리를 새로 쓰려고 기다린다.
+            window_utils.retry_locked(
+                lambda source, target: None if checkpoint and not self.is_running else os.replace(source, target), tmp, path)
         except Exception as exc:
-            self._log_and_notify("멈춘 자리를 파일에 남기지 못했습니다", exc, once_key="resume_point_write")
+            self._log_and_notify("정지한 위치를 파일에 저장하지 못했습니다", exc, once_key="resume_point_write")
 
     def _clear_resume_point(self):
         path = getattr(self, "resume_point_path", None)
@@ -1660,6 +1994,22 @@ class MacroEngine:
                 os.remove(path)
             except OSError:
                 pass
+
+    def _pending_resume_frame(self, item):
+        """아직 쓰지 않은 '이어서'의 자리 - 그 사이클이 시작하기 전(창을 기다리는 중)에 또 멈춰도 자리를 잃지 않게."""
+        if not isinstance(item, dict) or item.get("type", "cycle") != "cycle":
+            return None
+        c_idx = self._reference_index(item.get("cycle_index", 0), len(self.cycles))
+        if c_idx is None:
+            return None
+        resume = self._resume_cycle_run
+        row = resume[1] if resume and resume[0] == c_idx else 0
+        step = self._start_action_a_idx if self._start_action_cycle_index == c_idx else None
+        if not row and step is None:
+            return None
+        return {"mode": self.cycles[c_idx].get("loop_mode", "once"), "row": row, "total": None,
+                "step": step, "step_name": self._resume_step_name if step is not None else "",
+                "phase": "before", **(self._resume_step_more if step is not None else {})}
 
     def _checkpoint_progress(self, force=False):
         """실행 중 진행 기록 - 행(바퀴)이 끝날 때·전체 실행 항목이 바뀔 때. 너무 잦지 않게 1초에 한 번까지."""
@@ -1670,7 +2020,10 @@ class MacroEngine:
             return
         self._last_checkpoint_at = now
         try:
-            self._capture_stop_point(checkpoint=True)
+            with self._stop_point_lock:
+                # 이미 멈췄으면 쓰지 않는다 - 멈춘 자리 파일을 '앱이 꺼진 실행'의 진행 기록으로 덮어썼다.
+                if self.is_running:
+                    self._capture_stop_point(checkpoint=True)
         except Exception:
             pass
 
@@ -1688,6 +2041,10 @@ class MacroEngine:
             return None
         if not isinstance(point, dict) or "sequence_item_index" not in point:
             return None
+        if "step_a_idx" in point and not point.get("step_exact"):
+            point["step_unsure"] = True         # 예전 판이 남긴 자리: 그 액션을 마치고 대기하던 중이었는지 모른다
+        if point.get("interrupted") and "check_first" not in point and str(point.get("label") or "").endswith("처리 중"):
+            point["check_first"] = "crash"
         self.last_stop_point = point
         return point
 
@@ -1701,8 +2058,7 @@ class MacroEngine:
             # ▶를 누르면 먼저 뜨는 실행 설정(플로팅 바·조금씩 다르게·마우스 잡으면 멈추기·비켜 주기·다음부터 묻지 않음)도 뺀다 -
             # 줄 번호와 상관없는데, 넣어 두면 이어서 시작하려다 그 창에서 하나만 바꿔도 멈춘 자리가 버려져 확인창 없이 처음부터
             # 돌았다(r26 2026-11-28 실측: confirmRunOptions → settings/global → last_stop_point 사라짐).
-            for key in ("hide_overlay", "use_antiban", "stop_on_user_input", "takeover_pause",
-                        "yield_to_others", "skip_run_options_prompt"):
+            for key in RUN_BEHAVIOR_KEYS + ("run_overrides",):
                 data.pop(key, None)
             blob = _json.dumps(data, sort_keys=True, ensure_ascii=False, default=str)
         except Exception:
@@ -1724,13 +2080,14 @@ class MacroEngine:
         """Mark an expected count/duration completion without creating a resume checkpoint."""
         self._normal_completion = True
         self.last_stop_point = None
+        self.stop_note = ""             # '이 사이클까지 하고 정지'를 정해 둔 사이 설정한 횟수·시간을 다 채웠다
         self.is_running = False
         # 다 돈 것을 '정지했습니다'라고 하면 사용자는 멈춘 줄 안다. 리허설은 더구나 아무것도 누르지 않았다는 것을
         # 말해 준다(2026-11-07 실제 화면 - 예제 리허설이 '정지했습니다'로 끝났다).
         if getattr(self, "dry_run", False):
             message = "🔍 리허설을 마쳤습니다(실제로 누르거나 입력하지 않았습니다)."
         elif str(message).startswith("정지했습니다 ("):
-            message = "끝까지 돌았습니다 (" + str(message)[len("정지했습니다 ("):]
+            message = "끝까지 실행됐습니다 (" + str(message)[len("정지했습니다 ("):]
         if self.update_status:
             self.update_status(message)
 
@@ -1745,9 +2102,11 @@ class MacroEngine:
             # 눌린 채로 두는 키가 아니라 떼기(_release_replay_key)는 할 일이 없다.
             self._send_input(window_utils.tap_hangul_key)
             return
-        self._send_input(keyboard.press, key)
+        code = replay_key_code(key)
+        self._send_input(keyboard.press, code)
         with self._held_input_lock:
             self._held_keys.add(key)
+            self._held_key_codes[key] = code        # 뗄 때는 Shift가 이미 떼어졌을 수 있다 - 누른 그 키를 뗀다
 
     def _release_replay_key(self, key):
         if not key:
@@ -1757,10 +2116,11 @@ class MacroEngine:
         if not held and window_utils.is_hangul_toggle_key(key):
             return                       # 누를 때 한/영 전용 키로 이미 눌렀다 뗐다
         try:
-            keyboard.release(key)
+            keyboard.release(self._held_key_codes.get(key, key))
         finally:
             with self._held_input_lock:
                 self._held_keys.discard(key)
+                self._held_key_codes.pop(key, None)
 
     @contextmanager
     def _holding_button(self, button="left"):
@@ -1810,9 +2170,10 @@ class MacroEngine:
         with self._held_input_lock:
             keys = list(self._held_keys)
             self._held_keys.clear()
+            codes, self._held_key_codes = self._held_key_codes, {}
         for key in keys:
             try:
-                keyboard.release(key)
+                keyboard.release(codes.get(key, key))
             except Exception as e:
                 self._log_and_notify(
                     f"종료 정리 중 눌린 키 '{key}' 해제 실패", e,
@@ -1947,7 +2308,7 @@ class MacroEngine:
         why = f"{context}: {exc}" if str(exc or "").strip() else str(context)
         kind = f"{action.get('type') or action.get('action_type') or 'step'}_failed"
         choice = self._on_error_choice(action, why)
-        self._record_failure(kind, str(context), detail=str(exc or ""),
+        self._record_failure(kind, str(context), detail=str(exc or ""), mark=[action.get("name"), once_key],
                              outcome=self.ON_ERROR_OUTCOME.get(choice, "계속 진행"), action=action)
         self._after_on_error(choice)
 
@@ -2282,7 +2643,7 @@ class MacroEngine:
         return kept
 
     def _find_all_matches(self, action):
-        """"찾아 클릭"(find_click) 액션의 대상이 지금 화면 어디에 있는지 모두 찾아
+        """"화면 인식 클릭"(find_click) 액션의 대상이 지금 화면 어디에 있는지 모두 찾아
         [(x, y, score), ...] 화면 절대 좌표를 점수 높은 순으로 돌려준다. 못 찾으면 빈 리스트.
 
         조건 평가(_evaluate_single_condition)와 달리 '있냐/없냐'가 아니라 '어디'가 필요하므로
@@ -2306,7 +2667,7 @@ class MacroEngine:
                                    for r in raw_regions) if r]
             if not regions:
                 self._warn_step(
-                    "찾아 클릭의 검색 범위가 현재 화면 밖입니다",
+                    "화면 인식 클릭의 검색 범위가 현재 화면 밖입니다",
                     ValueError(str(raw_regions)), once_key="findclick_region_oob")
                 return []
         else:
@@ -2344,9 +2705,9 @@ class MacroEngine:
                     # 더 나쁘다 - '있냐 없냐'가 아니라 '어디냐'를 쓰기 때문에, 통과시키면
                     # 아무 자리나 눌러 버린다.
                     self._warn_step(
-                        f"🖼 '{action.get('name', '찾아 클릭')}'의 이미지에 무늬가 없습니다"
-                        f"(단색). 이대로는 화면 어디에나 맞아 엉뚱한 곳을 누르게 되므로 "
-                        f"이 이미지는 건너뜁니다 - 글자나 테두리가 들어가게 다시 잡아 주세요",
+                        f"🖼 '{action.get('name', '화면 인식 클릭')}'의 이미지에 무늬가 없습니다"
+                        f"(단색). 이대로는 화면의 모든 위치와 일치해 잘못된 위치를 클릭하게 되므로 "
+                        f"이 이미지는 건너뜁니다 - 텍스트나 테두리가 포함되도록 다시 캡처해 주세요",
                         ValueError("flat template"),
                         once_key="findclick_flat_image:%s" % (action.get("name") or ""))
                     image_flat += 1
@@ -2388,8 +2749,8 @@ class MacroEngine:
                 self._last_find_diag = {
                     "대상": "이미지",
                     "문제": f"등록된 이미지 {image_total}장을 모두 읽지 못했습니다",
-                    "해야 할 일": "이미지 데이터가 깨졌습니다. 조건을 열어 이미지를 다시 등록하세요.",
-                    "참고": "임계값을 낮추거나 화면을 바꿔도 해결되지 않습니다",
+                    "해결 방법": "이미지 데이터가 깨졌습니다. 조건을 열어 이미지를 다시 등록하세요.",
+                    "참고": "임계값을 낮추거나 화면을 변경해도 해결되지 않습니다",
                 }
             elif image_total and image_flat >= image_loaded:
                 # 읽히기는 다 읽혔는데 쓸 수 있는 것이 하나도 없다. "깨졌다"와 완전히
@@ -2397,8 +2758,8 @@ class MacroEngine:
                 self._last_find_diag = {
                     "대상": "이미지",
                     "문제": f"등록된 이미지 {image_flat}장에 무늬가 없습니다(단색)",
-                    "해야 할 일": "단색 조각은 화면 아무 데에나 맞아서 쓸 수 없습니다. "
-                               "글자·테두리처럼 특징이 있는 자리가 들어가게 다시 오려 주세요.",
+                    "해결 방법": "단색 조각은 화면 아무 데에나 맞아서 사용할 수 없습니다. "
+                               "텍스트·테두리처럼 특징이 있는 위치가 들어가게 다시 지정해 주세요.",
                     "참고": "임계값을 낮춰도 해결되지 않습니다",
                 }
             else:
@@ -2410,8 +2771,8 @@ class MacroEngine:
             targets = normalized_search_texts(
                 self._get_condition_texts(action),
                 on_blank=lambda raw: self._warn_step(
-                    f"📝 '{action.get('name', '찾아 클릭')}'의 찾을 글자가 공백뿐이라 건너뜁니다"
-                    f" - 이대로 두면 아무 글자에나 맞아 엉뚱한 곳을 누릅니다",
+                    f"📝 '{action.get('name', '화면 인식 클릭')}'의 찾을 텍스트가 공백뿐이라 건너뜁니다"
+                    f" - 모든 텍스트와 일치해 잘못된 위치를 클릭하게 됩니다",
                     ValueError(repr(raw)),
                     once_key=f"findclick_blank_text:{action.get('name') or ''}"))
             if targets:
@@ -2469,10 +2830,10 @@ class MacroEngine:
             # 못 찾은 이유가 화면이 아니라 PC 설정이면, 실패 보고서도 그걸 말해야 한다.
             # 안 그러면 사용자는 검색 범위를 넓히거나 글자를 고치는 헛수고를 한다.
             unreadable = self._warn_if_korean_unreadable(
-                targets, f"찾아 클릭 '{action.get('name') or ''}'")
+                targets, f"화면 인식 클릭 '{action.get('name') or ''}'")
             if unreadable and not matches:
                 self._last_find_diag["문제"] = "이 PC는 화면의 한글을 읽지 못합니다"
-                self._last_find_diag["해야 할 일"] = unreadable
+                self._last_find_diag["해결 방법"] = unreadable
 
         # 여기까지의 cx/cy는 전부 **캡처 이미지의 픽셀 좌표**다. 클릭에 쓰려면 가상 화면
         # 원점을 더해 화면 좌표로 되돌린다. 변환을 이 한 곳에서만 하는 이유: 위쪽 매칭
@@ -2517,7 +2878,7 @@ class MacroEngine:
                 noted.add(key)
                 self._note_run_issue(
                     "warn", "ambiguous_target",
-                    f"'{action.get('name') or '찾아 클릭'}': 같은 대상이 {len(matches)}곳에 있어 가장 잘 맞는 하나를 "
+                    f"'{action.get('name') or '화면 인식 클릭'}': 같은 대상이 {len(matches)}곳에 있어 가장 잘 맞는 하나를 "
                     "눌렀습니다 - 검색 범위를 정하면 확실해집니다", action=action)
         btn = action.get("click_button", "left")
         for (cx, cy, _score) in targets:
@@ -2596,8 +2957,8 @@ class MacroEngine:
                         # 안 걸리는 게 낫고, 무엇보다 왜 그런지 말해줄 수 있다.
                         self._warn_step(
                             f"🖼 조건 '{cond.get('name') or ''}'의 이미지에 무늬가 없습니다"
-                            f"(단색). 이대로는 화면 어디에나 맞아버려서 못 찾은 것으로 둡니다 - "
-                            f"글자나 테두리가 들어가게 다시 잡아 주세요",
+                            f"(단색). 이대로는 화면의 모든 위치와 일치해 찾지 못한 것으로 처리합니다 - "
+                            f"텍스트나 테두리가 포함되도록 다시 캡처해 주세요",
                             ValueError("flat template"),
                             once_key="cond_flat_image:%s" % (cond.get("name") or ""))
                         results.append(False)
@@ -2632,8 +2993,8 @@ class MacroEngine:
             targets = normalized_search_texts(
                 self._get_condition_texts(cond),
                 on_blank=lambda raw: self._warn_step(
-                    f"📝 조건 '{cond.get('name') or ''}'의 찾을 글자가 공백뿐이라 건너뜁니다"
-                    f" - 이대로 두면 화면과 상관없이 언제나 감지됩니다",
+                    f"📝 조건 '{cond.get('name') or ''}'의 찾을 텍스트가 공백뿐이라 건너뜁니다"
+                    f" - 화면과 관계없이 항상 감지됩니다",
                     ValueError(repr(raw)),
                     once_key=f"cond_blank_text:{cond.get('name') or ''}"))
             self._warn_if_korean_unreadable(targets, f"텍스트 조건 '{cond.get('name') or ''}'")
@@ -2757,7 +3118,7 @@ class MacroEngine:
                 else:
                     # 글자에 >= 같은 크기 비교를 걸어두고 왜 안 걸리는지 찾게 두지 않는다.
                     self._warn_step(
-                        f"변수 '{var_name}'은(는) 글자라서 '{var_op}' 비교를 할 수 없습니다"
+                        f"변수 '{var_name}'은(는) 텍스트라서 '{var_op}' 비교를 할 수 없습니다"
                         f" (같다/다르다/포함만 됩니다)",
                         ValueError(var_op), once_key=f"var_text_cmp:{var_name}:{var_op}")
                     is_detected = False
@@ -2801,8 +3162,8 @@ class MacroEngine:
                         watched and watched["since"] <= target_dt):
                     self._warn_step(
                         f"⏰ '{cond.get('name') or ''}'의 예약 시각이 이미 지났습니다"
-                        f" ({target_dt:%Y-%m-%d %H:%M:%S}) — 이 조건은 걸리지 않습니다."
-                        " 날짜를 다시 정하거나 '매일'로 바꾸세요",
+                        f" ({target_dt:%Y-%m-%d %H:%M:%S}) — 이 조건은 감지되지 않습니다."
+                        " 날짜를 다시 정하거나 '매일'로 변경하세요",
                         ValueError(str(target_dt)),
                         once_key=f"time_past:{cond.get('name') or id(cond)}")
                 watch_entry = (getattr(self, "_time_watch", None) or {}).get(cond.get("name") or id(cond))
@@ -2834,7 +3195,7 @@ class MacroEngine:
             # 그건 판정을 건너뛰는 정상 경로라 목록에 있는 종류는 걸러낸다.
             self._warn_step(
                 f"조건 '{cond.get('name') or ''}'의 종류 '{c_type}'을(를) 알 수 없어"
-                f" 계속 '못 찾음'으로 둡니다 (쓸 수 있는 값: {', '.join(CONDITION_TYPES)})",
+                f" 계속 '찾지 못함'으로 둡니다 (사용할 수 있는 값: {', '.join(CONDITION_TYPES)})",
                 ValueError(bad_value_note(c_type)),
                 once_key=f"cond_unknown_type:{c_type!r}")
 
@@ -2902,18 +3263,18 @@ class MacroEngine:
         if late <= TIME_CATCHUP_SECONDS:
             entry["done"].add(target_dt)
             if self.update_status:
-                self.update_status(f"⏰ '{이름}' 예약 시각({target_dt:%H:%M:%S})을 {late:.0f}초 늦게 잡았습니다 — "
-                                   f"그때 다른 액션이 돌고 있었습니다")
+                self.update_status(f"⏰ '{이름}' 예약 시각({target_dt:%H:%M:%S})을 {late:.0f}초 늦게 확인했습니다 — "
+                                   f"그때 다른 액션이 실행되고 있었습니다")
             return True
         self._time_watch_note(cond, target_dt, now, "reported")
         다음 = ""
         if cond.get("time_mode", "once") == "daily":
             days = time_condition_weekdays(cond)
             if days is None:
-                다음 = " 내일 같은 시각에 다시 기다립니다."
+                다음 = " 내일 같은 시각에 다시 대기합니다."
             else:
                 nxt = next_daily_run(now, target_dt.hour, target_dt.minute, target_dt.second, days)
-                다음 = f" 다음 회차({weekday_label(days)}) {nxt:%m-%d}({WEEKDAY_NAMES[nxt.weekday()]}) {nxt:%H:%M:%S}에 다시 기다립니다."
+                다음 = f" 다음 회차({weekday_label(days)}) {nxt:%m-%d}({WEEKDAY_NAMES[nxt.weekday()]}) {nxt:%H:%M:%S}에 다시 대기합니다."
         self._warn_step(
             f"⏰ '{이름}' 예약 시각({target_dt:%Y-%m-%d %H:%M:%S})을 놓쳤습니다 — 그 시각부터 "
             f"{TIME_CATCHUP_SECONDS / 60:g}분 동안 다른 액션이 끝나지 않아 확인하지 못했습니다.{다음}",
@@ -2933,7 +3294,7 @@ class MacroEngine:
 
         def _못쓴다(이유):
             self._warn_step(
-                f"⏰ '{이름}'의 시간 설정을 쓸 수 없어 이 조건은 걸리지 않습니다: {이유}",
+                f"⏰ '{이름}'의 시간 설정을 사용할 수 없어 이 조건은 감지되지 않습니다: {이유}",
                 ValueError(f"{cond.get('time_mode')}/{cond.get('scheduled_time')}/"
                            f"{cond.get('scheduled_date')}"),
                 once_key=f"time_cond_bad:{이름}")
@@ -2959,7 +3320,7 @@ class MacroEngine:
 
         date_str = cond.get("scheduled_date") or ""
         if not date_str.strip():
-            return _못쓴다("'한 번만'인데 날짜가 비어 있습니다 (매일 걸리게 하려면 '매일'을 고르세요)")
+            return _못쓴다("'한 번만'인데 날짜가 비어 있습니다 (매일 실행되게 하려면 '매일'을 선택하세요)")
         try:
             y, mo, d = [int(p) for p in date_str.split("-")]
             return datetime(y, mo, d, h, m, s)
@@ -3051,7 +3412,7 @@ class MacroEngine:
         except Exception:
             return 0, 0
 
-    # 좌표를 직접 찍는 액션들. 찾아 클릭(find_click)은 화면에서 찾아낸 자리를 쓰므로
+    # 좌표를 직접 찍는 액션들. 화면 인식 클릭(find_click)은 화면에서 찾아낸 자리를 쓰므로
     # 저장된 coords가 의미 없어 여기 넣지 않는다.
     _COORD_ACTION_TYPES = ("single", "right", "middle", "multi", "drag",
                            "scroll_up", "scroll_down", "record")
@@ -3096,7 +3457,7 @@ class MacroEngine:
         speaker = threading.current_thread() is getattr(self, "macro_thread", None)
         started = time.monotonic()
         if speaker:
-            message = "🔒 화면이 잠겨 있거나 보안 화면(UAC)이 떠 있어 입력하지 않고 기다립니다. 풀리면 이어 갑니다."
+            message = "🔒 화면이 잠겨 있거나 보안 화면(UAC)이 열려 있어 입력하지 않고 대기합니다. 풀리면 계속합니다."
             if self.update_status:
                 self.update_status(message)
             if self.notify_alert_callback and not self.dry_run:
@@ -3116,7 +3477,7 @@ class MacroEngine:
             self._check_global_duration()
             time.sleep(self.SCREEN_LOCK_POLL_SECONDS)
         if speaker and self.is_running and self.update_status:
-            self.update_status(f"🔓 화면이 풀려 이어 갑니다({int(time.monotonic() - started)}초 기다렸습니다).")
+            self.update_status(f"🔓 화면이 풀려 계속합니다({int(time.monotonic() - started)}초 대기했습니다).")
 
     # 묶은 창이 맨 앞으로 올라오기를 한 번 기다리는 시간(앞으로 가져오기를 부탁한 뒤).
     BOUND_FOCUS_SETTLE_SECONDS = 0.15
@@ -3129,12 +3490,13 @@ class MacroEngine:
         클릭·키·붙여넣기가 하나 더 나갔다 - 끌기는 누르기 뒤 바로 놓아 클릭 한 번이 됐다(실측). 그래서 입력은
         전부 여기를 지나 **보내기 바로 전에** 멈춤을 본다. 놓기(mouseUp·keyboard.release·배경 mouse_up)는 여기를
         지나지 않는다 - 멈춘 뒤에도 눌린 것은 풀어야 한다. test_promises_hold가 직접 부르는 자리를 막는다."""
+        self._step_acts()       # 정지를 보기 **전에** 적는다 - 보낸 것을 '아직 안 했다'고 남기는 틈이 없게
         if not self.is_running:
             raise MacroTriggerException()
         return send(*args, **kwargs)
 
     def _guard_bound_input(self, point=None, action=None):
-        """🪟 창에 묶인 사이클에서 **입력이 정말 그 창으로 가는지** 확인한다. 아니면 멈춘다.
+        """🪟 창에 연결된 사이클에서 **입력이 정말 그 창으로 가는지** 확인한다. 아니면 멈춘다.
 
         창 묶기는 좌표의 기준점을 정할 뿐, 보통 입력(pyautogui·keyboard)은 Windows가 정한 곳 -
         키는 맨 앞 창, 클릭은 그 자리에 보이는 창 - 으로 간다. 묶은 창이 뒤에 있거나 다른 창이 그 자리를
@@ -3176,23 +3538,23 @@ class MacroEngine:
                 time.sleep(self.BOUND_FOCUS_SETTLE_SECONDS)
                 seen, ok = look()
         except Exception as exc:          # 창 정보를 못 읽었다 - 입력을 막을 근거가 없다(기존 동작)
-            self._warn_step("묶은 창 확인 실패", exc, once_key="bound_input_guard")
+            self._warn_step("연결된 창 확인 실패", exc, once_key="bound_input_guard")
             return
         if ok:
             self._note_last_input_window(point, seen)
             return
-        bound_title = window_utils.window_title(bound) or "묶은 창"
+        bound_title = window_utils.window_title(bound) or "연결된 창"
         seen_title = window_utils.window_title(seen) or "알 수 없는 창"
         if point is None:
-            why = (f"키 입력이 묶은 창 '{bound_title}'이 아니라 맨 앞 창 '{seen_title}'(으)로 가게 되어 멈췄습니다 "
-                   "(묶은 창을 앞으로 가져오지 못했습니다)")
+            why = (f"키 입력이 연결된 창 '{bound_title}'이 아니라 맨 앞 창 '{seen_title}'(으)로 가게 되어 정지했습니다 "
+                   "(연결된 창을 맨 앞에 표시하지 못했습니다)")
         else:
-            why = (f"클릭할 자리 ({int(point[0])}, {int(point[1])})를 묶은 창 '{bound_title}'이 아니라 "
-                   f"'{seen_title}'이(가) 가리고 있어 멈췄습니다")
+            why = (f"클릭할 위치 ({int(point[0])}, {int(point[1])})를 연결된 창 '{bound_title}'이 아니라 "
+                   f"'{seen_title}'이(가) 가리고 있어 정지했습니다")
         if self.update_status:
             self.update_status(f"⚠️ {why}. 다른 창에 입력하지 않으려고 정지합니다.")
         self._record_failure("bound_window_not_target", why,
-                             detail={"묶은 창": bound_title, "입력이 갈 창": seen_title},
+                             detail={"연결된 창": bound_title, "입력이 갈 창": seen_title},
                              outcome="매크로 정지")
         self.is_running = False
         raise MacroTriggerException()
@@ -3232,7 +3594,7 @@ class MacroEngine:
                 raise OSError("맨 앞 창이 없습니다")
             if bound:
                 ok = window_utils.same_program_window(seen, bound)
-                target_title = window_utils.window_title(bound) or "묶은 창"
+                target_title = window_utils.window_title(bound) or "연결된 창"
             elif before:
                 hwnd, name = before
                 ok = window_utils.same_program_window(seen, hwnd) or bool(
@@ -3243,12 +3605,12 @@ class MacroEngine:
             if ok:
                 return
             seen_title = window_utils.window_title(seen) or window_utils.window_process_name(seen) or "알 수 없는 창"
-            why = f"비밀값이 '{target_title}'이 아니라 맨 앞 창 '{seen_title}'(으)로 가게 되어 붙여넣지 않고 멈췄습니다"
-            detail = {"넣으려던 창": target_title, "맨 앞 창": seen_title}
+            why = f"보안 키가 '{target_title}'이 아니라 맨 앞 창 '{seen_title}'(으)로 가게 되어 붙여넣지 않고 정지했습니다"
+            detail = {"추가하려던 창": target_title, "맨 앞 창": seen_title}
         except Exception as exc:
-            why = f"비밀값을 붙여넣기 전에 맨 앞 창을 확인하지 못해 멈췄습니다({type(exc).__name__})"
+            why = f"보안 키를 붙여넣기 전에 맨 앞 창을 확인하지 못해 정지했습니다({type(exc).__name__})"
         if self.update_status:
-            self.update_status(f"🔐 {why}. 사이클을 그 창에 묶으면 RUNNIVE가 창을 앞으로 불러온 뒤 넣습니다.")
+            self.update_status(f"🔐 {why}. 사이클을 대상 창에 연결하면 RUNNIVE가 창을 맨 앞에 표시한 뒤 입력합니다.")
         self._record_failure("secret_target_not_front", why, detail=detail or None, outcome="매크로 정지")
         self.is_running = False
         raise MacroTriggerException()
@@ -3269,11 +3631,11 @@ class MacroEngine:
         if not hit:
             return
         if point is None:
-            why = "키 입력이 RUNNIVE 창으로 가게 되어 멈췄습니다"
+            why = "키 입력이 RUNNIVE 창으로 가게 되어 정지했습니다"
         else:
-            why = f"클릭할 자리 ({int(point[0])}, {int(point[1])})를 RUNNIVE 창이 가리고 있어 멈췄습니다"
+            why = f"클릭할 위치 ({int(point[0])}, {int(point[1])})를 RUNNIVE 창이 가리고 있어 정지했습니다"
         if self.update_status:
-            self.update_status(f"⚠️ {why}. RUNNIVE 창을 내리거나 옮긴 뒤 다시 실행하세요.")
+            self.update_status(f"⚠️ {why}. RUNNIVE 창을 내리거나 이동한 뒤 다시 실행하세요.")
         self._record_failure("own_window_covers_target", why, outcome="매크로 정지")
         self.is_running = False
         raise MacroTriggerException()
@@ -3327,9 +3689,9 @@ class MacroEngine:
                    "그 프로그램을 관리자 권한 없이 실행하거나, RUNNIVE도 관리자 권한으로 실행하세요")
         name = action.get("name") or atype or "액션"
         self._warn_step(
-            f"'{name}'의 입력이 막힙니다",
-            f"'{program}'이(가) 관리자 권한으로 실행 중이라 Windows가 RUNNIVE의 클릭·키 입력을 막습니다. "
-            f"매크로는 계속 돌지만 그 프로그램에는 아무 일도 일어나지 않습니다 — {way_out}",
+            f"'{name}'의 입력이 차단됩니다",
+            f"'{program}'이(가) 관리자 권한으로 실행 중이라 Windows가 RUNNIVE의 클릭·키 입력을 차단합니다. "
+            f"매크로는 계속 실행되지만 그 프로그램에는 아무 일도 일어나지 않습니다 — {way_out}",
             once_key=f"input_blocked:{program.lower()}")
 
     def _warn_if_coords_offscreen(self, action, coords):
@@ -3349,8 +3711,12 @@ class MacroEngine:
         if not rect or not coords:
             return
         left, top, right, bottom = rect
-        outside = [(int(x), int(y)) for x, y in coords
-                   if not (left <= int(x) < right and top <= int(y) < bottom)]
+        # 녹화한 마우스 이동은 화면 끝을 스치면 몇 픽셀 밖으로 적힌다. 누르는 것이 아니고 키의 좌표도 쓰지 않는다.
+        kinds = action.get("buttons") if action.get("type") in ("record", "multi") else None
+        kinds = kinds if isinstance(kinds, list) else []
+        outside = [(int(x), int(y)) for i, (x, y) in enumerate(coords)
+                   if not (left <= int(x) < right and top <= int(y) < bottom)
+                   and not (i < len(kinds) and kinds[i] in ("move", "key_tap", "key_down", "key_up"))]
         if not outside:
             return
         name = action.get("name") or action.get("type") or "액션"
@@ -3361,17 +3727,18 @@ class MacroEngine:
         self._warn_step(
             f"'{name}'의 좌표가 현재 화면 밖입니다 "
             f"(화면 {left},{top}~{right},{bottom}) — Windows가 가장자리로 끌어당기므로 "
-            f"엉뚱한 곳을 누릅니다. 모니터 배치가 바뀌었다면 좌표를 다시 잡아주세요",
+            f"잘못된 위치를 누릅니다. 모니터 배치가 변경됐다면 좌표를 다시 지정해 주세요",
             ValueError(f"{shown}{more}"),
             once_key=f"coords_oob:{action.get('id') or name}")
 
+    @recording_media.outside_capture
     def _grab_screen(self):
         """화면 캡처. **모든 모니터**를 담은 이미지와 그 이미지의 원점(화면 좌표)을 돌려준다.
 
         반환: (PIL.Image, origin_x, origin_y)
 
         예전에는 `pyautogui.screenshot()`을 썼는데 그건 **주 모니터만** 찍는다. 모니터가
-        2개가 되는 순간 보조 모니터의 내용은 이미지·텍스트 조건과 찾아 클릭에서 영영 안
+        2개가 되는 순간 보조 모니터의 내용은 이미지·텍스트 조건과 화면 인식 클릭에서 영영 안
         보였다. 클릭 자체는 가상 화면 좌표로 되므로 "클릭은 되는데 조건만 안 걸리는"
         혼란스러운 상태가 됐다.
 
@@ -3420,8 +3787,8 @@ class MacroEngine:
         speaker = threading.current_thread() is getattr(self, "macro_thread", None)
         started = time.monotonic()
         if speaker:
-            message = ("🖤 화면을 읽을 수 없어(모든 모니터가 검게 찍힘) 판정하지 않고 기다립니다. 화면 보안 프로그램이 캡처를 막거나, "
-                       "원격 데스크톱 창이 최소화됐을 때 그렇습니다. 화면이 보이면 이어 갑니다.")
+            message = ("🖤 화면을 읽을 수 없어(모든 모니터가 검게 캡처됨) 판정하지 않고 대기합니다. 화면 보안 프로그램이 캡처를 차단하거나, "
+                       "원격 데스크톱 창이 최소화됐을 때 그렇습니다. 화면이 보이면 계속합니다.")
             self._note_run_issue("warn", "screen_unreadable", message)
             if self.update_status:
                 self.update_status(message)
@@ -3447,7 +3814,7 @@ class MacroEngine:
             if not self._capture_is_blank(fresh):
                 img = fresh
                 if speaker and self.update_status:
-                    self.update_status(f"🖥 화면이 다시 보여 이어 갑니다({int(time.monotonic() - started)}초 기다렸습니다).")
+                    self.update_status(f"🖥 화면이 다시 보여 계속합니다({int(time.monotonic() - started)}초 대기했습니다).")
                 break
         return img
 
@@ -3466,7 +3833,7 @@ class MacroEngine:
                 boxes.append(box)
         if not boxes:
             self._warn_step(
-                f"조건 '{name}': 찾을 창 '{title}'이(가) 없거나 최소화된 동안에는 못 찾은 것으로 봤습니다",
+                f"조건 '{name}': 찾을 창 '{title}'이(가) 없거나 최소화된 동안에는 찾지 못한 것으로 봤습니다",
                 ValueError(title), once_key=f"search_window_missing:{name}")
             return []
         if not raw_regions:
@@ -3483,7 +3850,7 @@ class MacroEngine:
                     clipped.append([x1, y1, x2, y2])
         if not clipped:
             self._warn_step(
-                f"조건 '{name}': 검색 영역이 찾을 창 '{title}' 밖에 있어 못 찾은 것으로 봤습니다(창이 옮겨졌을 수 있습니다)",
+                f"조건 '{name}': 검색 영역이 찾을 창 '{title}' 밖에 있어 찾지 못한 것으로 봤습니다(창이 이동했을 수 있습니다)",
                 ValueError(str(raw_regions)), once_key=f"search_window_outside:{name}")
         return clipped
 
@@ -3846,19 +4213,28 @@ class MacroEngine:
             overlay = None
             self._log_and_notify("녹화 오버레이 초기화 실패 (화면 표시 없이 녹화는 계속됨)", e)
 
+        if getattr(self, "record_click_snaps", True):
+            from PIL import ImageGrab  # noqa: F401 - 처음 불러올 때 0.2초쯤 걸린다. 첫 클릭 때가 아니라 여기서 치른다
         if self._record_start_was_cancelled():
             self._close_recording_resources(overlay, None, None)
             return False
         self.recorded_steps = []
         self._pending_key_downs = {}
         self._record_blocked_keys.clear()
+        self._record_key_names.clear()
         self._record_button_blocks.clear()
         self._record_button_presses.clear()
+        self._record_late_key_ups = []
+        self._record_in_own_window = False     # 마지막으로 누른 곳이 RUNNIVE 본 창인가
+        self._record_pauses = []
+        self._record_skipped_buttons = False
         self._last_move_sample = None
         # 첫 키를 칠 때 맨 앞 창의 한/영 상태(재생 직전에 맞춘다, _match_recorded_ime).
         self._record_ime_hangul = None
         self._record_keyboard_layout = None
         self._record_ime_checked = False
+        # Caps Lock은 녹화를 시작할 때 것을 적는다 - 첫 키가 Caps Lock이면 처리할 때는 이미 바뀌어 있다.
+        self._record_caps_lock = window_utils.caps_lock_on()
         self._record_relative_origin = self._current_cycle_record_origin()
         
         mouse_handler = keyboard_handler = None
@@ -3906,7 +4282,7 @@ class MacroEngine:
             if keyboard_handler is None:
                 missing.append("키보드")
             suffix = f" - {', '.join(missing)} 입력은 캡처할 수 없음" if missing else ""
-            self.update_status(f"🔴 녹화 중... (0개 이벤트 캡처됨){suffix}")
+            self.update_status(f"🔴 녹화 중 (0개 이벤트 캡처됨){suffix}")
         return True
 
     def _recording_elapsed(self):
@@ -3935,7 +4311,7 @@ class MacroEngine:
         if now - getattr(self, "_record_status_at", 0.0) < self.RECORD_STATUS_MIN_SECONDS:
             return
         self._record_status_at = now
-        self.update_status(f"🔴 녹화 중... ({len(self.recorded_steps)}개 이벤트 캡처됨)")
+        self.update_status(f"🔴 녹화 중 ({len(self.recorded_steps)}개 이벤트 캡처됨)")
 
     def _deliver_recorded_event(self, handler, event, hook_token):
         with self._record_event_lock:
@@ -3951,6 +4327,24 @@ class MacroEngine:
     def _on_mouse_recorded_event(self, event, hook_token=None):
         return self._deliver_recorded_event(self._on_mouse_recorded_event_locked, event, hook_token)
 
+    def _pressed_own_window(self, point):
+        """RUNNIVE 본 창을 누르는가('녹화 종료' 단추 등). 재생은 그런 클릭을 거절하고 멈추므로(_stop_if_own_window_covers)
+        녹화에도 넣지 않는다. 확인할 수 없으면 예전처럼 녹화한다."""
+        check = getattr(self, "own_window_cover_callback", None)
+        try:
+            return bool(check and check(*point))
+        except Exception:
+            return False
+
+    def _typing_in_own_window(self):
+        """RUNNIVE 본 창을 눌러 놓고 거기에 치는 중인가. 클릭만 빼면 그 글자가 재생할 때 다른 프로그램에 들어간다.
+        본 창에 끼운 브라우저를 눌렀으면 맨 앞은 본 창이어도 여기 해당하지 않는다."""
+        check = getattr(self, "own_window_cover_callback", None)
+        try:
+            return bool(getattr(self, "_record_in_own_window", False) and check and check())
+        except Exception:
+            return False
+
     def _on_mouse_recorded_event_locked(self, event, ignore_input):
         if not self.is_recording or self._record_start_was_cancelled():
             return
@@ -3960,8 +4354,15 @@ class MacroEngine:
         import math
 
         if isinstance(event, mouse.ButtonEvent):
+            if event.button not in ("left", "right", "middle"):
+                # 옆 단추(뒤로·앞으로)는 재생할 방법이 없다. 예전엔 재생이 그 자리를 좌클릭했다.
+                self._record_skipped_buttons = self._record_skipped_buttons or not ignore_input
+                return
             blocked = ignore_input or self._record_button_blocks.get(event.button, False)
             if event.event_type in ("down", "double"):
+                own = self._pressed_own_window(mouse_event_point(event, mouse))
+                self._record_in_own_window = own
+                blocked = blocked or own
                 self._record_button_blocks[event.button] = blocked
             elif event.event_type == "up":
                 self._record_button_blocks.pop(event.button, None)
@@ -3972,9 +4373,13 @@ class MacroEngine:
 
         if isinstance(event, mouse.ButtonEvent):
             if event.event_type in ("down", "double"):
-                x, y = mouse.get_position()
+                x, y = mouse_event_point(event, mouse)
                 # 👁 누른 자리의 작은 그림(4차 점검 D8). 훅 함수가 아니라 이벤트 처리 스레드라 OS 훅을 늦추지 않는다.
-                snap = self._grab_click_snap(x, y) if getattr(self, "record_click_snaps", True) else None
+                if self._scene_capture:
+                    self._scene_capture.event(event)
+                # 처리가 밀렸으면 이미 바뀐 화면이 찍힌다. 틀린 그림은 재생을 멈추게 하므로 없는 편이 낫다.
+                late = time.time() - event.time > self.CLICK_SNAP_MAX_DELAY
+                snap = self._grab_click_snap(x, y) if getattr(self, "record_click_snaps", True) and not late else None
                 self._record_button_presses[event.button] = {
                     "timestamp": event.time, "path": [(x, y)], "snap": snap,
                 }
@@ -3982,7 +4387,7 @@ class MacroEngine:
                 pressed = self._record_button_presses.pop(event.button, None)
                 if pressed is None:
                     return
-                up_x, up_y = mouse.get_position()
+                up_x, up_y = mouse_event_point(event, mouse)
                 path = pressed["path"]
                 x, y = path[0]
                 duration_ms = (event.time - pressed["timestamp"]) * 1000.0
@@ -3998,9 +4403,15 @@ class MacroEngine:
                 }
                 if is_drag:
                     step.update(type="drag", end_x=up_x, end_y=up_y, path=path)
+                    if self._scene_capture:
+                        self._scene_capture.event(event, drag_start=pressed["timestamp"])
                 elif pressed["snap"]:
                     step["snap"] = pressed["snap"]
+                # 끌기는 놓기 전에 뗀 대로 둔다(탐색기에서 이동이 복사로 바뀐다). 키를 뗀 뒤에 누른 단추도 조합이 아니다.
+                if is_drag or any(up["time"] <= pressed["timestamp"] for up in self._record_late_key_ups):
+                    self._flush_late_key_ups()
                 self.recorded_steps.append(step)
+                self._flush_late_key_ups(after=event.time)
                 if overlay is not None:
                     overlay.add_marker(x, y, "Drag Start" if is_drag else f"Click ({event.button})")
                     if is_drag:
@@ -4029,6 +4440,8 @@ class MacroEngine:
                     "type": "move", "x": event.x, "y": event.y,
                     "duration_ms": 0.0, "path": None, "timestamp": event.time,
                 })
+                if self._scene_capture:
+                    self._scene_capture.event(event, motion=True)
                 self._recording_progress_status()
         
         elif isinstance(event, mouse.WheelEvent):
@@ -4040,8 +4453,11 @@ class MacroEngine:
             if not notches:
                 return
 
-            x, y = mouse.get_position()
+            self._flush_late_key_ups()
+            x, y = mouse_event_point(event, mouse)
             step_type = "scroll_up" if total_units > 0 else "scroll_down"
+            if self._scene_capture:
+                self._scene_capture.event(event)
             for _ in range(notches):
                 self.recorded_steps.append({
                     "type": step_type,
@@ -4054,28 +4470,24 @@ class MacroEngine:
                 self._recording_overlay.add_marker(x, y, "Scroll")
             self._recording_progress_status()
 
-    def drop_recorded_hotkey(self, combo, window=2.0):
+    def drop_recorded_hotkey(self, combo):
         """'키 하나 더'(예: ctrl+alt+p)로 녹화를 잠시 멈추거나 끝낼 때 그 조합을 누른 키가 녹화에 남지 않게 한다(2026-12-05).
 
         F10·Pause처럼 한 키짜리 단축키는 RECORDING_RESERVED_KEYS로 아예 안 들어가지만, 조합의 ctrl·alt·글자는 평소엔
         기록해야 하는 키라 미리 뺄 수 없다. 그대로 두면 재생할 때 대상 프로그램에 ctrl·alt를 한 번씩 누른다(Alt는 메뉴를 연다).
-        단축키 처리와 녹화 기록 중 어느 쪽이 먼저 불릴지 몰라 둘 다 막는다: 이미 들어간 끝부분은 걷어내고, 곧 올 것은 잠깐 버린다.
-        누른 채 남은 키 기록(_pending_key_downs: 키 → 이벤트 자리 목록)도 함께 지운다 - 그 키를 뗄 때는 짝이 없어 기록되지 않는다."""
+        단축키 처리와 녹화 기록 중 어느 쪽이 먼저 불릴지 몰라 둘 다 막는다: 지금 누르고 있는 조합 키는 걷어내고, 곧 올 누름은
+        한 번 버린다. 이미 뗀 키는 이름이 같아도 앞서 한 입력이라 건드리지 않는다(Ctrl+S 바로 뒤의 조합키가 Ctrl의 뗌을 지웠다)."""
         keys = {_bare_key_name(p) for p in str(combo or "").lower().split("+") if p.strip()}
         if not keys or not getattr(self, "is_recording", False):
             return
         with self._record_event_lock:
-            self._drop_hotkey_keys = (keys, time.monotonic() + 0.6)
-            steps = self.recorded_steps
-            cutoff = time.time() - window
-            while (steps and steps[-1].get("type") in ("key_tap", "key_down", "key_up")
-                   and _bare_key_name(steps[-1].get("key")) in keys and (steps[-1].get("timestamp") or 0) >= cutoff):
-                steps.pop()
-            for name in [k for k in self._pending_key_downs if _bare_key_name(k) in keys]:
-                del self._pending_key_downs[name]
-            # 걷어낸 자리를 가리키던 짝 기록이 남지 않게 - 남은 것 중 목록 밖을 가리키는 것도 지운다.
-            for name in [k for k, indices in self._pending_key_downs.items() if any(i >= len(steps) for i in indices)]:
-                del self._pending_key_downs[name]
+            if getattr(self, "_record_late_key_ups", None):
+                self._flush_late_key_ups()
+            held = {k for k in self._pending_key_downs if _bare_key_name(k) in keys}
+            _release_open_holds(self.recorded_steps, self._pending_key_downs, held)
+            self._record_blocked_keys.update(held)
+            self._drop_hotkey_keys = (keys - {_bare_key_name(k) for k in self._record_blocked_keys},
+                                      time.monotonic() + 0.6)
 
     def _on_keyboard_recorded_event(self, event, hook_token=None):
         return self._deliver_recorded_event(self._on_keyboard_recorded_event_locked, event, hook_token)
@@ -4096,10 +4508,20 @@ class MacroEngine:
         key = _recorded_key_identity(name)
         if not key or key in RECORDING_RESERVED_KEYS:
             return
-        drop = getattr(self, "_drop_hotkey_keys", None)
-        if drop and time.monotonic() < drop[1] and _bare_key_name(name) in drop[0]:
-            return   # 방금 누른 '키 하나 더'(예: ctrl+alt+p)의 나머지 - drop_recorded_hotkey 참고
         is_down = event.event_type == "down"
+        scan = getattr(event, "scan_code", 0)
+        if scan and scan not in (29, 56):   # Ctrl·Alt는 왼쪽·오른쪽이 같은 번호다. 이름이 바뀌지도 않는다.
+            # Shift를 먼저 떼면 누를 땐 '!', 뗄 땐 '1'로 온다. 뗄 때까지 누를 때 이름으로 본다.
+            switch = (scan, getattr(event, "is_keypad", False))
+            name = (self._record_key_names.setdefault(switch, name) if is_down
+                    else self._record_key_names.pop(switch, name))
+            key = _recorded_key_identity(name)
+        drop = getattr(self, "_drop_hotkey_keys", None)
+        if is_down and drop and time.monotonic() < drop[1] and _bare_key_name(name) in drop[0]:
+            drop[0].discard(_bare_key_name(name))
+            ignore_input = True   # 방금 누른 '키 하나 더'(예: ctrl+alt+p)의 나머지 - drop_recorded_hotkey 참고
+        if is_down and not ignore_input and key not in self._pending_key_downs and self._typing_in_own_window():
+            ignore_input = True
         if ignore_input or key in self._record_blocked_keys:
             if is_down:
                 self._record_blocked_keys.add(key)
@@ -4108,6 +4530,9 @@ class MacroEngine:
             return
         import mouse
         x, y = mouse.get_position()
+        # 누르고 있는 다른 키의 자동 반복은 새 입력이 아니다 - 그때 풀면 Ctrl+Shift+클릭이 Shift+클릭이 된다.
+        if is_down and (key not in self._pending_key_downs or any(up["key"] == key for up in self._record_late_key_ups)):
+            self._flush_late_key_ups()
         if is_down and not getattr(self, "_record_ime_checked", True):
             # 첫 키 - 그때 맨 앞 창(입력 대상)의 한/영을 적어 둔다. 녹화한 'abc'가 한글 모드 창에서 'ㅁㅠㅊ'로
             # 들어가고, 녹화한 한/영 키는 '바꾸기'라 시작 상태가 다르면 거꾸로 뒤집힌다.
@@ -4120,31 +4545,65 @@ class MacroEngine:
         compact = not getattr(self, "record_capture_key_up", False)
         if is_down:
             held = self._pending_key_downs.setdefault(key, [])
-            if held and compact:
-                return   # 탭 모드에서는 OS 자동 반복을 건너뛴다.
-            held.append(len(self.recorded_steps))
             kind = "key_tap" if compact else "key_down"
+            if held and compact:
+                if _bare_key_name(key) in _NO_REPEAT_KEYS or key in HANGUL_TOGGLE_KEYS:
+                    return   # 누른 채 두는 키의 되풀이는 하는 일이 없다.
+                # 누르고 있으면 Windows가 누름을 되풀이해 보낸다. 버리면 지우개를 길게 눌러 지운 글이 한 글자만 지워진다.
+                kind = self.recorded_steps[held[0]]["type"] = "key_down"
+            held.append(len(self.recorded_steps))
         else:
-            held = self._pending_key_downs.pop(key, None)
-            if held:
-                start = self.recorded_steps[held[0]]
-                if start["type"] == "key_tap":
-                    if held[0] == len(self.recorded_steps) - 1:
-                        start["duration_ms"] = max(0.0, (event.time - start["timestamp"]) * 1000.0)
-                        self._recording_progress_status()
-                        return
-                    start["type"] = "key_down"
-            else:
+            held = self._pending_key_downs.get(key)
+            if not held:
                 return   # 시작 또는 재개 전의 누름은 뗌만 따로 남기지 않는다.
-            kind = "key_up"
+            pressed_at = self.recorded_steps[held[0]]["timestamp"]
+            up = {"key": key, "name": name, "x": x, "y": y, "time": event.time}
+            if (_bare_key_name(key) in _COMBO_KEYS
+                    and any(press["timestamp"] >= pressed_at for press in self._record_button_presses.values())):
+                # 클릭은 단추를 뗄 때 목록에 들어간다. 지금 뗌을 적으면 그 앞에 놓여 Ctrl+클릭이 그냥 클릭이 된다.
+                if self._scene_capture:
+                    self._scene_capture.event(event, keyboard=True)
+                self._record_late_key_ups.append(up)
+                return
+            if self._record_key_up(up) and self._scene_capture:
+                self._scene_capture.event(event, keyboard=True)
+            self._recording_progress_status()
+            return
 
+        if self._scene_capture:
+            self._scene_capture.event(event, keyboard=True)
         self.recorded_steps.append({
             "type": kind, "key": name, "x": x, "y": y,
             "duration_ms": 0, "path": None, "timestamp": event.time,
         })
-        if is_down and getattr(self, "_recording_overlay", None):
+        if getattr(self, "_recording_overlay", None):
             self._recording_overlay.add_marker(x, y, f"Key ({name})")
         self._recording_progress_status()
+
+    def _record_key_up(self, up, after=0.0):
+        """뗌을 적는다. 누른 뒤 다른 입력이 없었으면 누름 하나(탭)로 합치고 False. after: 이 시각 전에는 떼지 않는다."""
+        held = self._pending_key_downs.pop(up["key"], None)
+        if not held:
+            return False
+        start = self.recorded_steps[held[0]]
+        if start["type"] == "key_tap":
+            if held[0] == len(self.recorded_steps) - 1:
+                start["duration_ms"] = max(0.0, (up["time"] - start["timestamp"]) * 1000.0)
+                return False
+            start["type"] = "key_down"
+        step = {
+            "type": "key_up", "key": up["name"], "x": up["x"], "y": up["y"],
+            "duration_ms": 0, "path": None, "timestamp": up["time"],
+        }
+        if after > up["time"]:
+            step["at"] = after      # timestamp는 장면 사진을 찾는 열쇠라 그대로 둔다(_recorded_step_time)
+        self.recorded_steps.append(step)
+        return True
+
+    def _flush_late_key_ups(self, after=0.0):
+        late, self._record_late_key_ups = self._record_late_key_ups, []
+        for up in late:
+            self._record_key_up(up, after)
 
     def _finish_recorded_keys(self):
         """Close recorded holds at stop while the event lock is held."""
@@ -4163,7 +4622,7 @@ class MacroEngine:
     def stop_recording(self):
         """훅을 풀고, 캡처된 이벤트를 **대기 상태**로 옮긴다.
 
-        예전엔 여기서 곧바로 화면녹화 액션을 만들어 사이클에 붙여버려서, "마지막 몇 개는
+        예전엔 여기서 곧바로 화면 녹화 액션을 만들어 사이클에 붙여버려서, "마지막 몇 개는
         실수였는데" 같은 개입이 아예 불가능했다(🧩 분할은 확정된 뒤에나 쓸 수 있다). 이제
         확정은 commit_recording, 폐기는 discard_recording이 맡는다 - 그 사이에 UI가 목록을
         보여주고 고를 수 있다. 대기 버퍼는 확정/폐기 전까지 남으므로 중간에 창을 닫아도
@@ -4171,6 +4630,9 @@ class MacroEngine:
         with self._record_event_lock:
             if not getattr(self, "is_recording", False):
                 return 0
+            capture, self._scene_capture = self._scene_capture, None
+            if capture:
+                capture.interrupt()
             self.is_recording = False
             self.recording_paused = False
             self.recording_started_at = None
@@ -4181,8 +4643,15 @@ class MacroEngine:
             if self._record_start_was_cancelled():
                 self.recorded_steps.clear()
             else:
+                self._flush_late_key_ups()
                 self._finish_recorded_keys()
                 captured = list(self.recorded_steps)
+            if capture or getattr(self, "_human_review", False):
+                recording_media.library.finish(capture, captured)
+            for step in captured:
+                paused = sum(gap for resumed, gap in self._record_pauses if step["timestamp"] >= resumed)
+                if paused:
+                    step["at"] = _recorded_step_time(step) - paused
             if captured:
                 self._pending_record_steps = captured
                 self._pending_record_review = None
@@ -4204,9 +4673,13 @@ class MacroEngine:
         self._close_recording_resources(overlay, mouse_handler, keyboard_handler)
         n = len(captured)
         if self.update_status:
-            self.update_status(
-                f"녹화를 마쳤습니다. 캡처된 이벤트 {n}개를 확인하세요."
-                if n else "녹화를 마쳤습니다. 캡처된 이벤트가 없습니다.")
+            if self._record_skipped_buttons:
+                self.update_status(
+                    f"녹화를 마쳤습니다. 이벤트 {n}개를 캡처했습니다. 마우스 옆 버튼(뒤로·앞으로)은 녹화할 수 없어 제외했습니다.")
+            else:
+                self.update_status(
+                    f"녹화를 마쳤습니다. 캡처된 이벤트 {n}개를 확인하세요."
+                    if n else "녹화를 마쳤습니다. 캡처된 이벤트가 없습니다.")
         return n
 
     def _close_recording_resources(self, overlay, mouse_handler, keyboard_handler):
@@ -4254,13 +4727,18 @@ class MacroEngine:
                 self.update_status(
                     "⚠️ " + 말 + " 이번 녹화는 맨 앞 창을 기준으로 저장합니다.")
             info = 맞는창[0] if 맞는창 else None
-            rect = window_utils.get_client_rect_on_screen(info["hwnd"]) if info else None
+            # 최소화된 창의 자리는 (-32000, -32000) 근처의 쓰레기값이라 기준이 될 수 없다(_bind_cycle_window와 같은 사정).
+            minimized = bool(info) and window_utils.is_minimized(info["hwnd"])
+            rect = window_utils.get_client_rect_on_screen(info["hwnd"]) if info and not minimized else None
         except Exception as e:
             self._log_and_notify("녹화용 창 위치 조회 실패 (절대 좌표로 녹화합니다)", e)
             return None
         if not rect:
             if self.update_status:
-                self.update_status("⚠️ '창 안에서' 창을 찾을 수 없어 이번 녹화는 화면 절대 좌표로 저장됩니다.")
+                self.update_status(
+                    "⚠️ '창 안에서' 창이 최소화돼 있어 이번 녹화는 화면 절대 좌표로 저장됩니다. 창을 연 뒤 다시 녹화하세요."
+                    if minimized else
+                    "⚠️ '창 안에서' 창을 찾을 수 없어 이번 녹화는 화면 절대 좌표로 저장됩니다.")
             return None
         return (rect[0], rect[1])
 
@@ -4273,7 +4751,7 @@ class MacroEngine:
         그대로 보인다(어떤 동작인지 알아야 뺄 이벤트를 고른다)."""
         def key_text(key):
             key = str(key or "")
-            return "(글자 - 가림)" if redact_text and len(key) == 1 else key
+            return "(텍스트 - 가림)" if redact_text and len(key) == 1 else key
 
         out = []
         for i, st in enumerate(getattr(self, "_pending_record_steps", []) or []):
@@ -4281,7 +4759,7 @@ class MacroEngine:
             if t == "drag":
                 label = f"드래그 ({st.get('x')},{st.get('y')}) → ({st.get('end_x')},{st.get('end_y')})"
             elif t in ("left", "right", "middle"):
-                names = {"left": "좌클릭", "right": "우클릭", "middle": "휠클릭"}
+                names = {"left": "좌클릭", "right": "우클릭", "middle": "휠 클릭"}
                 label = f"{names[t]} ({st.get('x')},{st.get('y')})"
             elif t in ("scroll_up", "scroll_down"):
                 label = f"스크롤 {'위로' if t == 'scroll_up' else '아래로'} ({st.get('x')},{st.get('y')})"
@@ -4315,7 +4793,7 @@ class MacroEngine:
                 out.append({"index": i})
                 continue
             try:
-                ts = float(st.get("timestamp"))
+                ts = float(st.get("at", st.get("timestamp")))
                 if not math.isfinite(ts):
                     ts = None
             except (TypeError, ValueError, OverflowError):
@@ -4346,6 +4824,7 @@ class MacroEngine:
             "relative_origin": getattr(self, "_record_relative_origin", None),
             "keyboard_layout": getattr(self, "_record_keyboard_layout", None),
             "ime_hangul": getattr(self, "_record_ime_hangul", None),
+            "caps_lock": getattr(self, "_record_caps_lock", None),
         }
 
     def get_pending_record_input_context(self):
@@ -4375,7 +4854,7 @@ class MacroEngine:
         return [step for i, step in enumerate(pending) if i not in drop]
 
     def commit_recording(self, drop_indices=None):
-        """대기 중인 이벤트로 화면녹화 액션을 만들어 액션 풀 + 현재 사이클에 붙인다.
+        """대기 중인 이벤트로 화면 녹화 액션을 만들어 액션 풀 + 현재 사이클에 붙인다.
         drop_indices에 있는 인덱스는 제외한다(미리보기에서 지운 것들)."""
         pending_count = len(getattr(self, "_pending_record_steps", []) or [])
         steps = self._pending_record_steps_after_exclusion(drop_indices)
@@ -4383,7 +4862,10 @@ class MacroEngine:
         # 방금 녹화한 것이 통째로 사라졌다(다시 확정할 방법이 없다). stop_recording의
         # 주석이 "대기 버퍼는 확정/폐기 전까지 남는다"고 약속하는데 그게 깨진다.
         # 사용자가 시간을 들여 녹화한 것이라 잃으면 되돌릴 방법이 아예 없다.
+        flip = self._hangul_flipped_before_first_key(getattr(self, "_pending_record_steps", []) or [], steps)
         aid = self._build_record_action_from_steps(steps)
+        if flip and isinstance(self.actions.get(aid, {}).get("ime_hangul"), bool):
+            self.actions[aid]["ime_hangul"] = not self.actions[aid]["ime_hangul"]
         self._pending_record_steps = []
         self._pending_record_review = None
         self._pending_record_input_context = None
@@ -4391,10 +4873,29 @@ class MacroEngine:
             if aid:
                 dropped = pending_count - len(steps)
                 extra = f" (제외한 이벤트 {dropped}개)" if dropped else ""
-                self.update_status(f"녹화가 화면녹화 액션으로 추가되었습니다{extra}.")
+                self.update_status(f"녹화가 화면 녹화 액션으로 추가되었습니다{extra}.")
             else:
                 self.update_status("남은 이벤트가 없어 액션을 만들지 않았습니다.")
         return aid
+
+    @staticmethod
+    def _hangul_flipped_before_first_key(steps, kept):
+        """남은 첫 키보다 앞에서 뺀 한/영이 홀수 번인가. ime_hangul은 녹화의 첫 키 때 상태라, 그렇다면 남은 녹화는
+        반대 상태에서 시작한다(split_record_action_at과 같은 규칙). 가운데서 한/영만 뺀 것은 그대로 둔다."""
+        first = next((step for step in kept if step.get("type") in ("key_tap", "key_down")), None)
+        held, taps = set(), 0
+        for step in steps:
+            if step is first:
+                break
+            name = _recorded_key_identity(step.get("key"))
+            if step.get("type") == "key_up":
+                held.discard(name)
+            elif step.get("type") in ("key_tap", "key_down"):
+                if name not in held and window_utils.is_hangul_toggle_key(step.get("key"), "0412"):
+                    taps += 1
+                if step["type"] == "key_down":
+                    held.add(name)
+        return taps % 2 == 1
 
     @staticmethod
     def _record_key_groups(steps):
@@ -4419,19 +4920,40 @@ class MacroEngine:
     # 거의 1이고 밝기도 같다.
     CLICK_SHIFT_MIN_SCORE = 0.9
     CLICK_SHIFT_MAX_DIFF = 10       # 찾은 자리와 녹화 그림의 픽셀 밝기 차이 평균(0~255)
+    CLICK_SNAP_MAX_DELAY = 0.3      # 누른 뒤 이보다 늦게는 찍지 않는다(초)
     CLICK_SNAP_MIN_RANGE = 8
+    CLICK_SNAP_MIN_EDGES = 12       # 가로·세로로 이웃과 밝기가 달라지는 자리가 각각 이만큼은 있어야 알아볼 수 있다
     CLICK_VERIFY_WAIT = 5.0         # 아직 안 보이면 이만큼 기다린다(고정 대기 대신)
+
+    @classmethod
+    def _click_picture_is_plain(cls, image):
+        """맞춰 볼 무늬가 없는 그림인가: 민무늬, 줄 하나, 점 몇 개, 흐릿한 바탕(2026-12-25).
+
+        빈 검색창의 그림은 희미한 테두리 한 줄이 전부였다. 그 줄은 어디에나 있어 같은 자리인지 알려 주지 못하고, 칸을
+        누른 뒤 테두리 색만 바뀌어도 '안 보입니다'로 멈춰 뒤의 글자가 하나도 안 쳐졌다. 글자·아이콘·단추는 가로로도
+        세로로도 밝기가 바뀌는 자리가 많다."""
+        pixels = np.asarray(image, dtype=np.int16)
+        return any(int((np.abs(np.diff(pixels, axis=axis)) > cls.CLICK_SNAP_MIN_RANGE).sum()) < cls.CLICK_SNAP_MIN_EDGES
+                   for axis in (0, 1))
 
     @staticmethod
     def _grab_click_snap(x, y):
+        try:
+            return MacroEngine._private_checked_snap(x, y)
+        except PermissionError:
+            return None
+
+    @staticmethod
+    @recording_media.outside_capture
+    def _private_checked_snap(x, y):
         """(x, y) 둘레 48px 흑백 그림을 base64 PNG로. 못 찍으면 None."""
         try:
             from PIL import ImageGrab
             h = MacroEngine.CLICK_SNAP_HALF
             image = ImageGrab.grab(bbox=(int(x) - h, int(y) - h, int(x) + h, int(y) + h), all_screens=True).convert("L")
             low, high = image.getextrema()
-            if high - low < MacroEngine.CLICK_SNAP_MIN_RANGE:
-                return None             # 민무늬(빈 바탕) - 맞춰 볼 것이 없다
+            if high - low < MacroEngine.CLICK_SNAP_MIN_RANGE or MacroEngine._click_picture_is_plain(image):
+                return None             # 민무늬(빈 바탕)나 줄 하나 - 맞춰 볼 것이 없다
             buffer = io.BytesIO()
             image.save(buffer, format="PNG", optimize=True)
             return base64.b64encode(buffer.getvalue()).decode("ascii")
@@ -4511,7 +5033,7 @@ class MacroEngine:
         return None, best, best >= cls.CLICK_VERIFY_THRESHOLD
 
     def _verify_recorded_click(self, action, raw_point, button, x, y, *, slot=None):
-        """👁 녹화 때 누른 것이 지금 그 자리에 보이는가(4차 점검 D8). 녹화 클릭은 좌표만 있어 창 안 배치가 조금 바뀌거나
+        """👁 녹화할 때 클릭한 대상이 지금 그 자리에 보이는가(4차 점검 D8). 녹화 클릭은 좌표만 있어 창 안 배치가 조금 바뀌거나
         앱이 느린 날 엉뚱한 곳을 누르고도 '끝까지 돎'이었다.
         → 누를 (x, y). 맞으면 그대로, 근처로 밀렸으면 거기, 아직 안 보이면 잠깐 기다림, 끝내 없으면 '못 찾으면'대로(기본 정지)."""
         snap = self._recorded_click_picture(action, raw_point, button, slot)
@@ -4528,8 +5050,10 @@ class MacroEngine:
                 raise ValueError("Click picture has no matchable detail")
             template = np.array(image)
         except Exception:
-            why = f"'{action.get('name') or '화면 녹화'}': 클릭 확인 그림을 읽을 수 없거나 무늬가 없습니다."
+            why = f"'{action.get('name') or '화면 녹화'}': 클릭 확인 이미지를 읽을 수 없거나 무늬가 없습니다."
             return self._record_click_verify_failure(action, x, y, "record_click_unavailable", why)
+        if self._click_picture_is_plain(template):
+            return x, y                 # 예전 녹화에 남은 빈 그림 - 지금은 저장하지 않는다. 그림 없는 클릭과 같이 누른다
         half, radius = template.shape[1] // 2, self.CLICK_VERIFY_RADIUS
         self._guard_bound_input((x, y))
         try:
@@ -4559,7 +5083,7 @@ class MacroEngine:
                     once = self.__dict__.setdefault("_click_shift_noted", set())
                     if action.get("name") not in once:
                         once.add(action.get("name"))
-                        self.update_status(f"👁 '{action.get('name') or '화면 녹화'}': 녹화 때 누른 것이 조금 옆({dx:+d}, {dy:+d})에 있어 그 자리를 누릅니다")
+                        self.update_status(f"👁 '{action.get('name') or '화면 녹화'}': 녹화할 때 클릭한 대상이 조금 옆({dx:+d}, {dy:+d})에 있어 찾은 위치를 클릭합니다")
                 # 화면 원점을 건너도 그림을 찾은 정수 픽셀을 누른다.
                 return int(x) + dx, int(y) + dy
             if self._now() >= deadline:
@@ -4572,8 +5096,8 @@ class MacroEngine:
             why = f"'{label}': ({int(x)}, {int(y)}) 둘레의 화면을 확인할 수 없습니다."
             return self._record_click_verify_failure(action, x, y, "record_click_unavailable", why)
         similar = f"가장 비슷한 곳 {best:.0%}" + (", 색이 달라 누르지 않음" if look_alike else "")
-        why = (f"'{label}': 녹화 때 누른 것이 ({int(x)}, {int(y)}) 둘레에 보이지 않습니다({similar}) - "
-               "창 안 배치가 바뀌었거나 앞 액션이 아직 안 끝났을 수 있습니다")
+        why = (f"'{label}': 녹화할 때 클릭한 대상이 ({int(x)}, {int(y)}) 주변에 보이지 않습니다({similar}) - "
+               "창 안 배치가 변경됐거나 앞 액션이 아직 끝나지 않았을 수 있습니다")
         return self._record_click_verify_failure(action, x, y, "record_click_missing", why)
 
     def _record_click_verify_failure(self, action, x, y, kind, why):
@@ -4590,7 +5114,7 @@ class MacroEngine:
         return None if mode == "ask" else (x, y)
 
     def _build_record_action_from_steps(self, recorded_steps):
-        """이벤트 목록 -> 화면녹화(record) 액션 1개. 예전 stop_recording 본문 그대로이며,
+        """이벤트 목록 -> 화면 녹화(record) 액션 1개. 예전 stop_recording 본문 그대로이며,
         입력만 self.recorded_steps에서 인자로 바뀌었다."""
         self.recorded_steps = recorded_steps
         if getattr(self, "recorded_steps", []):
@@ -4625,8 +5149,8 @@ class MacroEngine:
                     durations.append(0.0)
                     paths.append(None)
                     if i < len(self.recorded_steps) - 1:
-                        next_t = self.recorded_steps[i+1]["timestamp"]
-                        up_time = step["timestamp"] + (dur / 1000.0)
+                        next_t = _recorded_step_time(self.recorded_steps[i+1])
+                        up_time = _recorded_step_time(step) + (dur / 1000.0)
                         diff_sec = max(0.001, next_t - up_time)
                         intervals.append(diff_sec)
                     else:
@@ -4639,14 +5163,14 @@ class MacroEngine:
                     durations.append(dur)
                     paths.append(None)
                     if i < len(self.recorded_steps) - 1:
-                        next_t = self.recorded_steps[i+1]["timestamp"]
+                        next_t = _recorded_step_time(self.recorded_steps[i+1])
                         # 재생이 누른 채 기다리는 이벤트(클릭·키 탭)는 그 누른 시간만큼 이미 지나 있다.
                         # 키 탭을 빼먹으면 글자마다 누른 시간이 한 번 더 더해져 타이핑이 녹화보다
                         # 눈에 띄게 느려졌다(재생의 key_tap은 누름→누른 시간만큼 대기→뗌).
                         if btn in ["left", "right", "middle", "key_tap"]:
-                            up_time = step["timestamp"] + (dur / 1000.0)
+                            up_time = _recorded_step_time(step) + (dur / 1000.0)
                         else:
-                            up_time = step["timestamp"]
+                            up_time = _recorded_step_time(step)
                         diff_sec = max(0.001, next_t - up_time)
                         intervals.append(diff_sec)
                     else:
@@ -4667,7 +5191,7 @@ class MacroEngine:
                          for pth in paths]
                 coord_space = "relative"
 
-            unique_name = self._get_unique_action_name("화면녹화")
+            unique_name = self._get_unique_action_name("화면 녹화")
             action = {
                 "name": unique_name,
                 "type": "record",
@@ -4689,6 +5213,8 @@ class MacroEngine:
             if any(button in ("key_tap", "key_down") for button in buttons):
                 if isinstance(input_context["ime_hangul"], bool):
                     action["ime_hangul"] = input_context["ime_hangul"]
+                if isinstance(input_context.get("caps_lock"), bool):
+                    action["caps_lock"] = input_context["caps_lock"]
                 if input_context["keyboard_layout"]:
                     action["keyboard_layout"] = input_context["keyboard_layout"]
             self._store_record_click_pictures(action, snap_at)
@@ -4828,6 +5354,9 @@ class MacroEngine:
             runs.append(current)
         return runs
 
+    # 이보다 오래 누른 클릭·키는 눌렀다 바로 떼는 액션으로 바꾸면 다른 동작이 된다(길게 눌러야 뜨는 메뉴, 이동키).
+    LONG_PRESS_SEC = 0.3
+
     def _build_step_for_record_run(self, run, name_prefix, source_recording=None):
         """Turns one homogeneous run of pseudo-events into (new pooled action, cycle step) - the
         per-family mapping agreed in the Script Mode / recording-split plan:
@@ -4835,22 +5364,20 @@ class MacroEngine:
         - recorded scrolls and grouped clicks -> a "multi" action with per-point gaps
         - drag -> always its own standalone "drag" action, never merged
         - a run of key presses (same key) -> ONE key_down action repeated step["loop_count"] times
-          (reuses the existing per-step repeat mechanism - see _execute_cycle_logic), using
-          "fixed" or "random" interval mode to approximate the real recorded gaps between
-          presses. (수열 모드를 안 쓰는 것은 **고르기의 문제**다 - 녹화한 간격은 규칙적으로
-          늘거나 줄지 않고 제각각이라, 평균 하나(fixed)나 최소~최대(random)가 더 가깝다.
-          예전 주석은 "엔진이 스텝의 수열 설정을 액션으로 안 넘겨줘서 못 쓴다"고 적혀
-          있었는데 지금은 넘겨준다 - sequence_type/seq_start/seq_step/seq_custom과 fx 수식까지
-          _execute_cycle_logic이 함께 옮긴다. 있지도 않은 제약을 이유로 적어 두면 다음
-          사람이 없는 버그를 찾아다닌다.) Hold-duration fidelity is not preserved for key runs
-          (press_and_release has no hold-time control), matching this feature's general policy of
-          normalizing per-point timing details multi/raw_action already trades away for
-          block/script-mode compatibility."""
+          (reuses the existing per-step repeat mechanism - see _execute_cycle_logic). Even gaps
+          become one fixed wait, uneven ones a custom sequence - 무작위 범위로 두면 마지막 누름 뒤
+          "8초 기다림"까지 섞여 다음 동작이 일찍 나갔다.
+        - a click or key held longer than LONG_PRESS_SEC -> stays a recorded piece with its hold time.
+          Shorter holds are normalized for block/script-mode compatibility (press_and_release and a
+          standalone click have no hold-time control)."""
         kind = run[0]["kind"]
         source_recording = source_recording or {}
         speed = self._recording_playback_speed(source_recording)
+        long_press = any(
+            self._recording_delay(source_recording, ev["duration"], "ms", speed, 100.0, "누름 시간") >= self.LONG_PRESS_SEC
+            for ev in run if ev.get("btn") in ("left", "right", "middle", "key_tap"))
 
-        if kind == "key" and any(ev.get("btn") in ("key_down", "key_up") for ev in run):
+        if kind == "key" and (long_press or any(ev.get("btn") in ("key_down", "key_up") for ev in run)):
             # A held modifier may span other runs (Ctrl down, C tap, Ctrl up).
             # Turning either edge into a tap changes the shortcut itself.
             aid = self._create_action_entry("record", [(0, 0)] * len(run))
@@ -4858,6 +5385,7 @@ class MacroEngine:
             act["name"] = self._get_unique_action_name(f"{name_prefix} 키 유지", is_new_action=False)
             act["buttons"] = [ev["btn"] for ev in run]
             act["keys"] = [ev.get("key", "") for ev in run]
+            act["durations"] = [ev["duration"] for ev in run]
             act["intervals"] = [ev["gap_after"] for ev in run]
             act["interval_units"] = ["s"] * len(run)
             act["playback_speed"] = speed
@@ -4900,12 +5428,12 @@ class MacroEngine:
                         continue
                     if picture:
                         selected_snaps[i] = picture
-            if selected_snaps:
-                # The standalone click does not run the recorded image check.
+            if selected_snaps or long_press:
+                # The standalone click does not run the recorded image check or keep the hold time.
                 step = self._build_multi_step_for_run(run, btn, f"{name_prefix} 클릭")
                 child = self.actions[step["action_id"]]
                 self._store_record_click_pictures(child, selected_snaps)
-                if child.get("click_snap_slots"):
+                if child.get("click_snap_slots") or long_press:
                     child["type"] = "record"
                 child["durations"] = [event["duration"] for event in run]
                 for field in ("verify_clicks", "verify_on_error", "snap_scale", "playback_speed"):
@@ -4928,7 +5456,7 @@ class MacroEngine:
                 step["interval"], step["interval_unit"] = ev["gap_after"] / speed, "s"
                 step["loop_mode"], step["loop_count"] = "once", 1
                 return step
-            return self._build_multi_step_for_run(run, btn, f"{name_prefix} 다중클릭", gap_speed=speed)
+            return self._build_multi_step_for_run(run, btn, f"{name_prefix} 다중 클릭", gap_speed=speed)
 
         if kind == "scroll":
             btn = run[0]["btn"]
@@ -4942,7 +5470,7 @@ class MacroEngine:
             return step
 
         if kind == "move":
-            # 순수 커서 이동. 묶어서 하나로 만들 마땅한 단일 액션 타입이 없으므로(다중클릭은
+            # 순수 커서 이동. 묶어서 하나로 만들 마땅한 단일 액션 타입이 없으므로(다중 클릭은
             # 클릭을 하고, 드래그는 버튼을 누른다) 이동 묶음은 record 액션 그대로 남긴다.
             return self._build_multi_step_for_run(run, "move", f"{name_prefix} 이동", gap_speed=speed)
 
@@ -4965,9 +5493,8 @@ class MacroEngine:
             step["interval_mode"] = "fixed"
             step["interval"], step["interval_unit"] = sum(gaps) / len(gaps) / speed, "s"
         else:
-            step["interval_mode"] = "random"
-            step["interval_min"], step["interval_min_unit"] = min(gaps) / speed, "s"
-            step["interval_max"], step["interval_max_unit"] = max(gaps) / speed, "s"
+            step["interval_mode"], step["sequence_type"], step["interval_unit"] = "sequence", "custom", "s"
+            step["seq_custom"] = ", ".join(f"{gap / speed:.6f}".rstrip("0").rstrip(".") for gap in gaps)
         return step
 
     def _build_multi_step_for_run(self, run, btn, name_base, *, gap_speed=1.0):
@@ -4989,7 +5516,7 @@ class MacroEngine:
 
     @staticmethod
     def _copy_recorded_keyboard_context(source, child):
-        for field in ("ime_hangul", "keyboard_layout"):
+        for field in ("ime_hangul", "caps_lock", "keyboard_layout"):
             if field in source:
                 child[field] = source[field]
 
@@ -5051,7 +5578,7 @@ class MacroEngine:
                    for ev in events):
                 return None
 
-            name_prefix = action.get("name", "화면녹화")
+            name_prefix = action.get("name", "화면 녹화")
             new_steps = []
             move_run = []
             first_key = True
@@ -5131,16 +5658,19 @@ class MacroEngine:
                 tail[field] = source[field]
         return True
 
-    # 재생이 아는 입력 종류. 다른 이름이 적힌 입력은 재생이 왼쪽 클릭으로 한다.
-    RECORD_INPUT_KINDS = frozenset(("left", "right", "middle", "double", "scroll_up", "scroll_down", "move",
-                                    "key_tap", "key_down", "key_up", "drag", "drag_end"))
+    CUSTOM_ORDER_REFUSAL = ("이 사이클은 사용자 지정 순서로 실행돼 여기서 분리할 수 없습니다. "
+                            "스크립트 모드에서 그 사이클의 order=를 삭제한 뒤 분리하세요.")
+    REPEAT_REFUSAL = "반복하도록 설정한 녹화는 분리할 수 없습니다. 해당 액션의 반복을 1번으로 변경한 뒤 다시 시도하세요."
 
-    @classmethod
-    def unknown_recording_input(cls, action):
-        """녹화·다중 클릭에서 재생이 모르는 종류가 적힌 첫 입력의 자리(0부터). 없으면 None."""
-        buttons = action.get("buttons") if action.get("type") in ("record", "multi") else None
-        return next((i for i, kind in enumerate(buttons if isinstance(buttons, list) else [])
-                     if not isinstance(kind, str) or kind not in cls.RECORD_INPUT_KINDS), None)
+    def _step_repeats(self, step):
+        return (step.get("loop_mode") == "duration"
+                or step.get("loop_mode") == "count" and self._int_or(step.get("loop_count", 1), 1) > 1)
+
+    def _runs_in_custom_order(self, cycle_index):
+        """order="2-1"처럼 줄 번호로 순서를 정한 사이클인가. 줄이 늘면 번호가 다른 줄을 가리켜, 나누기만 했는데
+        뒤 액션이 빠지거나 앞 액션이 두 번 돈다(2026-12-22 재현) - 줄 수를 바꾸는 나누기는 하지 않는다."""
+        return (0 <= cycle_index < len(self.cycles)
+                and bool(str(self.cycles[cycle_index].get("action_order_str") or "").strip()))
 
     def split_record_action(self, cycle_index, step_index):
         """Splits the record-type action referenced by cycles[cycle_index]['actions'][step_index]
@@ -5151,7 +5681,7 @@ class MacroEngine:
         save_snapshot covers reversibility; the pool's own delete button already knows how to
         scrub an orphaned action id from every cycle reference if the user wants to clean it up)."""
         with self.lock:
-            if not (0 <= cycle_index < len(self.cycles)):
+            if not (0 <= cycle_index < len(self.cycles)) or self._runs_in_custom_order(cycle_index):
                 return None
             steps = self.cycles[cycle_index].setdefault("actions", [])
             if not (0 <= step_index < len(steps)):
@@ -5167,7 +5697,7 @@ class MacroEngine:
             if not events:
                 return None
             runs = self._group_consecutive_record_events(events)
-            name_prefix = action.get("name", "화면녹화")
+            name_prefix = action.get("name", "화면 녹화")
 
             new_steps = [{"type": "record_group_start", "label": name_prefix}]
             first_key = True
@@ -5188,6 +5718,9 @@ class MacroEngine:
                     child["coord_space"] = action.get("coord_space", "absolute")
                     if action.get("input_mode") == "background":
                         child["input_mode"] = "background"
+                    # 사용자가 정한 '되돌릴 수 없는 동작' 표시를 잃으면 AI가 길을 정한 뒤 그 앞에서 멈추지 않는다.
+                    if isinstance(action.get("irreversible"), bool):
+                        child["irreversible"] = action["irreversible"]
 
             # **그 스텝에 걸려 있던 설정을 조용히 버리지 않는다.** 쪼개기는 구조만 바꾸는
             # 일인데, "이 녹화를 3번 반복"이 사라지면 쪼갠 것만으로 매크로가 다르게 돈다.
@@ -5204,9 +5737,10 @@ class MacroEngine:
             횟수 = self._int_or(step.get("loop_count", 1), 1)
             if 반복 == "count" and 횟수 > 1:
                 하나 = 실행할것[0] if len(실행할것) == 1 else None
+                # 키 하나를 한 번 누르는 덩어리도 "count 1"로 만들어지지만 제 몫의 반복은 없다.
                 제반복을_안쓴다 = (
                     하나 is not None
-                    and (하나.get("loop_mode") or "once") == "once"
+                    and (하나.get("loop_mode") or "once") in ("once", "count")
                     and self._int_or(하나.get("loop_count", 1), 1) <= 1)
                 if 제반복을_안쓴다:
                     하나["loop_mode"], 하나["loop_count"] = "count", 횟수
@@ -5215,6 +5749,9 @@ class MacroEngine:
                     못옮긴것.append(f"{횟수}번 반복")
             elif 반복 == "duration":
                 못옮긴것.append("시간만큼 반복")
+            if action.get("retry_enabled"):
+                # 마지막 조각에 붙이면 다시 시도할 때 그 조각만 되풀이한다 - 다른 일이라 알리고 사용자가 정하게 한다.
+                못옮긴것.append("성공 확인")
             if step.get("memo"):
                 못옮긴것.append("메모")
 
@@ -5222,7 +5759,153 @@ class MacroEngine:
             return {"group_count": len(runs), "label": name_prefix,
                     "carried": 옮긴것, "dropped": 못옮긴것}
 
-    RESUME_AT = ("row", "step", "next")
+    # 화면 녹화 액션의 이벤트마다 한 칸씩 가진 나란한 목록. 녹화 편집기(main.js _recArrays)와 같다.
+    RECORD_PARALLEL_FIELDS = ("coords", "buttons", "intervals", "interval_units", "keys",
+                              "durations", "paths", "click_snap_slots")
+    # 재생이 아는 입력 종류. 다른 이름이 적힌 입력은 재생이 왼쪽 클릭으로 한다.
+    RECORD_INPUT_KINDS = frozenset(("left", "right", "middle", "double", "scroll_up", "scroll_down", "move",
+                                    "key_tap", "key_down", "key_up", "drag", "drag_end"))
+
+    @classmethod
+    def unknown_recording_input(cls, action):
+        """녹화·다중 클릭에서 재생이 모르는 종류가 적힌 첫 입력의 자리(0부터). 없으면 None."""
+        buttons = action.get("buttons") if action.get("type") in ("record", "multi") else None
+        return next((i for i, kind in enumerate(buttons if isinstance(buttons, list) else [])
+                     if not isinstance(kind, str) or kind not in cls.RECORD_INPUT_KINDS), None)
+
+    def split_record_action_at(self, cycle_index, step_index, at):
+        """녹화를 at번 이벤트 앞에서 둘로 나눈다 → ({...}, None) 또는 (None, 사용자에게 보일 까닭).
+
+        녹화 편집기의 '지운 자리'에서 쓴다. 클릭·키를 지운 자리는 재생할 때 화면이 녹화 때와 달라질 수 있어,
+        사용자가 그 사이에 기다리기·AI 판단 같은 단계를 넣을 수 있게 앞뒤 두 녹화 줄로 가른다.
+        블록용 나누기(split_record_action)와 달리 그 밖의 모양은 그대로다: 이벤트·대기·클릭 사진·설정이 같다.
+
+        - 이 줄만 바꾼다. 같은 녹화를 다른 곳(다른 줄·트리거)도 쓰면 앞·뒤 둘 다 새 액션으로 만들고
+          원래 녹화는 그쪽을 위해 그대로 둔다. 이 줄만 쓰면 앞쪽은 원래 액션에 남긴다(액션 목록에 고아가 안 남게).
+        - 반복이 걸린 줄은 나누지 않는다: 3×(앞+뒤)와 3×앞 다음 3×뒤는 다른 일이다.
+        - 드래그 시작·끝이나 누른 채인 키 사이는 나누지 않는다: 한쪽만 남으면 사이에 넣은 단계 동안 끌리거나 눌린 채다.
+        - 앞 녹화의 마지막 대기(지운 시간이 얹힌 대기)는 앞쪽에 남고, 줄 뒤 대기는 뒤쪽 줄로 옮긴다.
+        - 성공 확인(다시 시도)은 뒤쪽에만 남긴다. 뒤쪽의 한/영 상태는 앞쪽에서 바꾼 것을 반영한다."""
+        import copy
+        import json
+        with self.lock:
+            if not (0 <= cycle_index < len(self.cycles)):
+                return None, "사이클을 찾을 수 없습니다."
+            if self._runs_in_custom_order(cycle_index):
+                return None, self.CUSTOM_ORDER_REFUSAL
+            steps = self.cycles[cycle_index].setdefault("actions", [])
+            if not (0 <= step_index < len(steps)):
+                return None, "분리할 줄을 찾을 수 없습니다."
+            step = steps[step_index]
+            if isinstance(step, str):
+                step = self._make_cycle_step(step)
+            if not isinstance(step, dict) or "action_id" not in step:
+                return None, "분리할 줄을 찾을 수 없습니다."
+            aid = step["action_id"]
+            action = self.actions.get(aid)
+            if not action or action.get("type") != "record":
+                return None, "화면 녹화 액션만 분리할 수 있습니다."
+            buttons = self._recording_list(action, "buttons")
+            count = len(self._recording_list(action, "coords"))
+            if not isinstance(at, int) or not (0 < at < count):
+                return None, "녹화의 처음이나 끝에서는 분리할 수 없습니다."
+            if self._step_repeats(step):
+                return None, self.REPEAT_REFUSAL
+            if at - 1 < len(buttons) and buttons[at - 1] == "drag":
+                return None, "드래그의 시작과 끝 사이에서는 분리할 수 없습니다."
+            held = set()          # 꾹 누르면 key_down이 여러 번 온다 - 뗌 하나로 모두 끝난다
+            hangul_taps = caps_taps = 0
+            keys = self._recording_list(action, "keys")
+            for i in range(min(at, len(buttons))):
+                key = keys[i] if i < len(keys) else ""
+                name = _recorded_key_identity(key)
+                if buttons[i] == "key_up":
+                    held.discard(name)
+                    continue
+                if buttons[i] not in ("key_down", "key_tap"):
+                    continue
+                if name not in held and window_utils.is_hangul_toggle_key(key, "0412"):
+                    hangul_taps += 1
+                if name not in held and name == "caps lock":
+                    caps_taps += 1
+                if buttons[i] == "key_down":
+                    held.add(name)
+            if held:
+                return None, "키를 누른 채인 위치에서는 분리할 수 없습니다. 그 키를 뗀 뒤의 위치에서 분리하세요."
+
+            def cut(source, lo, hi):
+                part = copy.deepcopy(source)
+                for field in self.RECORD_PARALLEL_FIELDS:
+                    if isinstance(part.get(field), list):
+                        part[field] = part[field][lo:hi]
+                self._prune_record_click_pictures(part)
+                return part
+
+            # 이 줄 말고도 이 녹화를 부르는 곳이 있는가(다른 줄·트리거의 '→ 액션').
+            places = [getattr(self, "cycles", []), getattr(self, "global_sequence", []),
+                      getattr(self, "global_monitors", [])]
+            shared = json.dumps(places, ensure_ascii=False, default=str).count(json.dumps(aid)) > 1
+            base_name = action.get("name") or "화면 녹화"
+            head = cut(action, 0, at)
+            tail = cut(action, at, None)
+            # 성공 확인은 녹화가 **다 끝난 뒤**의 화면을 본다. 앞쪽에도 남기면 아직 나올 수 없는 결과를 기다리다
+            # 앞쪽 클릭을 재시도 횟수만큼 되풀이한다('보내기'가 여러 번 나간다).
+            retry_moved = head.get("retry_enabled") is True
+            for field in [f for f in head if f.startswith("retry_")]:
+                del head[field]
+            # 한/영 상태는 녹화의 첫 키 때 것이다. 앞쪽에서 한/영을 홀수 번 바꿨으면 뒤쪽은 반대 상태에서 시작한다.
+            if hangul_taps % 2 and isinstance(tail.get("ime_hangul"), bool):
+                tail["ime_hangul"] = not tail["ime_hangul"]
+            if caps_taps % 2 and isinstance(tail.get("caps_lock"), bool):
+                tail["caps_lock"] = not tail["caps_lock"]
+            tail_id = str(__import__("uuid").uuid4())
+            tail["id"] = tail_id
+            tail["name"] = self._get_unique_action_name(f"{base_name} (뒤)")
+            if shared:
+                head_id = str(__import__("uuid").uuid4())
+                head["id"] = head_id
+                head["name"] = self._get_unique_action_name(f"{base_name} (앞)")
+            else:
+                head_id = aid
+            order = self.action_order
+            spot = order.index(aid) + 1 if aid in order else len(order)
+            self.actions[tail_id] = tail
+            order.insert(spot, tail_id)
+            if shared:
+                self.actions[head_id] = head
+                order.insert(spot, head_id)
+            else:
+                self.actions[aid] = head
+
+            head_step = copy.deepcopy(step)
+            head_step["action_id"] = head_id
+            head_step["interval_mode"], head_step["interval"], head_step["interval_unit"] = "fixed", 0.0, "s"
+            tail_step = copy.deepcopy(step)
+            tail_step["action_id"] = tail_id
+            tail_step.pop("memo", None)
+            steps[step_index:step_index + 1] = [head_step, tail_step]
+            return {"source_id": aid, "head_id": head_id, "tail_id": tail_id, "head_name": head["name"],
+                    "tail_name": tail["name"], "step_index": step_index, "copied": shared,
+                    "retry_moved": retry_moved}, None
+
+    def _prune_record_click_pictures(self, action):
+        """나눈 녹화에 남은 이벤트가 쓰는 클릭 사진만 남긴다(_recorded_click_picture가 찾는 열쇠와 같은 규칙)."""
+        snaps = action.get("click_snaps")
+        if not isinstance(snaps, dict):
+            return
+        slots = action.get("click_snap_slots")
+        if isinstance(slots, list):
+            used = {key for key in slots if isinstance(key, str)}
+        else:
+            used = set()
+            coords = self._recording_list(action, "coords")
+            for i, button in enumerate(self._recording_list(action, "buttons")):
+                point = self._saved_coordinate_pair(coords[i]) if i < len(coords) else None
+                if point is not None:
+                    used.add(self._click_snap_key(button, *point))
+        action["click_snaps"] = {key: picture for key, picture in snaps.items() if key in used}
+
+    RESUME_AT = ("row", "step", "after", "next")
 
     def start_macro(self, dry_run=False, step_mode=False, resume_from_stop=False, restore_variables=False,
                      start_cycle_index=None, start_step_index=None, run_inputs=None, resume_at="row"):
@@ -5230,6 +5913,9 @@ class MacroEngine:
         next = 다음 행부터. 멈춘 자리에 단계·행 정보가 없으면 row로 돈다."""
         with self._run_start_lock:
             self.last_start_refusal = None
+            if recording_media.preview_open():
+                self._refuse_start("장면 미리보기를 닫은 뒤 매크로를 실행하세요.")
+                return False
             return self._start_macro_locked(
                 dry_run=dry_run,
                 step_mode=step_mode,
@@ -5261,13 +5947,13 @@ class MacroEngine:
             self._refuse_start("녹화 중에는 매크로를 시작할 수 없습니다. 먼저 F8로 녹화를 종료하세요.")
             return False
         if str(getattr(self, "state", "IDLE")).startswith("WAITING_"):
-            self._refuse_start("좌표·키 입력 캡처 중에는 매크로를 시작할 수 없습니다. ESC로 캡처를 끝내세요.")
+            self._refuse_start("좌표·키 입력 캡처 중에는 매크로를 시작할 수 없습니다. ESC로 캡처를 종료하세요.")
             return False
         if resume_from_stop and not dry_run and self.valid_stop_point() is None:
             # '이어서'를 눌렀는데 그 자리가 이 매크로의 것이 아니다. 처음부터 몰래 돌리지 않는다 -
             # 이미 입력한 것을 또 입력하게 된다. 사용자가 처음부터 시작을 골라야 한다.
-            self._refuse_start("⚠️ 멈춘 뒤 다른 매크로를 열었거나 매크로를 고쳐서 이어서 할 수 없습니다. "
-                                   "처음부터 하려면 ▶ 매크로 시작에서 '처음부터'를 고르세요.")
+            self._refuse_start("⚠️ 정지한 뒤 다른 매크로를 열었거나 매크로를 수정해서 이어서 할 수 없습니다. "
+                                   "처음부터 하려면 ▶ 매크로 시작에서 '처음부터'를 선택하세요.")
             self.last_stop_point = None
             return False
         # 지난 실행에서 남은 신호를 버린다. 안 그러면 어제 온 "완료" 신호로 오늘 매크로가
@@ -5282,6 +5968,7 @@ class MacroEngine:
         # 그대로 붙어 있어서, 방금 실패한 것처럼 보인다.
         self.last_failure = None
         self.stop_cause = None          # 엔진 스스로 멈춘 까닭(🖐 마우스 잡음 등) - 실행 일지의 '누가'(4차 점검 B3)
+        self.stop_note = ""             # 대기 시간이 지나 정지했으면 그 사실 한 줄(_apply_timeout_directive)
         self._behavior_hint_given = False   # 📰 바뀐 규칙 짚기는 실행마다 첫 실패에서 한 번(4차 점검 F2)
         self._current_step = None
         self._current_step_index = None
@@ -5350,11 +6037,11 @@ class MacroEngine:
             if all(문제들):
                 self._refuse_start(
                         f"전체 실행 순서에 실행할 수 있는 항목이 없습니다 — {문제들[0]}. "
-                        f"왼쪽 '세부 편집'의 '전체 실행 관리' 탭에서 항목을 다시 골라 주세요.")
+                        f"왼쪽 '세부 편집'의 '전체 실행 관리' 탭에서 항목을 다시 선택해 주세요.")
                 return False
 
         # 입력 선언이 있으면 **시작하기 전에** 값을 확정한다. 빠진 필수 입력이 있으면 시작하지
-        # 않는다 - 빈 글자·0으로 대신 돌지 않는다(서버·AI 실행기가 먼저 같은 검사를 하고, 이것은
+        # 않는다 - 빈 텍스트·0으로 대신 돌지 않는다(서버·AI 실행기가 먼저 같은 검사를 하고, 이것은
         # 그 입구를 거치지 않는 길을 위한 마지막 그물이다).
         prepared_inputs = self._prepare_run_inputs(run_inputs, dry_run)
         if prepared_inputs is None:
@@ -5385,9 +6072,12 @@ class MacroEngine:
         # 실행이 시작하자마자 "몇 시간째 정체"로 오탐한다. 시작 시각은 아직 한 번도 안 바뀐
         # 변수의 기준점이 된다 (_check_variable_stall 참고).
         self._var_last_changed = {}
-        self._stall_alert_fired = False
+        self._stall_alert_fired = None
+        self._var_last_moved = {}
+        self._var_start_values = {}
         self._stall_last_check_mono = 0.0
-        self._stall_watch_start_mono = time.monotonic()
+        self._stall_waited = 0.0
+        self._stall_watch_start_mono = self._stall_now()
 
         # 실행 입력을 싣고, 같은 이름 변수의 시작값을 넣는다. 바로 아래 "중단 지점부터 재개"가
         # 변수를 되살리면 그 값이 이긴다(되살리기가 이것보다 뒤에 있다).
@@ -5406,14 +6096,21 @@ class MacroEngine:
         self._current_state_is_temp = False
         self._start_action_cycle_index = None
         self._start_action_a_idx = None
-        self._cycle_progress = {}
         self._resume_cycle_run = None
+        self._resume_item_runs = 0
+        self._resume_step_name = ""
+        self._resume_step_more = {}
+        self._action_runs_done = 0
+        self._stop_frame = None
+        self._stop_frame_ready = False
+        self._stop_item_runs = 0
         if resume_from_stop and self.last_stop_point:
             seq_len = len(self._get_sequence_to_run())
             idx = self.last_stop_point.get("sequence_item_index", 0)
             if 0 <= idx < seq_len:
                 self._resume_skip_index = idx
                 self._resume_run_count = self.last_stop_point.get("global_run_count", 0)
+                self._resume_item_runs = int(self.last_stop_point.get("item_run_count") or 0)   # 옛 파일에는 없다
                 if self.last_stop_point.get("cycle_run_count"):
                     item = self._get_sequence_to_run()[idx]
                     self._resume_cycle_run = (
@@ -5423,12 +6120,28 @@ class MacroEngine:
                 item = self._get_sequence_to_run()[idx]
                 c_resume = (self._reference_index(item.get("cycle_index", 0), len(self.cycles))
                             if isinstance(item, dict) and item.get("type", "cycle") == "cycle" else None)
-                if where == "step" and c_resume is not None and isinstance(self.last_stop_point.get("step_a_idx"), int):
+                point = self.last_stop_point
+                target = None
+                if where in ("step", "after") and c_resume is not None and isinstance(point.get("step_a_idx"), int):
                     # 멈춘 단계부터: '특정 액션부터 시작'과 같은 건너뛰기를 이어 가는 그 바퀴에 한 번 쓴다.
+                    target = {"a_idx": point["step_a_idx"], "pos": point.get("step_pos"),
+                              "runs": point.get("step_runs") or 0, "name": point.get("step_name")}
+                    if where == "after" and point.get("step_unsure") and "step_after" in point:
+                        target = point["step_after"]        # 사람이 '이미 실행됐다'고 확인했다. None이면 마지막 액션이었다
+                        if target is None:
+                            where = "next"
+                if target:
                     self._start_action_cycle_index = c_resume
-                    self._start_action_a_idx = int(self.last_stop_point["step_a_idx"])
-                elif where == "next" and c_resume is not None and self.last_stop_point.get("cycle_row") is not None:
-                    self._resume_cycle_run = (c_resume, int(self.last_stop_point["cycle_row"]) + 1)
+                    self._start_action_a_idx = int(target["a_idx"])
+                    self._resume_step_name = str(target.get("name") or "")
+                    self._resume_step_more = {"pos": target.get("pos"), "runs": int(target.get("runs") or 0)}
+                elif where == "next" and c_resume is not None:
+                    self._resume_cycle_run = (c_resume, int(point.get("cycle_run_count") or 0) + 1)
+                elif where == "next":                       # 트리거를 건너뛰고 다음 순서부터
+                    if idx + 1 < seq_len:
+                        self._resume_skip_index = idx + 1
+                    else:                                   # 마지막 순서였다 - 전체 반복의 다음 회차부터
+                        self._resume_skip_index, self._resume_run_count = None, int(self._resume_run_count or 0) + 1
                 if restore_variables:
                     restored = dict(self.last_stop_point.get("variables", {}))
                     # 이번 실행에 넣은 입력값이 이긴다 - 입력 창에 '6월.xlsx'를 적었는데 지난 값 '5월'로
@@ -5478,7 +6191,7 @@ class MacroEngine:
         self.is_running = True
         if self.update_status:
             self.update_status(
-                "리허설 실행 중..." if dry_run else ("단계별 실행 중..." if self.step_mode else "실행 중...")
+                "리허설 실행 중" if dry_run else ("단계별 실행 중" if self.step_mode else "실행 중")
             )
 
         self.execution_status = {}
@@ -5505,9 +6218,9 @@ class MacroEngine:
                     # AI 판단은 한 번 묻고 답을 기다리는 길이라 배경 감시로는 돌 수 없다(영영 거짓).
                     # 옛 파일에 남은 조합은 열리고 실행도 되지만, 이 감시는 시작하지 않고 말한다.
                     self._warn_step(
-                        f"AI 판단 조건 '{self._condition_name_at(cond_idx)}'은(는) 백그라운드 감시에 쓸 수 없어 "
+                        f"AI 판단 조건 '{self._condition_name_at(cond_idx)}'은(는) 백그라운드 감시에 사용할 수 없어 "
                         f"이 감시는 시작하지 않습니다 (전체 실행 {i + 1}번째 항목)",
-                        ValueError("AI 판단은 한 번 묻고 답을 기다리는 방식이라 뒤에서 계속 감시할 수 없습니다"),
+                        ValueError("AI 판단은 한 번 확인하고 답을 기다리는 방식이라 뒤에서 계속 감시할 수 없습니다"),
                         once_key=f"bg_agent_monitor:{i}")
                     continue
                 monitor = dict(item)
@@ -5522,6 +6235,7 @@ class MacroEngine:
         if dry_run:
             self._note_rehearsal_web_all()
 
+        self._var_start_values = dict(self.variables)   # 정체 감시가 첫 변화의 방향을 아는 기준(입력값·이어 하기 값까지 들어간 뒤)
         try:
             condition_thread = None
             if self._active_global_monitors and not dry_run:
@@ -5556,6 +6270,8 @@ class MacroEngine:
         """이번 실행의 첫 실패에서만: 이 매크로를 저장한 뒤 바뀐 규칙 중 이 종류의 단계에 걸리는 것들의 글."""
         if getattr(self, "_behavior_hint_given", False) or self.dry_run:
             return []
+        if not (self.macro_name or getattr(self, "saved_with", "")):
+            return []       # 새 매크로(_note_behavior_changes와 같다)
         self._behavior_hint_given = True
         try:
             import release_notes
@@ -5568,13 +6284,15 @@ class MacroEngine:
         seen = getattr(self, "behavior_notice_seen", None)
         if seen is None or not self.update_status:
             return []
+        if not (self.macro_name or getattr(self, "saved_with", "")):
+            return []       # 아직 저장한 적 없는 새 매크로 - 지금 규칙으로 만드는 중이라 바뀐 것이 없다
         import release_notes
         name = self.macro_name or "이름 없는 매크로"
         state = {"actions": self.actions or {}, "conditions": self.conditions or []}
         fresh = [c for c in release_notes.changes_for_macro(getattr(self, "saved_with", ""), state)
                  if not seen(name, c["id"])]
         if fresh:
-            self.update_status(f"📰 '{name}'을(를) 만든 뒤 RUNNIVE 규칙이 바뀐 것이 있습니다(한 번만 알립니다):\n"
+            self.update_status(f"📰 '{name}'을(를) 만든 뒤 RUNNIVE 규칙이 변경된 것이 있습니다(한 번만 알립니다):\n"
                                + "\n".join(f"- {c['text']}" for c in fresh))
         return fresh
 
@@ -5598,9 +6316,9 @@ class MacroEngine:
                 biggest = max(biggest, len([line for line in str(raw).splitlines() if line.strip()]))
         estimate = biggest * len(judged)
         if estimate >= self.JUDGMENT_CALLS_WARN:
-            self.update_status(f"💳 이 실행은 창 없이 묻는 AI 판단을 최대 약 {estimate}번 부를 수 있습니다"
-                               f"(반복 {biggest} × 판단 {len(judged)}). AI 구독의 사용 한도를 확인하세요 - 한도에 걸리면 "
-                               "그 실행기는 풀릴 때까지 건너뛰고 다음 실행기(사람 등)에게 묻습니다.")
+            self.update_status(f"💳 이 실행은 창 없이 질문하는 AI 판단을 최대 약 {estimate}번 요청할 수 있습니다"
+                               f"(반복 {biggest} × 판단 {len(judged)}). AI 구독의 사용 한도를 확인하세요 - 한도에 도달하면 "
+                               "한도가 초기화될 때까지 해당 AI를 건너뛰고 다음 실행기(사용자 등)에게 질문합니다.")
         return estimate
 
     def _start_sleep_watch(self):
@@ -5609,8 +6327,8 @@ class MacroEngine:
             if window_utils.on_battery() and not getattr(self, "_battery_noted", False):
                 self._battery_noted = True        # 앱을 켜 둔 동안 한 번만
                 if self.update_status:
-                    self.update_status("🔋 배터리로 돌고 있습니다. 입력 없이 오래 기다리는 동안(시간 조건·다운로드 기다리기·판단) "
-                                       "노트북은 절전 시간 + 5분 뒤 잠들 수 있습니다 - 오래 돌릴 때는 전원을 연결하세요.")
+                    self.update_status("🔋 배터리로 실행 중입니다. 입력 없이 오래 대기하는 동안(시간 조건·다운로드 대기·판단) "
+                                       "노트북은 절전 설정 시간 + 5분 뒤 절전 모드로 전환될 수 있습니다 - 오래 실행할 때는 전원을 연결하세요.")
         except Exception:
             pass
         stop = threading.Event()
@@ -5632,8 +6350,8 @@ class MacroEngine:
 
     def _note_slept(self, seconds):
         minutes = max(1, int(round(seconds / 60)))
-        message = (f"💤 PC가 약 {minutes}분 동안 잠들었다가 깼습니다 - 그동안 매크로도 멈춰 있었습니다. "
-                   "그 사이의 예약 시각을 놓쳤을 수 있습니다(배터리 노트북이면 전원을 연결하세요).")
+        message = (f"💤 PC가 약 {minutes}분 동안 절전 모드였습니다. 절전 모드에서는 매크로도 정지합니다. "
+                   "절전 중에 지난 예약은 실행되지 않았을 수 있습니다(배터리 노트북이면 전원을 연결하세요).")
         self._note_run_issue("warn", "pc_slept", message)
         if self.update_status:
             self.update_status(message)
@@ -5692,6 +6410,8 @@ class MacroEngine:
             # BaseException before its inner error handler, so teardown is never skipped.
             if self.is_running:
                 self.is_running = False
+            if self.stop_note and self.update_status:
+                self.update_status(f"⏱ {self.stop_note}.")
             try:
                 self._close_managed_browser()
             finally:
@@ -5713,6 +6433,7 @@ class MacroEngine:
         # 보였다. 아래 신호들은 전부 즉시 끝나는 것들이라 순서를 바꿔도 잃는 것이 없다.
         self._condition_stop_event.set()
         if self.is_running:
+            self.stop_note = ""         # 사용자가 먼저 정지했다
             self.is_running = False
             if self.update_status:
                 self.update_status("정지했습니다.")
@@ -5805,14 +6526,20 @@ class MacroEngine:
             pass
         return None
 
-    def _record_failure(self, kind, why, *, detail=None, outcome="계속", action=None):
+    def _record_failure(self, kind, why, *, detail=None, outcome="계속", action=None, mark=None):
         """실패 하나를 사람이 읽을 수 있는 형태로 기록한다.
 
         엔진은 실패하는 순간 이미 알고 있다 - 어느 액션인지, 무엇을 하려던 것인지,
         요구 유사도가 얼마였고 실제로 얼마까지 잡혔는지. 그동안은 그걸 상태줄 문장
         한 줄로만 흘려보내서, 사용자는 로그를 직접 읽어야 했다. 여기서는 **없는
         정보를 만들지 않는다** - 엔진이 가진 값만 옮겨 담는다.
+
+        mark: 같은 kind의 실패를 서로 구분하는 값들(창 제목·조건 이름). 비우면 액션 종류·이름으로 구분한다.
+        복구 방법을 찾는 지문이 된다(AgentRuntime._failure_details) - **안내 문구를 넣지 않는다**(문구는 다듬으면 바뀐다).
         """
+        self._action_run_failed = True
+        if outcome == "매크로 정지":
+            self.stop_note = ""         # 시간 초과로 '이 사이클까지' 하던 중 실패해 멈췄다 - 까닭은 실패다
         step = action if action is not None else (self._current_step or {})
         try:
             started_mono = getattr(self, "_global_start_mono", 0.0)
@@ -5840,14 +6567,16 @@ class MacroEngine:
             "outcome": outcome,
             "focus_rect": self._failure_focus_rect(step),
         }
+        if mark is not None:
+            failure["mark"] = [str(part or "") for part in mark]
         hints = self._behavior_change_hints(failure["action_type"])
         if hints:
             # 📰 이 매크로를 저장한 판 뒤에 바뀐 규칙이 이 단계를 실패하게 했을 수 있다(4차 점검 F2) - 실행마다 처음 실패에서 한 번.
             failure["behavior_changes"] = hints
             base = failure["detail"] if isinstance(failure["detail"], dict) else {"내용": failure["detail"]}
-            failure["detail"] = dict(base, **{"바뀐 규칙": " / ".join(hints)})
+            failure["detail"] = dict(base, **{"변경된 규칙": " / ".join(hints)})
             if self.update_status:
-                self.update_status("📰 업데이트로 바뀐 규칙 때문일 수 있습니다: " + " / ".join(hints))
+                self.update_status("📰 업데이트로 변경된 규칙 때문일 수 있습니다: " + " / ".join(hints))
         # '다시 시도'는 아직 결과가 아니다 - 다시 해서 되면 문제가 아니고, 또 실패하면 그때 다시 기록된다.
         if outcome not in self.TERMINAL_OUTCOMES and outcome != self.ON_ERROR_OUTCOME["retry"]:
             self._note_run_issue("error", kind, why, action=step)
@@ -5886,7 +6615,7 @@ class MacroEngine:
             text = " ".join(str(why or "").split())
             issues["items"].append({
                 "severity": {"errors": "error", "skips": "skip"}.get(key, "warn"), "kind": kind, "action_name": str(step.get("name") or "")[:80],
-                "why": text[:160] + ("…" if len(text) > 160 else ""),
+                "why": shown_text(text),
             })
 
     def run_issue_summary(self):
@@ -5902,16 +6631,16 @@ class MacroEngine:
         atype = action.get("type") or action.get("action_type") or ""
         labels = {
             "single": "좌클릭", "right": "우클릭", "middle": "휠 클릭", "multi": "다중 클릭", "drag": "드래그",
-            "scroll_up": "위로 스크롤", "scroll_down": "아래로 스크롤", "key_down": "키 입력",
+            "scroll_up": "위로 스크롤", "scroll_down": "아래로 스크롤", "key_down": "키보드",
             "record": "화면 녹화 재생", "find_click": "화면에서 대상을 찾아 클릭",
             "wait": "대기", "text": "텍스트 입력",
-            "paste": "글자 붙여넣기", "launch": "프로그램 실행",
-            "capture_value": "값을 변수에 담기", "close_window": "창 닫기",
-            "text_edit": "글자 손질", "run_command": "명령 실행",
+            "paste": "텍스트 붙여넣기", "launch": "프로그램 실행",
+            "capture_value": "변수에 값 저장", "close_window": "창 닫기",
+            "text_edit": "텍스트 가공", "run_command": "명령 실행", "ai_task": "AI에게 작업 요청",
             "file_op": "파일·폴더 작업", "screenshot": "화면 저장",
-            "notify": "알림 보내기", "window_ctl": "창 크기·위치 조절",
+            "notify": "알림 전송", "window_ctl": "창 크기·위치 조절",
             "process_ctl": "프로그램 확인·종료", "browser": "웹페이지 조작",
-            "ui_element": "앱 화면 요소 누르기·값 넣기",
+            "ui_element": "앱 요소 조작",
             # 사이클 스텝에는 액션 말고도 이런 것들이 섞인다. 실패 기록은 `action`을
             # 안 받으면 **지금 스텝**을 쓰는데(_record_failure), 그게 트리거일 때
             # "trigger"라는 영어 내부 이름이 그대로 실패 보고서에 실렸다 - 사용자가
@@ -5921,7 +6650,7 @@ class MacroEngine:
             "record_group_end": "녹화 묶음 끝",
         }
         if atype == "window_ctl" and action.get("op") == "wait":
-            return "창이 뜰 때까지 기다리기"
+            return "창 표시 대기"
         if atype in labels:
             return labels[atype]
         if not atype:
@@ -6111,19 +6840,17 @@ class MacroEngine:
 
     # 녹화 중 화면 위 안내문(recording_overlay). 맨 앞 🔴는 원으로 그려진다. 멈춤 안내에는 이모지를 넣지 않는다(글꼴 찾기 지연).
     RECORDING_PROMPT = "🔴 실시간 녹화 중 (종료하려면 F8 키를 누르세요)"
-    RECORDING_PAUSED_PROMPT = "녹화 잠시 멈춤 - 지금 동작은 기록되지 않습니다 (Pause로 이어서 녹화 / F8로 종료)"
+    RECORDING_PAUSED_PROMPT = "녹화 일시정지 - 지금 동작은 기록되지 않습니다 (Pause로 이어서 녹화 / F8로 종료)"
 
     def _discard_holds_at_recording_pause(self):
         """Clear unfinished presses while the recording event lock is held."""
+        self._flush_late_key_ups()
         self._record_blocked_keys.update(self._pending_key_downs)
-        removed = {idx for indices in self._pending_key_downs.values() for idx in indices}
-        self._pending_key_downs.clear()
-        if removed:
-            self.recorded_steps[:] = [step for idx, step in enumerate(self.recorded_steps) if idx not in removed]
-            if not any(step["type"].startswith("key_") for step in self.recorded_steps):
-                self._record_ime_checked = False
-                self._record_ime_hangul = None
-                self._record_keyboard_layout = None
+        _release_open_holds(self.recorded_steps, self._pending_key_downs, set(self._pending_key_downs))
+        if not any(step["type"].startswith("key_") for step in self.recorded_steps):
+            self._record_ime_checked = False
+            self._record_ime_hangul = None
+            self._record_keyboard_layout = None
 
         self._record_button_blocks = dict.fromkeys(self._record_button_blocks, True)
         self._record_button_presses.clear()
@@ -6138,27 +6865,37 @@ class MacroEngine:
                 return False
             paused = self.recording_paused = not self.recording_paused
             if paused:
+                self._record_paused_at = time.time()
+            capture = self._scene_capture
+            if capture:
+                if paused:
+                    capture.pause()
+                else:
+                    capture.resume()
+            if paused:
                 self._recording_active_seconds = self._recording_elapsed()
                 self.recording_started_at = None
                 self._record_wheel_remainder = 0
                 self._discard_holds_at_recording_pause()
             else:
                 self._record_hook_active_since = time.time()
+                self._record_pauses.append((self._record_hook_active_since,
+                                            max(0.0, self._record_hook_active_since - self._record_paused_at)))
                 self.recording_started_at = time.monotonic()
             n = len(getattr(self, "recorded_steps", []))
 
         if self.update_status:
             self.update_status(
-                f"⏸ 녹화를 잠시 멈췄습니다. 지금 하는 동작은 기록되지 않습니다. (현재 {n}개) — Pause로 재개"
+                f"⏸ 녹화를 잠시 정지했습니다. 지금 하는 동작은 기록되지 않습니다. (현재 {n}개) — Pause로 재개"
                 if paused else
                 f"🔴 녹화를 다시 시작했습니다. ({n}개 캡처됨)")
         # 창은 녹화 동안 내려가 있어 화면 위 안내문만 보인다 - 멈춘 동안 '녹화 중'이 그대로면 멈춘 줄 모른다(2026-11-26).
         overlay = getattr(self, "_recording_overlay", None)
-        if overlay is not None:
+        if overlay is not None and not capture:
             try:
                 overlay.set_prompt(self.RECORDING_PAUSED_PROMPT if paused else self.RECORDING_PROMPT)
             except Exception as e:
-                self._log_and_notify("녹화 안내문 바꾸기 실패", e)
+                self._log_and_notify("녹화 안내문 변경 실패", e)
         return True
 
     def toggle_pause(self):
@@ -6195,8 +6932,10 @@ class MacroEngine:
             except Exception as e:
                 self._log_and_notify("단계 하이라이트 표시 실패", e, once_key="step_highlight")
 
+        waited_from = self._now()
         while self.is_running and self.step_mode and not self.step_gate.is_set():
             self.step_gate.wait(timeout=0.1)
+        self._stall_waited += self._now() - waited_from
         self.step_gate.clear()
 
         self.execution_status["step_paused"] = False
@@ -6292,11 +7031,11 @@ class MacroEngine:
             # 글자가 든 변수에 숫자 연산을 걸었다. 예전에는 여기서 ValueError가 나며 매크로가
             # 통째로 죽었다(VariableExpressionError가 아니라 아래 except가 못 잡는다).
             self._step_failed(cfg, 
-                f"변수 '{var_name}'에는 글자(\"{current_raw}\")가 들어 있어 숫자 연산을 할 수 없습니다",
+                f"변수 '{var_name}'에는 텍스트(\"{current_raw}\")가 들어 있어 숫자 연산을 할 수 없습니다",
                 VariableExpressionError(f"{var_op}"), once_key=f"var_text_math:{var_name}")
             if self.dry_run:
                 self._emit_dry_run(
-                    "log", f"⚠️ 변수 계산 실패: {var_name} — 글자에는 숫자 연산을 할 수 없습니다")
+                    "log", f"⚠️ 변수 계산 실패: {var_name} — 텍스트에는 숫자 연산을 할 수 없습니다")
             return
         current_val = float(current_raw)
         expression = str(cfg.get("var_edit_expression") or "").strip()
@@ -6313,8 +7052,8 @@ class MacroEngine:
             # 어느 쪽이 맞는지는 알 수 없으니 예전처럼 수식을 쓰되, 말은 한다. "="는
             # 기본값이라 옛 저장 파일에서 그냥 붙어 있는 경우가 많아 뺀다.
             self._warn_step(
-                f"변수 '{var_name}'에 수식과 연산자 '{var_op}'가 함께 있어 수식을 씁니다"
-                f" (연산자를 쓰려면 수식 칸을 비우세요): {expression}",
+                f"변수 '{var_name}'에 수식과 연산자 '{var_op}'가 함께 있어 수식을 사용합니다"
+                f" (연산자를 사용하려면 수식 입력란을 비우세요): {expression}",
                 VariableExpressionError(f"{var_op} vs {expression}"),
                 once_key=f"var_op_vs_expr:{var_name}")
 
@@ -6369,7 +7108,7 @@ class MacroEngine:
         알아내면 안 되는 이유: 폴링 두 틱 사이에 A→B→A로 돌아온 값은 "안 변했다"로 보이는데
         실제로는 매크로가 멀쩡히 돌고 있는 것이다. 그래서 바뀌는 지점에서 직접 찍는다.
 
-        **변수를 바꾸는 길은 열일곱 군데가 넘는다** - 변수 조작, 값 담기, 글자 편집,
+        **변수를 바꾸는 길은 열일곱 군데가 넘는다** - 변수 조작, 변수에 값 저장, 글자 편집,
         파일/명령 결과, 프로그램 확인, 목록 반복, AI 판단, 그리고 변수 탭의 수동 수정
         (backend/server.py). 전부 이 함수를 불러야 한다. 한 곳만 빠뜨리면 그 길로만
         움직이는 매크로가 "멈췄다"로 보여 헛알람이 나간다 - 실제로 AI 판단 경로가
@@ -6385,12 +7124,40 @@ class MacroEngine:
                 self.variables[var_name] = new_val = masked
                 if self.update_status and var_name not in self.__dict__.setdefault("_masked_vars_noted", set()):
                     self._masked_vars_noted.add(var_name)
-                    self.update_status(f"🔐 변수 '{var_name}'에 비밀번호가 들어가려 해 ●●●●로 가렸습니다"
-                                       " (비밀번호가 필요하면 그 자리에 ${비밀:이름}을 그대로 쓰세요)")
+                    self.update_status(f"🔐 변수 '{var_name}'에 비밀번호가 저장되지 않도록 ●●●●로 가렸습니다"
+                                       " (비밀번호가 필요하면 입력할 위치에 ${비밀:이름}을 그대로 사용하세요)")
         prev = self._var_last_changed.get(var_name)
         if prev is None or prev[0] != new_val:
-            self._var_last_changed[var_name] = (new_val, time.monotonic())
-            self._stall_alert_fired = False  # 진짜 변화가 있었으니 다음 정체 때 다시 알릴 수 있게
+            now = self._stall_now()
+            self._var_last_changed[var_name] = (new_val, now)
+            before = prev[0] if prev is not None else self.__dict__.get("_var_start_values", {}).get(var_name)
+            moved = self.__dict__.setdefault("_var_last_moved", {}).setdefault(var_name, {})
+            for way in self._stall_ways(before, new_val):
+                moved[way] = now
+
+    _stall_waited = 0.0
+
+    def _stall_now(self):
+        """정체 감시의 시계. 일시정지한 시간(_now)과 사람·AI의 답이나 단계별 실행의 다음 버튼을 기다린 시간은 뺀다 -
+        그동안은 변수가 바뀔 수 없는데, 예전엔 재개하자마자 '안 바뀌었다'고 알렸다."""
+        return self._now() - self._stall_waited
+
+    # 정체 감시 방향: any = 줄거나 오르지 않으면, down = 줄지 않으면, up = 오르지 않으면
+    @staticmethod
+    def _stall_ways(before, after):
+        """이 변화가 오른 것인가 준 것인가. 숫자로 견줄 수 없으면(글자·목록·처음 생긴 값) 둘 다로 본다 -
+        방향을 모르는 변화를 '안 움직였다'로 세면 멀쩡히 도는 매크로에 헛알람이 나간다."""
+        def number(value):
+            if isinstance(value, str):
+                value = value.replace(",", "").strip()
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return None
+        a, b = number(before), number(after)
+        if a is None or b is None or not (a < b or a > b):
+            return ("up", "down")
+        return ("up",) if b > a else ("down",)
 
     def _check_variable_stall(self):
         """_check_global_duration에 얹혀 도는 주기 검사 (별도 스레드를 띄우지 않는다).
@@ -6400,7 +7167,7 @@ class MacroEngine:
         # 진짜 Discord/Telegram 메시지가 날아간다.
         if self.dry_run:
             return
-        now_mono = time.monotonic()
+        now_mono = self._stall_now()
         if now_mono - self._stall_last_check_mono < 1.0:
             return
         self._stall_last_check_mono = now_mono
@@ -6423,6 +7190,11 @@ class MacroEngine:
         # 그래서 변화 기록이 없으면 실행 시작 시각을 기준으로 삼는다.
         last_seen = self._var_last_changed.get(var_name)
         last_change_mono = last_seen[1] if last_seen else self._stall_watch_start_mono
+        way = watch.get("direction")
+        if way not in ("up", "down"):
+            way = "any"      # 방향을 고르기 전에 저장한 설정도 예전처럼 동작한다
+        else:
+            last_change_mono = self._var_last_moved.get(var_name, {}).get(way, self._stall_watch_start_mono)
 
         try:
             timeout_min = float(watch.get("timeout_minutes", 30))
@@ -6431,12 +7203,17 @@ class MacroEngine:
         if timeout_min <= 0:
             return
 
-        if (now_mono - last_change_mono) / 60.0 >= timeout_min and not self._stall_alert_fired:
-            self._stall_alert_fired = True  # 콜백보다 먼저 세워야 중복 발사를 막는다
-            self._send_remote_alert(
-                f"⚠️ 변수 '{var_name}' 값이 {timeout_min:g}분 동안 변하지 않았습니다 "
-                f"(현재 값: {self.variables.get(var_name)}). 매크로가 멈췄을 수 있습니다."
-            )
+        # 같은 정체인지는 '어느 변수가 언제부터'로 가린다. 예전엔 **다른** 변수가 바뀌어도 다시 알릴 수 있게 풀려서,
+        # 반복 횟수를 세는 변수가 함께 있으면 같은 알림이 되풀이해서 나갔다(2026-12-31).
+        stalled = (var_name, way, last_change_mono)
+        if (now_mono - last_change_mono) / 60.0 >= timeout_min and self._stall_alert_fired != stalled:
+            self._stall_alert_fired = stalled  # 콜백보다 먼저 세워야 중복 발사를 막는다
+            now_value = self.variables.get(var_name)
+            self._send_remote_alert({
+                "any": f"⚠️ 변수 '{var_name}' 값이 {timeout_min:g}분 동안 줄거나 오르지 않았습니다 (현재 값: {now_value}). 매크로가 정지했을 수 있습니다.",
+                "down": f"⚠️ 변수 '{var_name}' 값이 {timeout_min:g}분 동안 줄지 않았습니다 (현재 값: {now_value}). 매크로가 정지했을 수 있습니다.",
+                "up": f"⚠️ 변수 '{var_name}' 값이 {timeout_min:g}분 동안 오르지 않았습니다 (현재 값: {now_value}). 매크로가 정지했을 수 있습니다.",
+            }[way])
 
     def _send_remote_alert(self, message, include_screenshot=None, user_text=False):
         """알림 발사 단일 창구. 콜백 너머(backend/server.py)에서 전송은 데몬 스레드로 나가므로
@@ -6469,16 +7246,16 @@ class MacroEngine:
         except Exception as e:
             self._warn_step("원격 알림 전송 실패 (매크로는 계속 실행됨)", e)
 
-    # ── 🔔 알림 보내기 ────────────────────────────────────────────────
+    # ── 🔔 알림 전송 ────────────────────────────────────────────────
     #
     # 알림 자체는 처음부터 있었지만 **보내는 시점을 시스템이 정했다** - 트리거가 발동할 때,
     # 변수가 오래 안 변할 때, 실패 요약. "내가 원하는 지점에서 내가 쓴 문구로"가 없어서,
     # 두 시간짜리 자동화가 끝났는지 알려면 화면을 봐야 했다.
     def _notify_action(self, action):
-        label = action.get("name") or "알림"
+        label = action.get("name") or "알림 전송"
         message = self._expand_placeholders(action.get("message") or "", label=label)
         if not message.strip():
-            self._step_failed(action, f"'{label}': 보낼 문구가 비어 있습니다",
+            self._step_failed(action, f"'{label}': 전송할 문구가 비어 있습니다",
                                  ValueError("message"), once_key=f"notify_empty:{label}")
             return
 
@@ -6514,7 +7291,7 @@ class MacroEngine:
             except Exception as exc:
                 error = exc
         if not shown:
-            self._warn_step(f"'{label}': PC 화면 알림을 띄우지 못했습니다(문구는 실행 로그에 남았습니다)",
+            self._warn_step(f"'{label}': PC 화면 알림을 표시하지 못했습니다(문구는 실행 로그에 남았습니다)",
                             error or RuntimeError("desktop notification unavailable"),
                             once_key=f"notify_desktop:{label}")
 
@@ -6617,32 +7394,69 @@ class MacroEngine:
                     self._run_action_with_retry(self.actions[t_id])
                 run_count += 1
 
+    @contextmanager
+    def _replaying_recorded_keys(self):
+        """앞 창에 녹화를 재생하는 구간. 이 녹화가 누른 Ctrl·Shift를 뗄 때까지 트리거를 미룬다(_check_and_handle_trigger).
+        구간이 끝나면 뗌이 없는 녹화라도 더 미루지 않는다."""
+        outer = self._keys_before_replay, self._replay_ime_fixed
+        self._keys_before_replay, self._replay_ime_fixed = set(self._held_keys), False
+        try:
+            yield
+        finally:
+            self._keys_before_replay, self._replay_ime_fixed = outer
+
     def _check_and_handle_trigger(self):
-        """백그라운드 감시가 넘긴 트리거를 처리한다. 처리했으면 True. 마우스 버튼을 누른 동안은 미룬다."""
+        """백그라운드 감시가 넘긴 트리거를 처리한다. 처리했으면 True. 마우스 버튼을 누른 동안은 미룬다.
+        녹화 재생이 Ctrl·Shift 같은 조합 키를 누른 동안에도 입력을 보내는 트리거는 미룬다(그 클릭·글자가 Ctrl 조합이 된다).
+        오래 누르는 녹화면 늦지 않게 1초만 기다리고, Ctrl·Shift를 뗐다가 처리한 뒤 다시 누른다. 정지처럼 입력이 없는 것은 바로 한다."""
         if getattr(self, '_is_handling_trigger', False):
             return False
         if getattr(self, "_held_buttons", None):
             return False
+        cond = self.triggered_condition
+        if not cond:
+            self._trigger_deferred_at = None
+            return False
+        before = getattr(self, "_keys_before_replay", None)
+        lifted = []
+        if before is not None and (cond.get("target_type", "cycle") != "none" or cond.get("after_trigger") == "sequence"):
+            combos = [key for key in self._held_keys - before if _bare_key_name(key) in _COMBO_KEYS]
+            if combos:
+                if getattr(self, "_trigger_deferred_at", None) is None:
+                    self._trigger_deferred_at = self._now()
+                if self._now() - self._trigger_deferred_at < 1.0:
+                    return False
+                # Alt·Windows는 그것만 떼면 메뉴·시작 화면이 열린다 - 누른 채 둔다.
+                lifted = [key for key in combos if _bare_key_name(key) in ("ctrl", "shift")]
+        self._trigger_deferred_at = None
 
-        if self.triggered_condition:
-            self._is_handling_trigger = True
-            try:
-                cond = self.triggered_condition
-                self.triggered_condition = None
+        self._is_handling_trigger = True
+        try:
+            self.triggered_condition = None
+            for key in lifted:
+                self._release_replay_key(key)
+            # 녹화의 한/영은 첫 키에서 한 번만 맞춘다. 트리거가 바꿔 놓으면 남은 글자가 틀리므로 되돌린다.
+            hwnd = window_utils.foreground_window() if getattr(self, "_replay_ime_fixed", False) else None
+            ime = window_utils.ime_hangul(hwnd) if hwnd else None
 
-                # cond는 조건이 아니라 모니터 딕셔너리다 (after_trigger 등 트리거 설정을 담고
-                # 있어서 그대로 넘어온다) - 알림에 쓸 조건 이름은 cond_index로 찾아야 한다.
-                self._fire_trigger_alert(cond, cond_index=cond.get("cond_index"))
+            # cond는 조건이 아니라 모니터 딕셔너리다 (after_trigger 등 트리거 설정을 담고
+            # 있어서 그대로 넘어온다) - 알림에 쓸 조건 이름은 cond_index로 찾아야 한다.
+            self._fire_trigger_alert(cond, cond_index=cond.get("cond_index"))
 
-                self._execute_trigger_target(cond)
+            self._execute_trigger_target(cond)
 
-                # Handle After Trigger - shared with cycle-internal trigger blocks and global
-                # sequence checkpoints via _apply_trigger_directive (ROADMAP.md P1-1).
-                self._apply_trigger_directive(cond, cond.get("after_trigger", "resume"))
-            finally:
-                self._is_handling_trigger = False
-            return True
-        return False
+            # Handle After Trigger - shared with cycle-internal trigger blocks and global
+            # sequence checkpoints via _apply_trigger_directive (ROADMAP.md P1-1).
+            self._apply_trigger_directive(cond, cond.get("after_trigger", "resume"))
+            if (self.is_running and ime is not None and window_utils.foreground_window() == hwnd
+                    and window_utils.ime_hangul(hwnd) == (not ime)):
+                self._switch_ime(hwnd, ime)
+            if self.is_running:
+                for key in lifted:
+                    self._press_replay_key(key)
+        finally:
+            self._is_handling_trigger = False
+        return True
 
     def _execute_sequence_trigger(self, item):
         """
@@ -6713,13 +7527,10 @@ class MacroEngine:
                     return
 
                 if timeout > 0 and (self._now() - start_time) >= timeout:
-                    nd_action = item.get("not_detected_action", "skip")
-                    if nd_action == "skip":
-                        return
                     # NOTE: unlike cycle-internal trigger blocks, global sequence triggers share a
                     # single sequence_tasks/after_sequence pair between the detected and not-detected
                     # branches (no nd_sequence_tasks equivalent here) - preserved as-is.
-                    self._apply_trigger_directive(item, nd_action)
+                    self._apply_timeout_directive(cond, item, trigger_mode, timeout)
                     return
 
                 self._wait_poll_sleep(cond, boost)
@@ -6788,14 +7599,14 @@ class MacroEngine:
         """사람이 손을 댔다. '일시정지' 선택이면 멈추지 않고 일시정지하고 False(이어 하면 그 자리부터), 아니면 멈추고 True."""
         if getattr(self, "takeover_pause", False):
             if self.update_status:
-                self.update_status("🖐 사람이 마우스·키보드를 써서 일시정지했습니다. "
-                                   "Pause 키나 ▶ 재개 단추로 그 자리부터 계속합니다.")
+                self.update_status("🖐 사용자가 마우스·키보드를 사용해서 일시정지했습니다. "
+                                   "Pause 키나 ▶ 재개 버튼으로 일시정지한 위치부터 계속합니다.")
             self.pause_macro()
             return False
         self.stop_cause = "마우스 잡음"
         if self.update_status:
             self.update_status(
-                "🖐 마우스를 움직이셔서 자동화를 멈췄습니다. "
+                "🖐 마우스를 움직이셔서 자동화를 정지했습니다. "
                 "(설정 → 실행에서 이 동작을 끌 수 있습니다)")
         self.stop_macro()
         return True
@@ -6827,6 +7638,11 @@ class MacroEngine:
             if self._check_and_handle_trigger() and anchor is not None:
                 # 트리거가 커서를 옮겼다 - 사람이 잡은 것이 아니다. 기준점을 다시 잡는다.
                 anchor = self._takeover_anchor()
+            try:
+                # 대기 중에도 '전체 실행 시간'을 지킨다 - 예전엔 1시간으로 정해도 액션 뒤 30분 대기를 다 채우고 끝났다.
+                self._enforce_global_duration()
+            except MacroTriggerException:
+                break       # 이미 정지했다(_complete_run). 대기 중에 정지한 것과 같게 끝낸다.
             elapsed = time.perf_counter() - start_t
             remaining = target_time - elapsed
             if remaining <= 0:
@@ -6900,10 +7716,12 @@ class MacroEngine:
         self._check_variable_stall()
         self._enforce_global_duration()
 
+    _single_action_test = False
+
     def _enforce_global_duration(self):
         """'전체 실행 시간'에 닿았으면 끝낸다(예외로 빠져나간다). 판단 대기처럼 정체 감시를 돌리면 안 되는
-        기다림도 이것만은 부른다."""
-        if self.global_loop_mode == "duration":
+        기다림도 이것만은 부른다. 액션 하나 시험 실행은 전체 실행이 아니다(시작 시각이 없다)."""
+        if self.global_loop_mode == "duration" and not self._single_action_test:
             duration = self._active_global_duration_seconds
             if duration is None:
                 # Direct callers/tests may ask before _new_global_execution_state has prepared
@@ -6927,7 +7745,7 @@ class MacroEngine:
             wait_time = math.nan
         if not math.isfinite(wait_time) or wait_time < 0:
             self._warn_step(
-                f"'{보일이름}'의 고정 대기 시간이 잘못되어 엔진 기본값을 씁니다",
+                f"'{보일이름}'의 고정 대기 시간이 잘못되어 엔진 기본값을 사용합니다",
                 ValueError(str(raw_fallback)), once_key=f"interval_badfallback:{action_key}")
             try:
                 wait_time = max(0.0, float(self.interval))
@@ -6956,7 +7774,7 @@ class MacroEngine:
             except (TypeError, ValueError, OverflowError) as exc:
                 wait_time = fallback_wait
                 self._warn_step(
-                    f"'{보일이름}'의 랜덤 대기 범위가 잘못되어 고정 대기를 씁니다",
+                    f"'{보일이름}'의 랜덤 대기 범위가 잘못되어 고정 대기를 사용합니다",
                     exc, once_key=f"interval_badrandom:{action_key}")
         elif interval_mode == "sequence":
             seq_type = action.get("sequence_type", "arithmetic")
@@ -6978,13 +7796,13 @@ class MacroEngine:
                     if arr:
                         wait_time = arr[run_count % len(arr)]
                 else:
-                    raise ValueError(f"모르는 수열 방식: {seq_type}")
+                    raise ValueError(f"알 수 없는 수열 방식: {seq_type}")
                 if not math.isfinite(wait_time) or wait_time < 0:
                     raise ValueError(str(wait_time))
             except (AttributeError, TypeError, ValueError, OverflowError) as exc:
                 wait_time = fallback_wait
                 self._warn_step(
-                    f"'{보일이름}'의 수열 대기 설정이 잘못되어 고정 대기를 씁니다",
+                    f"'{보일이름}'의 수열 대기 설정이 잘못되어 고정 대기를 사용합니다",
                     exc, once_key=f"interval_badsequence:{action_key}")
         elif interval_mode == "expr":
             # fx 수식. 대기 시간은 사용자가 가장 자주 "상황에 따라" 바꾸고 싶어 하는 값이다
@@ -7005,11 +7823,11 @@ class MacroEngine:
                 # 여기서 매크로를 멈추면 수식 오타 하나로 전체가 죽는다. 대신 기본값으로
                 # 가되 **조용히 넘어가지 않는다** - 안 그러면 왜 타이밍이 이상한지 모른다.
                 self._warn_step(
-                    f"대기 시간 수식을 계산하지 못해 기본값을 씁니다: {expression}", exc,
+                    f"대기 시간 수식을 계산하지 못해 기본값을 사용합니다: {expression}", exc,
                     once_key=f"interval_expr:{expression}")
         elif interval_mode != "fixed":
             self._warn_step(
-                f"'{보일이름}'의 대기 방식이 잘못되어 고정 대기를 씁니다",
+                f"'{보일이름}'의 대기 방식이 잘못되어 고정 대기를 사용합니다",
                 ValueError(str(interval_mode)), once_key=f"interval_badmode:{action_key}")
         return wait_time
 
@@ -7089,7 +7907,7 @@ class MacroEngine:
         action_key = action.get("id") or action.get("name") or action.get("type") or "record"
         보일이름 = action_display_name(action, "record")
         self._warn_step(
-            f"'{보일이름}'의 녹화 데이터({field})가 목록이 아니어서 기본값을 씁니다",
+            f"'{보일이름}'의 녹화 데이터({field})가 목록이 아니어서 기본값을 사용합니다",
             ValueError(bad_value_note(value)),
             once_key=f"record_bad_list:{action_key}:{field}")
         return []
@@ -7117,7 +7935,7 @@ class MacroEngine:
         action_key = action.get("id") or action.get("name") or action.get("type") or "record"
         보일이름 = action_display_name(action, "record")
         self._warn_step(
-            f"'{보일이름}'의 녹화 {field}이(가) 잘못되어 기본값을 씁니다",
+            f"'{보일이름}'의 녹화 {field}이(가) 잘못되어 기본값을 사용합니다",
             ValueError(bad_value_note(value)),
             once_key=f"record_bad_delay:{action_key}:{field}")
         return fallback
@@ -7194,7 +8012,7 @@ class MacroEngine:
     # /api/state로 화면과 AI에게 나가고, 진단 패키지의 current_macro.json에도 담긴다.
     # 그래서 여기서 `${비밀:...}`을 풀면 도움말이 한 약속 - "실행하는 순간에만 실제 값으로
     # 바뀝니다", "저장한 값은 다시 보여주지 않습니다" - 이 그대로 깨진다.
-    # 실측: 값 담기(직접 입력)에 `${비밀:회사토큰}`을 적고 실행한 뒤 저장하면, 매크로
+    # 실측: 변수에 값 저장(직접 입력)에 `${비밀:회사토큰}`을 적고 실행한 뒤 저장하면, 매크로
     # 파일 안에 `"토큰": "S3cretPassw0rd-abc123"`이 평문으로 남았다.
     #
     # **풀지 않고 원문을 담아두는 것도 답이 아니다.** _expand_placeholders는 한 번만
@@ -7255,7 +8073,7 @@ class MacroEngine:
     def _secret_safe_error(exc):
         """비밀 입력이 든 동작의 오류. 원문에는 펼친 경로·명령·값이 섞일 수 있어서 **종류만** 남긴다
         (값이 1~2글자여도 새지 않게, 글자 바꿔치기가 아니라 처음부터 넣지 않는다)."""
-        return RuntimeError(f"{type(exc).__name__} — 비밀 입력이 든 동작이라 자세한 오류 문구는 남기지 않습니다")
+        return RuntimeError(f"{type(exc).__name__} — 비밀 입력이 든 동작이라 자세한 오류 문구는 저장하지 않습니다")
 
     def _runtime_lookup(self, name, *, allow_secrets=False):
         """(찾음, 값). 값은 **형식 그대로**(숫자·불리언·글자). 비밀 입력은 allow_secrets일 때만."""
@@ -7337,16 +8155,16 @@ class MacroEngine:
         for match in PLACEHOLDER_RE.finditer("" if text is None else str(text)):
             if match.group(1).strip() in self._run_secret_inputs:
                 self._warn_step(
-                    f"'{label}': 비밀 입력은 변수에 담을 수 없습니다"
-                    " (변수에 담으면 매크로 파일과 화면에 그대로 남습니다)",
-                    ValueError("쓰려는 자리에 ${입력이름}을 바로 적으세요"),
+                    f"'{label}': 비밀 입력은 변수에 저장할 수 없습니다"
+                    " (변수에 저장하면 매크로 파일과 화면에 그대로 표시됩니다)",
+                    ValueError("사용하려는 위치에 ${입력이름}을 바로 입력하세요"),
                     once_key=once_key)
                 return True
             if match.group(1).strip().startswith(SECRET_PREFIX):
                 self._warn_step(
-                    f"'{label}': 비밀번호·API 키는 변수에 담을 수 없습니다"
-                    " (변수에 담으면 매크로 파일과 화면에 그대로 남습니다)",
-                    ValueError("쓰려는 자리에 ${비밀:이름}을 바로 적으세요"),
+                    f"'{label}': 비밀번호·API 키는 변수에 저장할 수 없습니다"
+                    " (변수에 저장하면 매크로 파일과 화면에 그대로 표시됩니다)",
+                    ValueError("사용하려는 위치에 ${비밀:이름}을 바로 입력하세요"),
                     once_key=once_key)
                 return True
         return False
@@ -7370,10 +8188,14 @@ class MacroEngine:
         if "${" not in text:
             return text  # 흔한 경우를 정규식 없이 빠져나간다
 
+        if allow_secrets and self._mentions_secret(text):
+            recording_media.secret_boundary()
         missing = []
         blocked = []
 
         def swap(match):
+            if match.group(0) == LITERAL_DOLLAR:
+                return "$"
             name = match.group(1).strip()
             if name.startswith(SECRET_PREFIX):
                 if not allow_secrets:
@@ -7392,7 +8214,7 @@ class MacroEngine:
                 return self._runtime_text(value)
             if name in self._run_secret_inputs:
                 # 비밀 입력은 **값을 실제로 넣는 동작**(붙여넣기·웹 입력값·프로그램 실행·명령)에서만
-                # 펼친다(secret_inputs=True). 알림·파일·글자 손질·창 찾기·설명·변수 쪽에서는 이름
+                # 펼친다(secret_inputs=True). 알림·파일·텍스트 가공·창 찾기·설명·변수 쪽에서는 이름
                 # 그대로 둔다 - 그런 자리는 값이 문구·파일·변수로 남는 길이라서다.
                 if allow_secrets:
                     blocked.append(name)
@@ -7400,24 +8222,24 @@ class MacroEngine:
             missing.append(name)
             return match.group(0)
 
-        result = PLACEHOLDER_RE.sub(swap, text)
+        result = _FILL_RE.sub(swap, text)
         if blocked:
             names = ", ".join(f"${{{n}}}" for n in dict.fromkeys(blocked))
             self._warn_step(
-                f"'{label}': 비밀 입력({names})은 붙여넣기·웹 입력값·프로그램 실행·명령에서만 넣습니다 "
+                f"'{label}': 비밀 입력({names})은 붙여넣기·웹 입력값·프로그램 실행·명령에서만 추가합니다 "
                 f"- 이 칸에는 이름 그대로 둡니다",
                 ValueError("secret input not allowed here"), once_key=f"secret_input_blocked:{label}:{names}")
         if missing and secret_inputs:
             # 값을 **실제로 내보내는 자리**(붙여넣기·웹 입력값·프로그램 실행·명령)에서 없는 이름은 실패다. 예전엔
             # "주문 ${주문번호} 처리 완료"가 글자 그대로 ERP·웹 폼에 저장되고 실행은 '끝까지 돎'이었다(4차 점검 A5).
             where = f"'{label}': " if label else ""
-            raise ValueError(f"{where}그런 변수가 없어 넣지 않았습니다: "
+            raise ValueError(f"{where}그런 변수가 없어 추가하지 않았습니다: "
                              + ", ".join(f"${{{n}}}" for n in dict.fromkeys(missing))
                              + " - 변수 이름을 확인하세요")
         if missing and self.update_status:
             where = f"'{label}': " if label else ""
             self.update_status(
-                f"⚠️ {where}그런 변수가 없어 글자 그대로 둡니다: "
+                f"⚠️ {where}그런 변수가 없어 텍스트 그대로 둡니다: "
                 + ", ".join(f"${{{n}}}" for n in dict.fromkeys(missing)))
         return result
 
@@ -7440,7 +8262,7 @@ class MacroEngine:
             args = self._expand_placeholders(action.get("args") or "", label=name, secret_inputs=True)
         except Exception as exc:
             self._step_failed(action, 
-                f"'{name}': 비밀 값을 찾지 못해 실행하지 않았습니다", exc,
+                f"'{name}': 보안 키 보관함에서 보안 키를 찾지 못해 실행하지 않았습니다", exc,
                 once_key=f"launch_secret_{name}")
             return
 
@@ -7448,7 +8270,7 @@ class MacroEngine:
             self._step_failed(action, f"'{name}': 실행할 프로그램 경로가 비어 있습니다",
                                  ValueError("path"), once_key=f"launch_nopath_{name}")
             return
-        # 🪟 창이 뜰 때까지 기다리기 - 켜기 **전에** 지금 떠 있는 창을 적어 둔다(새로 뜬 창을 가리려면).
+        # 🪟 창 표시 대기 - 켜기 **전에** 지금 떠 있는 창을 적어 둔다(새로 뜬 창을 가리려면).
         wait_plan = self._launch_wait_plan(action, name)
         try:
             if args:
@@ -7484,7 +8306,7 @@ class MacroEngine:
     LAUNCH_WAIT_MAX_SECONDS = 600.0
 
     def _launch_wait_plan(self, action, name):
-        """프로그램 실행의 '창이 뜰 때까지 기다리기' 준비. 기다리지 않는 액션(옛 매크로 전부)은 None.
+        """프로그램 실행의 '창 표시 대기' 준비. 기다리지 않는 액션(옛 매크로 전부)은 None.
 
         예전엔 실행은 켜기만 하고 창을 기다리는 길이 사이클 창 바인딩뿐이라, '메모장을 열고 뜨면 쓰기'에 숨은 설정을
         켜고 사이클을 둘로 나눠야 했다(2026-11-09 처음 쓰는 사람 시험 r3b). 리허설은 프로그램을 켜지 않으니 기다리지 않는다."""
@@ -7509,7 +8331,7 @@ class MacroEngine:
         wait, title = plan["wait"], plan["title"]
         what = f"'{title}' 창" if title else "새 창"
         if self.update_status:
-            self.update_status(f"🪟 '{name}': {what}이 뜨기를 기다립니다(최대 {wait:g}초)")
+            self.update_status(f"🪟 '{name}': {what}이 표시되기를 기다립니다(최대 {wait:g}초)")
         started = self._now()
         deadline = started + wait
         while self.is_running and self._now() < deadline:
@@ -7522,7 +8344,7 @@ class MacroEngine:
                 if found and self._now() - started >= self.LAUNCH_EXISTING_WINDOW_GRACE_SECONDS:
                     # 그 제목의 창이 실행 전부터 있었다 - 다른 문서일 수 있으니 조용히 넘기지 않는다(r3b#19).
                     self._warn_step(
-                        f"'{name}': '{title}' 창이 실행 전부터 열려 있었습니다 - 새 창이 아니라 그 창을 씁니다"
+                        f"'{name}': '{title}' 창이 실행 전부터 열려 있었습니다 - 새 창이 아니라 열려 있던 창을 사용합니다"
                         f" (열려 있던 다른 문서일 수 있습니다: {found[0]['title']})",
                         RuntimeError("window existed before launch"), once_key=f"launch_existing_window:{name}")
                     return found[0]
@@ -7539,7 +8361,7 @@ class MacroEngine:
                     return front[0]
         if not self.is_running:
             return None
-        self._step_failed(action, f"'{name}': {what}이 {wait:g}초 안에 뜨지 않았습니다",
+        self._step_failed(action, f"'{name}': {what}이 {wait:g}초 안에 표시되지 않았습니다",
                           TimeoutError("프로그램은 켰지만 창을 찾지 못했습니다"),
                           once_key=f"launch_no_window:{name}")
         return None
@@ -7565,8 +8387,8 @@ class MacroEngine:
     # 사용자에게 보여줄 이름. **영어 op 이름은 화면 어디에도 안 나온다** -
     # 안내에 "eval"이라고 쓰면 사용자는 그게 무엇인지 찾을 수가 없다.
     BROWSER_OP_LABELS = {"goto": "주소 이동", "click": "클릭", "fill": "입력",
-                         "read": "글자 읽기", "wait_for": "나타날 때까지 대기",
-                         "exists": "있는지 확인", "eval": "스크립트 실행", "wait_download": "파일 받기 기다리기"}
+                         "read": "텍스트 읽기", "wait_for": "나타날 때까지 대기",
+                         "exists": "있는지 확인", "eval": "스크립트 실행", "wait_download": "파일 받기 대기"}
     # 받는 중인 파일(Edge·Chrome·Firefox가 붙이는 꼬리) - 다 받은 것만 '받은 파일'로 본다.
     DOWNLOAD_PARTIAL_SUFFIXES = (".crdownload", ".partial", ".part", ".tmp", ".download")
     BROWSER_DEFAULT_PORT = 9222
@@ -7587,7 +8409,7 @@ class MacroEngine:
         if (!el) return {found: false};
         el.focus();
         el.value = %s;
-        // 프레임워크(React 등)는 value를 직접 바꾸면 모른다. 사람이 친 것처럼 알려준다.
+        // 프레임워크(React 등)는 value를 직접 변경하면 모른다. 사용자가 친 것처럼 알려준다.
         el.dispatchEvent(new Event('input', {bubbles: true}));
         el.dispatchEvent(new Event('change', {bubbles: true}));
         return {found: true};
@@ -7637,7 +8459,7 @@ class MacroEngine:
     def _get_app_browser(self):
         browser = getattr(self, "app_browser", None)
         if browser is None:
-            raise RuntimeError("RUNNIVE 안 브라우저를 쓸 수 없는 실행입니다(화면이 없는 실행일 수 있습니다).")
+            raise RuntimeError("RUNNIVE 안 브라우저를 사용할 수 없는 실행입니다(화면이 없는 실행일 수 있습니다).")
         return browser
 
     def _close_managed_browser(self):
@@ -7696,7 +8518,7 @@ class MacroEngine:
         if not path:
             self._browser_failed(action, label, "wait_download", LookupError(
                 f"{timeout:g}초 안에 받은 파일이 없습니다(다운로드 폴더: {self._downloads_folder()}). "
-                "앞 액션이 받기 단추를 눌렀는지, 제한 시간이 넉넉한지 확인하세요."))
+                "앞 액션이 받기 버튼을 눌렀는지, 제한 시간이 넉넉한지 확인하세요."))
             return
         self.variables["받은 파일"] = path
         self._mark_variable_changed("받은 파일")
@@ -7753,7 +8575,7 @@ class MacroEngine:
         except Exception as exc:
             raise ConnectionError(
                 f"디버깅 브라우저({port}번 포트)에 붙지 못했습니다. "
-                f"브라우저를 디버깅 모드로 먼저 켜 주세요 — 도움말의 명령을 그대로 쓰면 됩니다."
+                f"브라우저를 디버깅 모드로 먼저 켜 주세요 — 도움말의 명령을 그대로 사용하면 됩니다."
             ) from exc
 
         pages = [t for t in targets
@@ -7785,7 +8607,7 @@ class MacroEngine:
         if not same:
             raise ConnectionError(
                 f"{port}번 포트의 응답이 이 PC의 같은 포트가 아닌 곳으로 연결하라고 해서 붙지 않았습니다. "
-                f"디버깅 브라우저가 아닌 다른 프로그램이 그 포트를 쓰고 있을 수 있습니다.")
+                f"디버깅 브라우저가 아닌 다른 프로그램이 그 포트를 사용하고 있을 수 있습니다.")
 
     def _cdp_carries_secret(self, action):
         """옛 방식(디버깅 포트) 웹 단계에 🔐 자격증명·비밀 입력이 들어가는가. 그 포트는 이 PC의 다른 프로그램도 붙을 수
@@ -7856,7 +8678,7 @@ class MacroEngine:
         details = result.get("exceptionDetails")
         if details:
             text = ((details.get("exception") or {}).get("description")
-                    or details.get("text") or "페이지에서 오류가 났습니다.")
+                    or details.get("text") or "페이지에서 오류가 발생했습니다.")
             raise RuntimeError(str(text).splitlines()[0])
         return (result.get("result") or {}).get("value")
 
@@ -7895,8 +8717,8 @@ class MacroEngine:
         semantic = backend in ("managed", "app")
         if backend == "cdp" and self._cdp_carries_secret(action):
             refusal = ValueError(
-                "디버깅 브라우저(옛 방식) 액션에는 🔐 비밀번호·비밀 입력을 넣지 않습니다 - 그 포트는 이 PC의 다른 프로그램도 "
-                "붙을 수 있습니다. 이 액션을 🧭 RUNNIVE가 여는 Edge 창이나 🌐 앱 안 브라우저로 바꿔 주세요.")
+                "디버깅 브라우저(이전 방식) 액션에는 🔐 비밀번호·비밀 입력을 사용하지 않습니다 - 그 포트는 이 PC의 다른 프로그램도 "
+                "접속할 수 있습니다. 이 액션을 🧭 RUNNIVE가 여는 Edge 창이나 🌐 앱 안 브라우저로 변경해 주세요.")
             refusal.secret_safe = True      # 값을 펼치기 전에 만든 고정 문구라 감출 것이 없다
             self._browser_failed(action, label, op, refusal)
             return
@@ -7982,7 +8804,7 @@ class MacroEngine:
             # 변수를 달아 두면 아무 말 없이 옛 값 그대로 남는다. 사용자는 결과가 담긴
             # 줄 알고 그 변수로 조건을 거는데 그 조건은 영영 안 바뀐다.
             self._warn_step(
-                f"'{label}'의 '{self.BROWSER_OP_LABELS.get(op, op)}' 동작은 담을 결과가"
+                f"'{label}'의 '{self.BROWSER_OP_LABELS.get(op, op)}' 동작은 저장할 결과가"
                 f" 없어 변수 '{var_name}'은 그대로 둡니다 (결과가 나오는 동작: "
                 + ", ".join(self.BROWSER_OP_LABELS.get(o, o)
                             for o in self.BROWSER_OPS_RETURN_VALUE) + ")",
@@ -7992,11 +8814,10 @@ class MacroEngine:
             self._mark_variable_changed(var_name)
         if self.update_status:
             op_labels = {"goto": "이동", "click": "클릭", "fill": "입력", "read": "읽기",
-                         "wait_for": "기다림", "exists": "확인", "eval": "실행", "wait_download": "받은 파일"}
+                         "wait_for": "대기", "exists": "확인", "eval": "실행", "wait_download": "받은 파일"}
             where = (self._expand_placeholders(action.get("_display_target") or "", label=label).strip()
                      or selector or self._expand_placeholders(action.get("url") or ""))
-            if len(where) > 40:
-                where = where[:40] + "…"
+            where = shown_text(where)
             self.update_status(f"🌐 브라우저 {op_labels.get(op, op)}: {where}")
 
     def _run_browser_op(self, connection, op, selector, value, action):
@@ -8033,7 +8854,7 @@ class MacroEngine:
                 unit_to_seconds_multiplier(action.get("timeout_unit", "s"))
             deadline = self._now() + timeout
             while self.is_running:
-                # 전체 실행 제한시간과 일시중지를 여기서도 듣는다. 찾아 클릭의 "지정
+                # 전체 실행 제한시간과 일시중지를 여기서도 듣는다. 화면 인식 클릭의 "지정
                 # 시간 동안 반복"이 이미 지키는 선이고, 이 대기도 최대 몇 분씩 붙잡을
                 # 수 있으므로 같아야 한다(명령 실행의 _await_command와 같은 사정).
                 self._check_global_duration()
@@ -8090,7 +8911,7 @@ class MacroEngine:
     BROWSER_ERROR_PLAIN = (
         ("executable doesn't exist", "이 PC에서 Microsoft Edge를 찾지 못했습니다 - Edge를 설치하거나 업데이트하세요."),
         ("distribution 'msedge' is not found", "이 PC에서 Microsoft Edge를 찾지 못했습니다 - Edge를 설치하거나 업데이트하세요."),
-        ("has been closed", "브라우저 창이 닫혀 이어 할 수 없습니다 - 다음 웹 액션은 새 창에서 시작합니다."),
+        ("has been closed", "브라우저 창이 닫혀 계속할 수 없습니다 - 다음 웹 액션은 새 창에서 시작합니다."),
         ("err_internet_disconnected", "인터넷에 연결되어 있지 않습니다."),
         ("err_name_not_resolved", "주소를 찾지 못했습니다 - 주소 철자와 인터넷 연결을 확인하세요."),
         ("err_connection_refused", "사이트에 연결하지 못했습니다(연결 거부) - 주소나 사이트 상태를 확인하세요."),
@@ -8107,8 +8928,8 @@ class MacroEngine:
             try:
                 from backend.managed_browser import edge_remote_debugging_blocked
                 if edge_remote_debugging_blocked():
-                    plain = ("회사 정책으로 Edge 자동 조종(원격 디버깅)이 꺼져 있어 🧭 RUNNIVE가 여는 Edge를 쓸 수 없습니다 - "
-                             "🌐 RUNNIVE 안 브라우저나 화면(클릭·글자) 방식으로 바꾸거나, IT 담당자에게 문의하세요.")
+                    plain = ("회사 정책으로 Edge 자동 조종(원격 디버깅)이 꺼져 있어 🧭 RUNNIVE가 여는 Edge를 사용할 수 없습니다 - "
+                             "🌐 RUNNIVE 안 브라우저나 화면(클릭·텍스트) 방식으로 변경하거나, IT 담당자에게 문의하세요.")
             except Exception:
                 plain = None
         if plain is None:
@@ -8148,8 +8969,8 @@ class MacroEngine:
         self._log_and_notify(f"'{label}': 브라우저 작업에 실패했습니다({op})", exc,
                              once_key=f"browser_fail:{label}")
         login = getattr(self, "_browser_login_hint", None)
-        login_note = (f" 로그인 화면으로 보입니다({login}) - 로그인이 풀렸을 수 있습니다. 그 브라우저에서 한 번 "
-                      "로그인해 두면 다음부터 유지됩니다." if login else "")
+        login_note = (f" 로그인 화면으로 보입니다({login}) - 로그아웃됐을 수 있습니다. 해당 브라우저에서 "
+                      "로그인하면 다음 실행부터 유지됩니다." if login else "")
         if login and self.update_status:
             self.update_status(f"🔑 '{label}': 로그인 화면으로 보입니다({login}).")
         on_error = self._on_error_choice(action, f"브라우저 {op} 작업에 실패했습니다. {exc}", login=login)
@@ -8179,7 +9000,7 @@ class MacroEngine:
     # 프로그램 쪽은 **창이 없는 것까지 본다.** 백그라운드 변환 도구, 창을 아직 안 띄운
     # 시작 직후처럼 창 목록으로는 안 잡히는 경우가 자동화에서는 오히려 흔하다.
     #
-    # wait(⏳ 창이 뜰 때까지 기다리기)는 창을 건드리지 않고 **뜨기를 기다리기만** 한다. 서버·.ams 해석기가
+    # wait(⏳ 창 표시 대기)는 창을 건드리지 않고 **뜨기를 기다리기만** 한다. 서버·.ams 해석기가
     # 이 목록을 그대로 가져다 쓴다(한 곳) - 예전엔 세 곳에 따로 적혀 있었다.
     WINDOW_OPS = ("minimize", "maximize", "restore", "focus", "move", "wait")
     WINDOW_WAIT_DEFAULT_SECONDS = 10.0
@@ -8205,7 +9026,7 @@ class MacroEngine:
         return (found[0]["hwnd"] if found else None), f'"{title or process}"'
 
     def _window_wait_seconds(self, action):
-        """⏳ 창이 뜰 때까지 기다리기의 제한 시간(초). 없거나 잘못되면 10초, 프로그램 실행의 창 기다리기처럼 600초를 넘지 않는다."""
+        """⏳ 창 표시 대기의 제한 시간(초). 없거나 잘못되면 10초, 프로그램 실행의 창 기다리기처럼 600초를 넘지 않는다."""
         try:
             seconds = float(action.get("timeout", self.WINDOW_WAIT_DEFAULT_SECONDS)) * \
                 unit_to_seconds_multiplier(action.get("timeout_unit", "s"))
@@ -8231,26 +9052,26 @@ class MacroEngine:
         found = window_utils.find_windows(title, process, exclude_pid=own)
         if found:
             if self.update_status:
-                self.update_status(f"⏳ '{label}': {what}이 이미 열려 있어 바로 넘어갑니다 ({found[0].get('title', '')})")
+                self.update_status(f"⏳ '{label}': {what}이 이미 열려 있어 바로 진행합니다 ({found[0].get('title', '')})")
             return
         if self.update_status:
-            self.update_status(f"⏳ '{label}': {what}이 뜨기를 기다립니다(최대 {wait:g}초)")
+            self.update_status(f"⏳ '{label}': {what}이 표시되기를 기다립니다(최대 {wait:g}초)")
         deadline = self._now() + wait
         while self.is_running and self._now() < deadline:
             self._interruptible_poll_sleep(self.LAUNCH_WINDOW_POLL_SECONDS)
             found = window_utils.find_windows(title, process, exclude_pid=own)
             if found:
                 if self.update_status:
-                    self.update_status(f"⏳ '{label}': {what}이 떴습니다 ({found[0].get('title', '')})")
+                    self.update_status(f"⏳ '{label}': {what}이 표시됐습니다 ({found[0].get('title', '')})")
                 return
         if not self.is_running:
             return      # 사용자가 세웠다. 실패가 아니다.
-        self._step_failed(action, f"'{label}': {what}이 {wait:g}초 안에 뜨지 않았습니다",
-                          TimeoutError("그런 창을 찾지 못했습니다"), once_key=f"winwait_timeout:{label}")
+        self._step_failed(action, f"'{label}': {what}이 {wait:g}초 안에 표시되지 않았습니다",
+                          TimeoutError("지정한 창을 찾지 못했습니다"), once_key=f"winwait_timeout:{label}")
 
     def _window_control(self, action):
         op = action.get("op") or "focus"
-        label = action.get("name") or ("창 뜨기 기다리기" if op == "wait" else "창 크기·위치 조절")
+        label = action.get("name") or ("창 표시 대기" if op == "wait" else "창 크기·위치 조절")
         if op not in self.WINDOW_OPS:
             self._step_failed(action, f"'{label}': 알 수 없는 창 동작입니다: {op}",
                                  ValueError(op), once_key=f"winctl_op:{op}")
@@ -8331,8 +9152,8 @@ class MacroEngine:
             # 끌어오게 두면 타이핑 중에 창이 튀어나와 비밀번호가 엉뚱한 곳에 들어간다.
             # 조용히 넘어가면 뒤따르는 클릭이 엉뚱한 창에 꽂히므로 반드시 알린다.
             self._log_and_notify(
-                f"'{label}': Windows가 창을 앞으로 가져오는 것을 막았습니다"
-                f" (사용자가 다른 창을 쓰고 있을 때 일어납니다)",
+                f"'{label}': Windows가 창을 앞으로 가져오는 것을 차단했습니다"
+                f" (사용자가 다른 창을 사용하고 있을 때 일어납니다)",
                 RuntimeError(described), once_key=f"winctl_focus:{label}")
             self._record_failure("window_focus_denied",
                                  f"'{label}': 창을 맨 앞으로 가져오지 못했습니다.",
@@ -8343,16 +9164,16 @@ class MacroEngine:
             # relative coordinates in following actions are then resolved against a window that
             # never moved to the configured position.
             self._log_and_notify(
-                f"'{label}': 창의 위치와 크기를 옮기지 못했습니다",
+                f"'{label}': 창의 위치와 크기를 이동하지 못했습니다",
                 RuntimeError(described), once_key=f"winctl_move:{label}")
             self._record_failure(
                 "window_operation_failed",
-                f"'{label}': 창의 위치와 크기를 옮기지 못했습니다.",
+                f"'{label}': 창의 위치와 크기를 이동하지 못했습니다.",
                 detail=str(described), outcome="이 액션을 건너뜀", action=action)
             return
         if self.update_status:
             op_labels = {"minimize": "최소화", "maximize": "최대화", "restore": "복원",
-                         "focus": "맨 앞으로", "move": "위치·크기 옮김"}
+                         "focus": "맨 앞으로", "move": "위치·크기 변경함"}
             self.update_status(f"🪟 {described} {op_labels.get(op, op)}")
 
     def _process_control(self, action):
@@ -8381,7 +9202,7 @@ class MacroEngine:
         if not pids and "." not in name:
             self._warn_step(
                 f"'{label}': '{name}'을(를) 찾지 못했습니다 - 프로그램 이름은 확장자까지 "
-                f"적어야 합니다(예: {name}.exe)",
+                f"입력해야 합니다(예: {name}.exe)",
                 ValueError(name), once_key=f"procctl_noext:{label}:{name}")
         var_name = str(action.get("var_name") or "").strip()
 
@@ -8410,7 +9231,7 @@ class MacroEngine:
             self.update_status(f"⚙️ '{name}' {killed}/{len(pids)}개를 강제 종료했습니다.")
         if killed < len(pids):
             self._step_failed(action, 
-                f"'{label}': '{name}' 일부를 끝내지 못했습니다"
+                f"'{label}': '{name}' 일부를 종료하지 못했습니다"
                 f" ({len(pids) - killed}개 - 관리자 권한이 필요할 수 있습니다)",
                 PermissionError(name), once_key=f"procctl_kill:{label}")
 
@@ -8434,7 +9255,7 @@ class MacroEngine:
             return
 
         if self.update_status:
-            self.update_status(f"⚙️ '{name}'이(가) 끝나기를 기다립니다…")
+            self.update_status(f"⚙️ '{name}'이(가) 끝나기를 기다립니다.")
         deadline = self._now() + timeout
         while self.is_running:
             self._check_global_duration()
@@ -8512,7 +9333,7 @@ class MacroEngine:
             # 사용자는 그 %가 무언가로 바뀔 것이라 기대하고 적었을 가능성이 높고,
             # 그대로 두면 이름에 %가 든 폴더가 새로 생긴다.
             self._warn_step(
-                f"'{label}': 경로의 %를 해석하지 못해 적은 그대로 씁니다: {expanded}",
+                f"'{label}': 경로의 %를 해석하지 못해 입력한 그대로 사용합니다: {expanded}",
                 ValueError(raw_path), once_key=f"shot_percent:{label}")
             path = expanded
         if not os.path.splitext(path)[1]:
@@ -8545,7 +9366,7 @@ class MacroEngine:
                 # 폴더에 그림이 쌓여도 알아채지 못한다(위 주석 참고).
                 self.update_status(
                     f"📸 화면을 저장했습니다: {os.path.abspath(path)}"
-                    f" (적으신 '{expanded}'의 %를 시각으로 바꿨습니다)")
+                    f" (적으신 '{expanded}'의 %를 시각으로 변경했습니다)")
             else:
                 self.update_status(f"📸 화면을 저장했습니다: {os.path.basename(path)}")
 
@@ -8569,7 +9390,7 @@ class MacroEngine:
                 raise ValueError("저장할 영역이 지정되지 않았습니다.")
             region = self._region_to_image(regions[0], screenshot, (ox, oy))
             if not region:
-                raise ValueError("지정한 영역이 지금 화면 밖입니다.")
+                raise ValueError("지정한 영역이 현재 화면 밖입니다.")
             box = tuple(int(v) for v in region)
 
         x1, y1, x2, y2 = box
@@ -8588,15 +9409,15 @@ class MacroEngine:
     #
     # 덮어쓰기도 기본이 꺼져 있다. "복사했더니 원래 있던 게 없어졌다"는 되돌릴 수 없다.
     FILE_OPS = ("exists", "copy", "move", "delete", "mkdir", "read", "write",
-                "append", "append_row", "list", "size")
+                "append", "append_row", "replace", "list", "size")
     FILE_OPS_RETURN_VALUE = ("exists", "read", "list", "size")
     FILE_OP_LABELS = {"exists": "있는지 확인", "copy": "복사",
-                      "move": "옮기기/이름 바꾸기", "delete": "삭제",
+                      "move": "이동/이름 변경", "delete": "삭제",
                       "mkdir": "폴더 만들기", "read": "읽기", "write": "쓰기",
-                      "append": "이어 쓰기", "append_row": "표에 한 줄 더하기", "list": "목록", "size": "크기"}
+                      "append": "이어 쓰기", "append_row": "표에 한 줄 추가", "replace": "텍스트 변경", "list": "목록", "size": "크기"}
     FILE_MAX_READ = 8 * 1024 * 1024
     FILE_ENCODINGS = ("utf-8-sig", "utf-8", "cp949", "euc-kr", "cp932", "utf-16")
-    FILE_ENCODING_NAMES = {"utf-8-sig": "UTF-8", "utf-8": "UTF-8(BOM 없음)", "cp949": "CP949(옛 한글)",
+    FILE_ENCODING_NAMES = {"utf-8-sig": "UTF-8", "utf-8": "UTF-8(BOM 없음)", "cp949": "CP949(구형 한글 형식)",
                            "euc-kr": "EUC-KR", "cp932": "Shift_JIS(일본어)", "utf-16": "UTF-16"}
 
     @classmethod
@@ -8622,7 +9443,7 @@ class MacroEngine:
                 continue
         tried = "·".join(cls.FILE_ENCODING_NAMES.get(c, c) for c in candidates)
         raise ValueError(
-            f"파일 글자를 {tried}(으)로 읽을 수 없습니다: {path} — 액션의 '파일 인코딩'을 다른 것으로 바꿔 보세요"
+            f"파일 텍스트를 {tried}(으)로 읽을 수 없습니다: {path} — 액션의 '파일 인코딩'을 다른 것으로 변경해 보세요"
             f"(글 파일이 아니면 읽을 수 없습니다).")
 
     @staticmethod
@@ -8691,7 +9512,7 @@ class MacroEngine:
         op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
         result = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
         if result != 0:
-            raise OSError(f"휴지통으로 보내지 못했습니다 (코드 {result})")
+            raise OSError(f"휴지통으로 이동하지 못했습니다 (코드 {result})")
         if op.fAnyOperationsAborted:
             raise OSError("삭제가 중간에 취소되었습니다.")
 
@@ -8699,7 +9520,7 @@ class MacroEngine:
         import os
         import shutil
 
-        label = action.get("name") or "파일 작업"
+        label = action.get("name") or "파일·폴더 작업"
         op = action.get("op") or "exists"
         if op not in self.FILE_OPS:
             self._step_failed(action, f"'{label}': 알 수 없는 파일 작업입니다: {op}",
@@ -8710,7 +9531,7 @@ class MacroEngine:
             path = self._expand_placeholders(action.get("path") or "", label=label).strip()
             dest = self._expand_placeholders(action.get("dest") or "", label=label).strip()
         except Exception as exc:
-            self._step_failed(action, f"'{label}': 비밀 값을 찾지 못해 실행하지 않았습니다", exc,
+            self._step_failed(action, f"'{label}': 보안 키 보관함에서 보안 키를 찾지 못해 실행하지 않았습니다", exc,
                                  once_key=f"file_secret:{label}")
             return
         if not path:
@@ -8726,19 +9547,19 @@ class MacroEngine:
             for p, what in ((path, "대상"), (dest, "목적지")):
                 if p and not os.path.isabs(p):
                     raise ValueError(f"{what} 경로 '{p}'는 전체 경로가 아닙니다 - "
-                                     f"'바탕화면\\보고서'나 'C:\\작업\\보고서.xlsx'처럼 적으세요")
+                                     f"'바탕화면\\보고서'나 'C:\\작업\\보고서.xlsx'처럼 입력하세요")
             value = self._apply_file_op(op, path, dest, action, label)
             if op == "exists" and action.get("must_exist") and not self._file_appears(path):
                 raise FileNotFoundError(f"결과 파일이 없습니다: {path}")
         except Exception as exc:
             if isinstance(exc, PermissionError):
-                exc = PermissionError("다른 프로그램(엑셀 등)이 이 파일을 열고 있거나 쓸 권한이 없습니다")
+                exc = PermissionError("다른 프로그램(엑셀 등)이 이 파일을 열고 있거나 사용할 권한이 없습니다")
             self._log_and_notify(f"'{label}': 파일 작업에 실패했습니다({op})", exc,
                                  once_key=f"file_fail:{label}")
             on_error = self._on_error_choice(action, f"파일 {op} 작업에 실패했습니다. {exc}")
             # 읽기·목록이 실패한 채 계속 가면 결과 변수를 **비운다**(웹 글자 읽기와 같다). 기본이 '계속'이라, 명단 파일이
             # 없는 날에도 변수에 어제 명단이 남아 '목록의 항목마다'가 어제 사람들에게 또 적었다(2026-11-23 19차 뒤 자리 조사).
-            # 글자 손질의 '못 찾음'(재료는 있음 - 사용자가 그대로/비우기를 고른다)과 달리 여기는 내용이 정말 없다.
+            # 텍스트 가공의 '못 찾음'(재료는 있음 - 사용자가 그대로/비우기를 고른다)과 달리 여기는 내용이 정말 없다.
             # 있음·크기는 그대로 둔다(비우면 0처럼 읽혀 '없음'·'0바이트' 갈래로 갈 수 있다). 비웠다는 것은 실패 기록에 적는다.
             var_name = str(action.get("var_name") or "").strip()
             cleared = bool(var_name) and op in ("read", "list") and on_error != "stop"
@@ -8762,7 +9583,7 @@ class MacroEngine:
             #
             # 값을 돌려주는 작업은 있음·크기·읽기·목록 넷뿐이다.
             self._warn_step(
-                f"'{label}'의 '{self.FILE_OP_LABELS.get(op, op)}' 작업은 담을 결과가"
+                f"'{label}'의 '{self.FILE_OP_LABELS.get(op, op)}' 작업은 저장할 결과가"
                 f" 없어 변수 '{var_name}'은 그대로 둡니다 (결과가 나오는 작업: "
                 + ", ".join(self.FILE_OP_LABELS.get(o, o)
                             for o in self.FILE_OPS_RETURN_VALUE) + ")",
@@ -8772,8 +9593,7 @@ class MacroEngine:
             self._mark_variable_changed(var_name)
         if self.update_status:
             shown = "" if value is None else self.format_variable_value(value)
-            if len(shown) > 40:
-                shown = shown[:40] + "…"
+            shown = shown_text(shown)
             tail = f" → \"{shown}\"" if var_name and value is not None else ""
             self.update_status(f"📁 '{label}' 완료 ({op}): {os.path.basename(path) or path}{tail}")
         return
@@ -8909,11 +9729,11 @@ class MacroEngine:
             if not os.path.exists(path):
                 # 이미 없는 것은 실패가 아니다(창 닫기와 같은 원칙).
                 if self.update_status:
-                    self.update_status(f"📁 '{label}': 지울 것이 이미 없습니다 — 건너뜁니다.")
+                    self.update_status(f"📁 '{label}': 삭제할 것이 이미 없습니다 — 건너뜁니다.")
                 return None
             if self._is_protected_path(path):
                 raise PermissionError(
-                    f"시스템 폴더나 드라이브 전체는 지울 수 없습니다: {path}")
+                    f"시스템 폴더나 드라이브 전체는 삭제할 수 없습니다: {path}")
             if action.get("permanent"):
                 if os.path.isdir(path):
                     shutil.rmtree(path)
@@ -8927,7 +9747,7 @@ class MacroEngine:
             if os.path.isdir(path):
                 # size와 같은 사정이다. 폴더 안의 이름들을 원한 것이라면 '목록' 작업이 있다.
                 raise IsADirectoryError(
-                    f"폴더는 읽을 수 없습니다 - 파일을 지정하거나 '목록' 작업을 쓰세요: {path}")
+                    f"폴더는 읽을 수 없습니다 - 파일을 지정하거나 '목록' 작업을 사용하세요: {path}")
             if not os.path.isfile(path):
                 raise FileNotFoundError(f"파일이 없습니다: {path}")
             text = self._read_text_file(path, action.get("encoding"), self.FILE_MAX_READ)
@@ -8954,12 +9774,79 @@ class MacroEngine:
             self._append_csv_row(path, action, label)
             return None
 
+        if op == "replace":
+            self._replace_in_file(path, action, label)
+            return None
+
         if op == "list":
             if not os.path.isdir(path):
                 raise NotADirectoryError(f"폴더가 없습니다: {path}")
             return "\n".join(self._list_folder(path, action))
 
         raise ValueError(f"알 수 없는 파일 작업입니다: {op}")
+
+    def _replace_in_file(self, path, action, label):
+        """파일 안의 글자를 찾아 바꾼다. 글자 코드와 줄바꿈 방식은 그 파일의 것을 그대로 둔다.
+
+        찾을 글자가 여러 곳이면 **바꾸지 않고 실패한다**(모두 바꾸기를 켰을 때만 전부) - 엉뚱한 곳을 고치고 성공으로
+        끝나는 것이 더 나쁘다. 이미 바뀌어 있으면(찾을 글자는 없고 새 글자가 있으면) 할 일이 없는 것이다."""
+        find = self._expand_placeholders(action.get("find") or "", label=label)
+        new = self._expand_placeholders(action.get("content") or "", label=label)
+        if not find:
+            raise ValueError("찾을 텍스트가 비어 있습니다.")
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"파일이 없습니다: {path}")
+        if os.path.getsize(path) > self.FILE_MAX_READ:
+            raise ValueError(f"파일이 너무 큽니다(한도 {self.FILE_MAX_READ // (1024 * 1024)}MB).")
+        with open(path, "rb") as handle:
+            data = handle.read()
+        if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+            encoding = "utf-16"
+        elif data.startswith(b"\xef\xbb\xbf"):
+            encoding = "utf-8-sig"
+        else:
+            encoding = "utf-8"
+            try:
+                data.decode(encoding)
+            except UnicodeDecodeError:
+                encoding = window_utils.legacy_encoding()
+        text = data.decode(encoding)
+
+        def crlf(value):
+            return value.replace("\r\n", "\n").replace("\n", "\r\n")
+
+        # 그 파일이 쓰는 줄바꿈으로 먼저 찾는다 - 한 줄을 여러 줄로 바꿀 때 새 줄만 다른 줄바꿈이 되지 않게.
+        # 섞여 있는 파일은 적힌 그대로가 먼저다.
+        breaks, windows = text.count("\n"), text.count("\r\n")
+        pairs = [(find, new), (crlf(find), crlf(new))]
+        if breaks and windows == breaks:
+            pairs.reverse()
+        elif breaks and not windows:
+            pairs.insert(0, tuple(value.replace("\r\n", "\n") for value in (find, new)))
+        for old, fresh in pairs:
+            count = text.count(old)
+            if count:
+                break
+        else:
+            # '}'처럼 짧은 글자는 우연히 있을 수 있다 - 넉넉히 길 때만 이미 바뀐 것으로 본다(20자는 추측으로 정한 값).
+            if len(new.strip()) >= 20 and (new in text or crlf(new) in text):
+                if self.update_status:
+                    self.update_status(f"📁 '{label}': 이미 변경돼 있습니다 — 건너뜁니다.")
+                return
+            raise ValueError("찾을 텍스트가 파일에 없습니다 - 파일 내용이 달라졌을 수 있습니다.")
+        if count > 1 and not action.get("replace_all"):
+            raise ValueError(f"찾을 텍스트가 {count}곳에 있습니다 - 앞뒤 텍스트를 더 추가해 한 곳으로 좁히거나 '모두 변경'을 켜세요.")
+        result = text.replace(old, fresh).encode(encoding)
+        temporary = f"{path}.runnive-tmp"
+        try:
+            with open(temporary, "wb") as handle:
+                handle.write(result)
+                handle.flush()
+                os.fsync(handle.fileno())       # 전원이 끊겨도 빈 파일이 원래 파일을 덮지 않게
+            os.replace(temporary, path)         # 쓰다가 끊겨도 원래 파일이 반쪽이 되지 않게
+        finally:
+            if os.path.exists(temporary):
+                os.remove(temporary)
 
     def _append_csv_row(self, path, action, label):
         """📊 표 파일(CSV)에 한 줄 더한다(4차 점검 D3). '이어 쓰기'로 표를 쌓으면 끝에 Enter를 안 쳐 한 줄에 붙고,
@@ -8971,7 +9858,7 @@ class MacroEngine:
         cells = [self._expand_placeholders(cell, label=label)
                  for cell in str(action.get("content") or "").splitlines()]
         if not cells:
-            raise ValueError("더할 칸이 없습니다 - '칸'에 한 줄에 한 칸씩 적으세요.")
+            raise ValueError("추가할 열이 없습니다 - '칸'에 한 줄에 한 열씩 입력하세요.")
         header = [h for h in str(action.get("csv_header") or "").splitlines()]
         exists = os.path.isfile(path) and os.path.getsize(path) > 0
         encoding, lead = "utf-8-sig", ""
@@ -9035,7 +9922,7 @@ class MacroEngine:
         label = action.get("name") or "폴더 목록"
         when = time.strftime("%m-%d %H:%M", time.localtime(mtime))
         why = (f"📂 '{label}': 가장 최근 파일 '{os.path.basename(full)}'은 이번 실행 전({when})에 생긴 파일입니다 - "
-               "새 파일이 아직 안 왔거나 없는 날일 수 있습니다. 내려받은 파일이면 🌐 웹페이지의 📥 파일 받기 기다리기를 쓰세요")
+               "새 파일이 아직 도착하지 않았거나 오늘은 파일이 없을 수 있습니다. 내려받은 파일이면 🌐 웹페이지의 📥 파일 받기 대기를 사용하세요")
         self._note_run_issue("warn", "stale_newest_file", why, action=action)
         if self.update_status:
             self.update_status(f"⚠️ {why}")
@@ -9046,7 +9933,7 @@ class MacroEngine:
         import fnmatch
         import os
 
-        # 이름은 `pattern`이 아니라 `name_pattern`이다. 글자 손질의 `pattern`은
+        # 이름은 `pattern`이 아니라 `name_pattern`이다. 텍스트 가공의 `pattern`은
         # 정규식이고 이쪽은 `*.txt` 같은 파일 이름 무늬라, 같은 이름을 쓰면 액션을
         # 고칠 때 한쪽 검사가 다른 쪽에 걸린다(실제로 그렇게 만들었다가 되돌렸다).
         pattern = self._expand_placeholders(action.get("name_pattern") or "").strip() or "*"
@@ -9098,17 +9985,7 @@ class MacroEngine:
     #   - 정지하거나 시간이 다 되면 프로세스 트리를 통째로 정리한다
     COMMAND_MAX_OUTPUT = 1024 * 1024
     COMMAND_POLL = 0.05
-    COMMAND_SHELLS = {
-        # -NoProfile: 사용자 프로필 스크립트가 출력에 섞이는 것을 막는다(그러면 결과를
-        #             파싱할 수 없다). -NonInteractive: 뭔가 물어보며 매달리지 않게.
-        # -ExecutionPolicy Bypass는 쓰지 않는다: -Command에는 실행 정책이 거의 걸리지 않아 필요가 없고, 백신·스토어
-        # 심사가 의심하는 표지다(launch-ornel.cmd도 같은 이유로 뺐다).
-        "powershell": lambda cmd: ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd],
-        # cmd는 명령줄을 **글 그대로** 넘긴다. 목록으로 넘기면 파이썬이 안쪽 큰따옴표를 \"로 바꾸는데
-        # cmd는 그 표기를 모른다 - `echo "a b"`가 \"a b\"로 찍히고, 따옴표로 감싼 경로를 쓰는 명령은
-        # 아예 결과가 비었다(실측). /s: 바깥 따옴표 한 쌍만 벗기고 안쪽은 손대지 않는다.
-        "cmd": lambda cmd: f'cmd.exe /d /s /c "{cmd}"',
-    }
+    COMMAND_SHELLS = command_shells.NAMES          # 실행 모양·찾기는 command_shells 한 곳에
 
     # 명령 안 `${…}` 자리의 따옴표 규칙. PowerShell은 굽은 따옴표(‘ ’ ‚ ‛ / “ ” „)도 따옴표로 친다 -
     # 그걸 빼면 값에 든 ’ 하나로 따옴표가 닫혀 뒤가 명령이 된다.
@@ -9119,25 +9996,57 @@ class MacroEngine:
     # 명령 안에서 셸을 또 부르는 자리 - 바깥 셸 규칙으로 감싸도 안쪽 셸이 값을 다시 명령으로 읽는다(6차 디버깅 D4).
     _NESTED_SHELL = re.compile(r"(?i)(?:^|[\s;&|(])(?:cmd(?:\.exe)?\s+/[ck]|call\s|iex\s|invoke-expression\s|"
                                r"(?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-(?:c|command|enc\w*)\s)")
+    _BASH_REREADS = re.compile(r"<<|\$'|\$\(|`|\b(?:eval|ssh|xargs|source)\s|\b(?:ba|z|da)?sh\s+(?:-\w+\s+)*-\w*c\b|"
+                               r"\b(?:python\S*|node|perl|ruby)\s+(?:-\w+\s+)*-[ce]\b")
     _PLAIN_COMMAND_VALUE = re.compile(r"^[\w .,:/\\+-]*$")
 
     class CommandValueRefused(ValueError):
         """명령에 넣을 수 없는 값(cmd의 줄바꿈 등)."""
 
     def _command_contexts(self, text, shell):
-        """명령 글에서 `${…}` 자리마다 그 자리가 따옴표 안인가: [(match, None | "'" | '"')].
-        자리표시 자체는 따옴표 판단에 끼지 않는다(값을 넣기 전의 글로 판단한다)."""
+        """명령 글에서 `${…}` 자리마다 그 자리가 따옴표 안인가: [(match, None | "'" | '"' | "#")] ("#"는 주석 안).
+        자리표시 자체는 따옴표 판단에 끼지 않는다(값을 넣기 전의 글로 판단한다).
+        주석을 건너뛰지 않으면 `# don't`의 작은따옴표 하나로 뒤가 모두 '따옴표 안'이 되어, 값이 감싸지지 않고 그대로
+        명령이 된다(2026-12-22 실제 셸로 확인)."""
         found = []
         state = None
         i, n = 0, len(text)
         while i < n:
             match = PLACEHOLDER_RE.match(text, i)
             if match:
-                found.append((match, state))
+                found.append((match, "#" if state == "<#" else state))
                 i = match.end()
                 continue
             ch = text[i]
-            if shell == "powershell":
+            if state == "#":                    # 한 줄 주석
+                if ch in "\r\n":
+                    state = None
+                i += 1
+                continue
+            if state == "<#":                   # PowerShell 여러 줄 주석
+                if text.startswith("#>", i):
+                    state = None
+                    i += 1
+                i += 1
+                continue
+            if state is None and shell != "cmd":
+                if shell != "bash" and text.startswith("<#", i):
+                    state = "<#"
+                    i += 2
+                    continue
+                if ch == "#" and (not i or text[i - 1] in " \t\r\n;&|()"):
+                    state = "#"
+                    i += 1
+                    continue
+            if shell == "bash":
+                if ch == "\\" and state != "'":
+                    i += 2                      # 역슬래시는 다음 글자를 글자로 만든다(작은따옴표 안만 빼고)
+                    continue
+                if state is None and ch in "'\"":
+                    state = ch
+                elif ch == state:
+                    state = None
+            elif shell in command_shells.POWERSHELL_FAMILY:
                 if ch == "`" and state != "'":
                     i += 2                      # 백틱은 다음 글자를 글자로 만든다
                     continue
@@ -9163,7 +10072,14 @@ class MacroEngine:
 
     def _quote_command_value(self, value, shell, state):
         """넣을 값을 그 자리의 따옴표 규칙에 맞춰 감싼다 - 값이 **늘 글자 하나**로 들어가게."""
-        if shell == "powershell":
+        if state == "#":
+            return self._comment_value(value)
+        if shell == "bash":
+            if state == '"':
+                return re.sub(r'([\\"$`])', r"\\\1", value)
+            closed = value.replace("'", "'\\''")
+            return closed if state == "'" else f"'{closed}'"
+        if shell in command_shells.POWERSHELL_FAMILY:
             if state is None and self._NUMBER_TEXT.match(value):
                 return value                    # 숫자는 그대로 - `${n} + 1`이 글자 이어 붙이기가 되지 않게
             if state == '"':
@@ -9177,12 +10093,21 @@ class MacroEngine:
             return doubled if state == "'" else f"'{doubled}'"
         if "\r" in value or "\n" in value:
             raise self.CommandValueRefused(
-                "줄바꿈이 든 값은 cmd 명령에 넣을 수 없습니다 - 이 액션의 셸을 PowerShell로 바꾸세요")
+                "줄바꿈이 든 값은 cmd 명령에 추가할 수 없습니다 - 이 액션의 셸을 PowerShell로 변경하세요")
         if state == '"':
             return value.replace('"', '""')
         if value and not self._CMD_SPECIAL.search(value) and value[0] not in "/-":
             return value                        # 특수 문자가 없으면 그대로 - echo 같은 결과가 바뀌지 않게
         return '"' + value.replace('"', '""') + '"'
+
+    @staticmethod
+    def _comment_value(value):
+        """주석 안에 넣을 값 - 줄을 바꾸거나 주석을 닫아 밖으로 나가지 못하게."""
+        return re.sub(r"[\r\n\u2028\u2029]+", " ", value).replace("#>", "# >").replace("*/", "* /")
+
+    # 여기 뒤에 오는 `/`는 나누기가 아니라 정규식의 시작이다(그 안의 따옴표는 따옴표가 아니다).
+    _JS_REGEX = re.compile(r"/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/")
+    _JS_BEFORE_REGEX = re.compile(r"(?:^|[(,=:\[!&|?{};+\-*%~^<>\n]|\b(?:return|typeof|case|in|of|do|else|void|delete))\s*$")
 
     def _expand_js(self, text, label=""):
         """웹 '스크립트 실행' 전용 펼치기. `${변수}` 값은 **그 자리에 맞는 JS 글자**로 넣는다.
@@ -9192,6 +10117,7 @@ class MacroEngine:
           - '…'·"…" 안: 그 따옴표에 맞게 이스케이프(줄바꿈·역슬래시 포함)
           - `…` 안: 백틱과 `${`까지 이스케이프
           - 따옴표 밖: 숫자면 숫자 그대로, 아니면 "…" 문자열 리터럴(코드가 되지 않는다)
+          - 주석 안: 줄바꿈과 주석 닫기를 뺀 글자. 주석·정규식 속 따옴표는 따옴표로 세지 않는다
         값을 찾는 규칙은 _expand_placeholders와 같다 - 자리 하나씩 그 함수로 푼다."""
         text = "" if text is None else str(text)
         if "${" not in text:
@@ -9203,10 +10129,31 @@ class MacroEngine:
             if match is not None:
                 raw = match.group(0)
                 value = self._expand_placeholders(raw, label=label)
-                out.append(raw if value == raw else self._js_value(value, quote))
+                out.append(raw if value == raw else self._comment_value(value) if quote in ("//", "/*")
+                           else self._js_value(value, quote))
                 i = match.end()
                 continue
             ch = text[i]
+            if quote == "//" or quote == "/*":
+                size = 1
+                if quote == "//":
+                    quote = None if ch in "\r\n\u2028\u2029" else quote
+                elif text.startswith("*/", i):
+                    quote, size = None, 2
+                out.append(text[i:i + size])
+                i += size
+                continue
+            if not quote and ch == "/":
+                if text[i:i + 2] in ("//", "/*"):
+                    quote = text[i:i + 2]
+                    out.append(quote)
+                    i += 2
+                    continue
+                regex = self._JS_REGEX.match(text, i)
+                if regex and "${" not in regex.group(0) and self._JS_BEFORE_REGEX.search(text[max(0, i - 40):i]):
+                    out.append(regex.group(0))
+                    i = regex.end()
+                    continue
             if quote:
                 if ch == "\\" and i + 1 < len(text):
                     out.append(text[i:i + 2])
@@ -9246,17 +10193,19 @@ class MacroEngine:
         if "${" not in text:
             return text
         parts, last = [], 0
+        # bash의 `<<글`·`$'…'` 안은 위 따옴표 규칙이 통하지 않고, eval·bash -c·ssh는 값을 다시 명령으로 읽는다.
+        rereads = bool(self._NESTED_SHELL.search(text)) or (shell == "bash" and bool(self._BASH_REREADS.search(text)))
         for match, state in self._command_contexts(text, shell):
-            parts.append(text[last:match.start()])
+            parts.append(text[last:match.start()].replace(LITERAL_DOLLAR, "$"))
             raw = match.group(0)
             value = self._expand_placeholders(raw, label=label, secret_inputs=True)
-            if value != raw and self._NESTED_SHELL.search(text) and not self._PLAIN_COMMAND_VALUE.match(value):
+            if value != raw and rereads and not self._PLAIN_COMMAND_VALUE.match(value):
                 raise self.CommandValueRefused(
-                    "이 명령은 안에서 셸을 또 부릅니다(cmd /c 등). 특수 문자가 든 값은 넣을 수 없습니다 - "
-                    "셸을 또 부르지 않게 고치세요.")
+                    "이 명령은 다른 셸을 실행합니다(cmd /c 등). 특수 문자가 포함된 값은 입력할 수 없습니다 - "
+                    "다른 셸을 실행하지 않도록 수정하세요.")
             parts.append(raw if value == raw else self._quote_command_value(value, shell, state))
             last = match.end()
-        parts.append(text[last:])
+        parts.append(text[last:].replace(LITERAL_DOLLAR, "$"))
         return "".join(parts)
 
     @staticmethod
@@ -9276,6 +10225,16 @@ class MacroEngine:
                 continue
         return raw.decode("utf-8", errors="replace")
 
+    def _clear_command_result(self, action):
+        """명령이 돌지 못한 채 다음 단계로 갈 때 - 지난번 결과를 이번 결과로 읽지 않게 비운다(종료 코드 -1 = 결과 없음)."""
+        if self._on_error_retry or action.get("wait", True) is False:
+            return
+        for key, empty in (("output_var", ""), ("exit_code_var", -1.0)):
+            name = str(action.get(key) or "").strip()
+            if name:
+                self.variables[name] = empty
+                self._mark_variable_changed(name)
+
     def _run_command(self, action):
         import subprocess
 
@@ -9293,14 +10252,16 @@ class MacroEngine:
         except self.CommandValueRefused as exc:
             self._log_and_notify(f"'{label}': 명령을 실행하지 않았습니다", exc,
                                  once_key=f"cmd_value:{label}")
-            on_error = self._on_error_choice(action, f"명령에 넣을 값을 쓸 수 없습니다. {exc}")
+            on_error = self._on_error_choice(action, f"명령에 입력할 값을 사용할 수 없습니다. {exc}")
             self._record_failure("command_value_refused", f"'{label}': {exc}",
                                  detail=str(exc), outcome=self.ON_ERROR_OUTCOME[on_error], action=action)
             self._after_on_error(on_error)
+            self._clear_command_result(action)
             return
         except Exception as exc:
-            self._step_failed(action, f"'{label}': 비밀 값을 찾지 못해 실행하지 않았습니다", exc,
+            self._step_failed(action, f"'{label}': 보안 키 보관함에서 보안 키를 찾지 못해 실행하지 않았습니다", exc,
                                  once_key=f"cmd_secret:{label}")
+            self._clear_command_result(action)
             return
         if not command.strip():
             self._step_failed(action, f"'{label}': 실행할 명령이 비어 있습니다",
@@ -9315,29 +10276,38 @@ class MacroEngine:
         if self.update_status:
             # 보여 줄 명령은 비밀(보관함·비밀 입력)을 펼치지 않은 글이다.
             display = self._expand_placeholders(action.get("command") or "", label=label, allow_secrets=False)
-            shown = display if len(display) <= 60 else display[:60] + "…"
+            shown = shown_text(display)
             self.update_status(f"🖥 명령 실행: {shown}")
 
         try:
+            arguments, feed = command_shells.launch(shell, command)
             process = subprocess.Popen(
-                self.COMMAND_SHELLS[shell](command),
+                arguments,
                 cwd=working_dir or None,
                 stdout=subprocess.PIPE if wait else subprocess.DEVNULL,
                 # 화면에 찍히는 것을 그대로 담는다 - 터미널에서 보는 것과 같아야
                 # 사용자가 "왜 결과가 다르지"로 헤매지 않는다. 성공/실패 구분은
                 # 종료 코드가 한다.
                 stderr=subprocess.STDOUT if wait else subprocess.DEVNULL,
-                stdin=subprocess.DEVNULL,   # 뭔가 입력을 기다리며 매달리지 않게
+                # 뭔가 입력을 기다리며 매달리지 않게(명령 글을 넣을 때도 넣고 바로 닫는다)
+                stdin=subprocess.DEVNULL if feed is None else subprocess.PIPE,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
+            if feed is not None:
+                threading.Thread(target=self._feed_command, args=(process, feed), daemon=True,
+                                 name="ornel-cmd-in").start()
         except Exception as exc:
             if secret_used:
                 exc = self._secret_safe_error(exc)
             self._log_and_notify(f"'{label}': 명령을 시작하지 못했습니다", exc,
                                  once_key=f"cmd_start:{label}")
+            # 시작도 못 한 것도 실패다 - '실패하면 멈추기'인데 다음 단계로 넘어가지 않게(셸이 없음·폴더 없음·너무 긴 명령).
+            on_error = self._on_error_choice(action, f"명령을 시작하지 못했습니다. {exc}")
             self._record_failure("command_start_failed",
                                  f"'{label}': 명령을 시작하지 못했습니다.",
-                                 detail=str(exc), outcome="이 액션을 건너뜀", action=action)
+                                 detail=str(exc), outcome=self.ON_ERROR_OUTCOME[on_error], action=action)
+            self._after_on_error(on_error)
+            self._clear_command_result(action)
             return
 
         if not wait:
@@ -9352,6 +10322,131 @@ class MacroEngine:
             # 나가고 실패 기록도 쌓인다 - 자기가 세워 놓고 고장 났다는 소리를 듣게 된다.
             return
         self._store_command_result(action, label, output, exit_code, timed_out)
+
+    # ---------------------------------------------------------------- 🤖 AI에게 일 시키기(ai_task)
+    AI_TASK_PROVIDERS = ("claude_cli", "codex_cli")
+    AI_TASK_SEND, AI_TASK_STOP = "전송", "정지"
+    AI_TASK_TIMEOUT_DEFAULT = 1800.0
+    AI_TASK_SHOWN = 1500             # 확인 창에 보일 글 길이(넘치면 남은 글자 수를 적는다)
+    _SECRET_REF = re.compile(r"\$\{\s*" + re.escape(SECRET_PREFIX))
+
+    def _run_ai_task(self, action):
+        """🤖 AI에게 일 시키기 - 적힌 글을 창 없는 Claude Code·Codex에게 **새 대화로** 보내고 끝날 때까지 기다린다.
+
+        - 보내는 글은 PC 밖(AI 회사)으로 나간다: **실행할 때마다** 사람에게 글을 보이고 묻는다. 물을 사람이 없는
+          실행이면 보내지 않고 멈춘다. 휴대폰(텔레그램)으로는 멈추기만 고를 수 있다 - 보낼 글은 PC 화면에서 보고 정한다.
+        - 비밀 입력·저장 보안 키(${비밀:…})는 글에 넣지 않는다 - 밖으로 나간다.
+        - AI의 권한은 예약 이어가기와 같게 좁힌다(headless_judge.task_args): 읽기만, 또는 그 폴더 안 파일 고치기.
+        - 실패(쓸 수 없음·시간 초과·한도·AI 오류)하면 매크로를 멈춘다 - 반쯤 된 일 위에서 다음 단계가 돌지 않게.
+        - 정지(F10)하면 돌던 AI를 나무째 끝낸다. 이미 한 일은 되돌리지 않는다.
+        - 보낸 뒤로는 AI가 이번 실행의 길을 정한 것으로 본다(_ai_steered) - 무엇을 바꿨는지 매크로는 모르니
+          뒤의 되돌릴 수 없는 액션은 사람이 확인한다."""
+        label = action.get("name") or "AI에게 작업 요청"
+        provider = str(action.get("provider") or "")
+        who = judgment.EXECUTOR_LABELS.get(provider, "AI")
+
+        def stop(kind, why, detail=None):
+            if self.update_status:
+                self.update_status(f"⛔ '{label}': {why}")
+            self._record_failure(kind, f"'{label}': {why}", detail=detail, outcome="매크로 정지", action=action)
+            self.is_running = False
+            raise MacroTriggerException()
+
+        if provider not in self.AI_TASK_PROVIDERS:
+            stop("ai_task_setting", f"작업을 요청할 AI가 올바르지 않습니다({provider or '없음'}).")
+        raw = str(action.get("prompt") or "")
+        if self._SECRET_REF.search(raw) or self._uses_secret_input(raw):
+            stop("ai_task_secret", "저장한 보안 키는 AI에게 전송하지 않습니다. 글에서 비밀 입력·저장한 보안 키를 제외하세요.")
+        try:
+            text = self._expand_placeholders(raw, label=label, allow_secrets=False).strip()
+            folder = self._expand_placeholders(action.get("working_dir") or "", label=label,
+                                               allow_secrets=False).strip()
+        except Exception as exc:
+            stop("ai_task_setting", "전송할 프롬프트를 만들지 못했습니다.", str(exc))
+        if not text:
+            stop("ai_task_setting", "AI에게 전송할 프롬프트가 비어 있습니다.")
+        if not folder or not os.path.isdir(folder):
+            stop("ai_task_folder", f"작업 폴더를 찾지 못했습니다: {folder or '없음'}")
+        runner = self.ai_task_runner
+        if runner is None or not self._cli_judgment_ready(provider):
+            stop("ai_task_unavailable", f"{who}을(를) 지금 사용할 수 없습니다. ⚙️ 설정 → AI 연결 → 창 없이 질문에서 켜고 "
+                                        "설치·로그인 상태를 확인하세요.")
+        until = self._cli_judgment_limited(provider)
+        if until:
+            stop("ai_task_quota", f"{who}의 사용 한도로 {time.strftime('%H:%M', time.localtime(until))}까지 전송할 수 없습니다.")
+
+        # 📤 보내기 전에 사람에게 - 실행할 때마다.
+        allow_edits = action.get("allow_edits") is True
+        if self.human_judgment_callback is None:
+            stop("ai_task_no_human", f"{who}에게 전송할 프롬프트를 확인할 사람이 없어 전송하지 않았습니다.")
+        shown = shown_text(text, self.AI_TASK_SHOWN)
+        mode = "그 폴더 안 파일을 수정할 수 있음" if allow_edits else "읽기만"
+        prompt = (f"🤖 {who}에게 이 글을 전송할까요? 글은 AI 회사로 갑니다. 폴더: {folder} · 권한: {mode}\n\n{shown}")
+        if self.update_status:
+            self.update_status(f"⏸ '{label}': {who}에게 전송할 프롬프트를 확인해 주세요")
+        cond = {"name": f"AI에게 전송: {label}", "agent_prompt": prompt, "agent_checkpoint_id": f"ai_task:{label}",
+                "agent_executors": ["human"], "remote_exclude": [self.AI_TASK_SEND]}
+        res = self._request_judgment(cond, 0.0, internal_output={
+            "type": "choice", "options": [self.AI_TASK_SEND, self.AI_TASK_STOP]})
+        if res is None:
+            self.is_running = False
+            raise MacroTriggerException()     # 사용자가 세웠다
+        if res["status"] != "decided":
+            stop("ai_task_not_confirmed", "전송할지 확인을 받지 못해 전송하지 않았습니다.")
+        if res["value"] != self.AI_TASK_SEND:
+            stop("ai_task_declined", "사용자가 전송하지 않기로 선택해 정지합니다.")
+        allowed = self._ai_call_allowed()
+        if allowed is None:
+            self.is_running = False
+            raise MacroTriggerException()
+        if allowed is False:
+            stop("ai_task_cap", "RUNNIVE의 AI 질문 상한에 도달해 전송하지 않았습니다.")
+
+        timeout = self._positive_or_default(action.get("timeout", self.AI_TASK_TIMEOUT_DEFAULT),
+                                            self.AI_TASK_TIMEOUT_DEFAULT) * \
+            unit_to_seconds_multiplier(action.get("timeout_unit", "s"))
+        try:
+            run = runner(provider, folder, text, allow_edits, timeout)
+        except Exception as exc:
+            stop("ai_task_failed", f"{who}을(를) 부르지 못했습니다.", str(exc))
+        self._ai_steered = {"what": label, "by": who}
+        if self.update_status:
+            self.update_status(f"🤖 '{label}': {who}에게 작업을 요청했습니다 - 끝날 때까지 대기합니다")
+        started = self._now()
+        while not run.done.wait(0.25):
+            try:
+                self._check_global_duration()
+            except BaseException:
+                run.cancel()
+                raise
+            if not self.is_running:
+                run.cancel()          # 사용자가 세웠다 - 실패로 남기지 않는다
+                return
+            if self._now() - started > timeout + 5:
+                run.cancel()
+                stop("ai_task_timeout", f"{timeout:g}초 안에 끝나지 않아 종료했습니다.")
+        if not self.is_running:
+            return
+        if run.error is not None:
+            stop("ai_task_failed", f"{who}이(가) 작업을 완료하지 못했습니다.", getattr(run.error, "message", str(run.error)))
+        answer = str(run.answer or "").strip()
+        into = str(action.get("output_var") or "").strip()
+        if into:
+            self.variables[into] = answer
+            self._mark_variable_changed(into)
+        if self.update_status:
+            head = answer.splitlines()[0] if answer else ""
+            head = shown_text(head)
+            self.update_status(f"✓ '{label}': {who}이(가) 일을 마쳤습니다{(' — ' + head) if head else ''}")
+
+    @staticmethod
+    def _feed_command(process, text):
+        """명령 글을 셸의 표준 입력에 넣고 닫는다. 셸이 먼저 끝났으면 넣을 곳이 없을 뿐이다."""
+        try:
+            with process.stdin as pipe:
+                pipe.write(text.encode("utf-8"))
+        except OSError:
+            pass
 
     def _await_command(self, process, timeout, label):
         """끝날 때까지 기다린다. (출력, 종료 코드, 시간초과인가, 사용자가 세웠는가)를 돌려준다.
@@ -9440,7 +10535,7 @@ class MacroEngine:
         if len(output) > self.COMMAND_MAX_OUTPUT:
             # 잘랐다는 것을 값 안에 남긴다. 조용히 자르면 뒷부분이 없는 줄 모르고
             # 결과를 믿게 된다.
-            output = output[:self.COMMAND_MAX_OUTPUT] + "\n…(결과가 너무 길어 잘랐습니다)"
+            output = output[:self.COMMAND_MAX_OUTPUT] + "\n(결과가 너무 길어 여기까지만 저장했습니다)"
         exit_code = process.returncode
         return output.strip(), exit_code, timed_out, stopped
 
@@ -9459,7 +10554,7 @@ class MacroEngine:
             try:
                 process.kill()
             except Exception as exc:
-                self._log_and_notify(f"'{label}': 명령을 끝내지 못했습니다", exc,
+                self._log_and_notify(f"'{label}': 명령을 종료하지 못했습니다", exc,
                                      once_key=f"cmd_kill:{label}")
 
     def _store_command_result(self, action, label, output, exit_code, timed_out):
@@ -9475,13 +10570,12 @@ class MacroEngine:
 
         if timed_out:
             self._log_and_notify(
-                f"'{label}': 명령이 제한 시간 안에 끝나지 않아 강제로 끝냈습니다",
+                f"'{label}': 명령이 제한 시간 안에 끝나지 않아 강제로 종료했습니다",
                 TimeoutError(label), once_key=f"cmd_timeout:{label}")
         failed = timed_out or (exit_code not in (0, None))
         if self.update_status:
             head = output.splitlines()[0] if output else ""
-            if len(head) > 60:
-                head = head[:60] + "…"
+            head = shown_text(head)
             tail = f" — {head}" if head else ""
             self.update_status(
                 f"🖥 '{label}' {'실패' if failed else '완료'}"
@@ -9497,7 +10591,7 @@ class MacroEngine:
             + (" (제한 시간 초과)." if timed_out else f" (종료 코드 {exit_code})."),
             detail=output[:2000] or "출력이 없습니다.",
             outcome=self.ON_ERROR_OUTCOME[on_error],
-            action=action)
+            action=action, mark=[label, "timeout" if timed_out else "exit_code"])
         self._after_on_error(on_error)
 
     @staticmethod
@@ -9602,8 +10696,8 @@ class MacroEngine:
             return None
 
     def _forget_secret_clipboard(self, sequence):
-        """붙여넣은 비밀값을 클립보드에 남기지 않는다. 잠시 뒤 **그사이 아무도 클립보드를 안 바꿨으면** 비운다 -
-        사용자가 그 틈에 복사한 것은 지우지 않는다. 그때까지는 '값 담기(클립보드)'가 그 값을 변수에 담지 못한다."""
+        """붙여넣은 보안 키를 클립보드에 남기지 않는다. 잠시 뒤 **그사이 아무도 클립보드를 안 바꿨으면** 비운다 -
+        사용자가 그 틈에 복사한 것은 지우지 않는다. 그때까지는 '변수에 값 저장(클립보드)'이 그 값을 변수에 담지 못한다."""
         if not isinstance(sequence, int):
             return
         self._secret_clipboard_seq = sequence
@@ -9643,8 +10737,8 @@ class MacroEngine:
             noted.add("remote")
             if self.update_status:
                 self.update_status(
-                    "🖥 원격·가상 PC 창에 붙여넣습니다. 그 PC가 클립보드 넘기기를 막아 두었으면 원격 쪽의 옛 내용이 "
-                    "들어갑니다 - 처음 한 번은 들어간 글을 눈으로 확인하세요.")
+                    "🖥 원격·가상 PC 창에 붙여넣습니다. 원격 PC가 클립보드 공유를 차단하면 이전 클립보드 내용이 "
+                    "입력됩니다 - 처음 실행할 때 입력된 텍스트를 확인하세요.")
         elif proc in BROWSER_PROCESSES and "keysec" not in noted:
             try:
                 guard = window_utils.keyboard_security_running()
@@ -9652,9 +10746,9 @@ class MacroEngine:
                 guard = ""
             if guard:
                 noted.add("keysec")
-                message = ("🏦 이 PC에 키보드 보안 프로그램이 돌고 있습니다(" + guard + "). 은행·관공서의 비밀번호·인증서 암호·"
-                           "보안 키패드 칸에는 RUNNIVE가 보낸 키·붙여넣기가 안 들어가거나 다른 값이 갈 수 있습니다 - 그 칸은 직접 입력하세요. "
-                           "비밀번호가 여러 번 틀리면 계정이 잠길 수 있으니 로그인은 다시 시도하게 두지 마세요.")
+                message = ("🏦 이 PC에 키보드 보안 프로그램이 실행 중입니다(" + guard + "). 은행·관공서의 비밀번호·인증서 암호·"
+                           "보안 키패드 입력란에는 RUNNIVE가 전송한 키·붙여넣기가 입력되지 않거나 다른 값이 입력될 수 있습니다. 비밀번호 입력란은 직접 입력하세요. "
+                           "비밀번호가 여러 번 틀리면 계정이 잠길 수 있으니 로그인 액션에는 다시 시도를 사용하지 마세요.")
                 self._note_run_issue("warn", "keyboard_security", message)
                 if self.update_status:
                     self.update_status(message)
@@ -9687,7 +10781,7 @@ class MacroEngine:
                 # 원래 글은 이미 기록에 있다 - 되돌린 것이 기록에 한 번 더 쌓이지 않게 한다.
                 MacroEngine._set_clipboard_text(saved["text"], private=True)
             except Exception as e:
-                self._warn_step("실행 전 클립보드 되돌리기 실패", e, once_key="restore_clipboard")
+                self._warn_step("실행 전 클립보드 복원 실패", e, once_key="restore_clipboard")
             finally:
                 self._clip_own_seq = None
 
@@ -9744,7 +10838,7 @@ class MacroEngine:
             user32.CloseClipboard()
 
     def _ui_element_action(self, action, bg):
-        """🧩 창에 묶인 사이클 안에서 요소를 **종류·이름으로** 찾아 누르거나 값을 넣는다(ui_elements 참고).
+        """🧩 창에 연결된 사이클 안에서 요소를 **종류·이름으로** 찾아 누르거나 값을 넣는다(ui_elements 참고).
 
         - 찾기: 기다리는 시간(timeout) 안에 하나로 정해질 때까지 다시 본다. 없거나 여럿이면 누르지 않는다.
         - 누르기: 요소에 '누르기' 명령이 있으면 그것으로(마우스를 안 쓴다 - 단 Windows가 그 창을 맨 앞으로
@@ -9773,7 +10867,7 @@ class MacroEngine:
 
         hwnd = self._current_bound_hwnd
         if not hwnd:
-            give_up("window_not_found", "앱 화면 요소는 창에 묶인 사이클 안에서만 찾을 수 있습니다. 사이클의 창 바인딩을 켜세요.")
+            give_up("window_not_found", "앱 화면 요소는 창에 연결된 사이클 안에서만 찾을 수 있습니다. 사이클의 창 바인딩을 켜세요.")
             return
         if not role or not (el_name or el_id):
             give_up("target_not_found", "찾을 요소의 종류와 이름이 비어 있습니다.")
@@ -9784,7 +10878,7 @@ class MacroEngine:
                                    should_stop=lambda: not self.is_running)
         if found.status == "stopped":
             return
-        detail = {"찾은 요소": what, "기다린 시간": f"{timeout:g}초"}
+        detail = {"찾은 요소": what, "대기한 시간": f"{timeout:g}초"}
         if found.status == "unavailable":
             give_up("ui_automation_unavailable", "이 PC에서 Windows 접근성 기능(UI Automation)을 불러오지 못했습니다.",
                     {**detail, "원인": found.error})
@@ -9806,11 +10900,11 @@ class MacroEngine:
             if not self.is_running:
                 return
             if error is not None or not done:
-                give_up("element_action_failed", f"{what}에 값을 넣지 못했습니다.",
+                give_up("element_action_failed", f"{what}에 값을 입력하지 못했습니다.",
                         {**detail, "원인": f"{type(error).__name__}: {error}" if error else "응답 없음(10초)"})
                 return
-            reasons = {"unsupported": "값 넣기를 지원하지 않는 칸입니다", "readonly": "읽기 전용 칸입니다",
-                       "mismatch": "넣은 뒤 다시 읽어 보니 값이 다릅니다"}
+            reasons = {"unsupported": "값 입력을 지원하지 않는 칸입니다", "readonly": "읽기 전용 칸입니다",
+                       "mismatch": "추가한 뒤 다시 읽어 보니 값이 다릅니다"}
             if result in reasons:
                 give_up("element_action_failed", f"{what}: {reasons[result]}.", detail)
             return
@@ -9887,7 +10981,7 @@ class MacroEngine:
             return
 
         if not window_utils.close_window(hwnd):
-            self._step_failed(action, f"'{label}': 창에 닫기 요청을 보내지 못했습니다",
+            self._step_failed(action, f"'{label}': 창에 닫기 요청을 전송하지 못했습니다",
                                  RuntimeError(str(described)), once_key=f"close_send:{label}")
             return
 
@@ -9907,7 +11001,7 @@ class MacroEngine:
             # 액션이 프로세스를 죽이지 않는 이유이기도 하다. 그래서 멈추지 않고 알리기만 한다.
             self.update_status(
                 f"🪟 {described}에 닫기를 요청했지만 창이 아직 열려 있습니다"
-                " — 저장 여부를 묻는 중일 수 있습니다(사람이 답해야 닫힙니다).")
+                " — 저장 여부를 확인하는 중일 수 있습니다(사용자가 답해야 닫힙니다).")
 
     def _capture_value(self, action):
         """📥 값을 변수에 담는다 - 화면 글자(OCR) / 클립보드 / 현재 시각 / 직접 입력.
@@ -9918,30 +11012,30 @@ class MacroEngine:
         """
         var_name = str(action.get("var_name") or "").strip()
         if not var_name:
-            self._step_failed(action, "값을 담을 변수 이름이 비어 있습니다",
+            self._step_failed(action, "값을 저장할 변수 이름이 비어 있습니다",
                                  ValueError("var_name"), once_key="capture_novar")
             return
         source = action.get("source") or "clipboard"
-        label = action.get("name") or "값 담기"
+        label = action.get("name") or "변수에 값 저장"
         try:
             if source == "clipboard":
                 if self._clipboard_holds_secret():
-                    # 방금 붙여넣은 비밀값이 아직 클립보드에 있다 - 담으면 비밀이 변수(파일·화면)로 샌다.
+                    # 방금 붙여넣은 보안 키가 아직 클립보드에 있다 - 담으면 비밀이 변수(파일·화면)로 샌다.
                     self._log_and_notify(
-                        f"'{label}': 클립보드에 방금 붙여넣은 비밀값이 있어 변수에 담지 않습니다",
-                        ValueError("비밀값은 변수에 담을 수 없습니다"), once_key=f"capture_secret_clip:{label}")
-                    self._capture_refused(action, label, "클립보드에 방금 붙여넣은 비밀값이 있어 변수에 담지 않았습니다.")
+                        f"'{label}': 클립보드에 방금 붙여넣은 보안 키가 있어 변수에 저장하지 않습니다",
+                        ValueError("보안 키는 변수에 저장할 수 없습니다"), once_key=f"capture_secret_clip:{label}")
+                    self._capture_refused(action, label, "클립보드에 방금 붙여넣은 보안 키가 있어 변수에 저장하지 않았습니다.")
                     return
                 seq = self._clipboard_sequence()
                 if seq and seq == getattr(self, "_clip_seq_seen", None):
                     # 매크로가 마지막으로 클립보드를 쓰거나 읽은 뒤 바뀐 것이 없다 = 복사가 안 됐다(늦었거나, 원격·가상 PC의
                     # 클립보드가 막혔거나). 예전엔 이전 값(앞 행 주문번호 등)을 그대로 담았다(4차 점검 A5).
                     raise ValueError("복사한 내용이 클립보드에 오지 않았습니다 - 복사가 늦었거나 원격·가상 PC의 "
-                                     "클립보드가 막혔을 수 있습니다(같은 복사를 두 번 담는 것도 여기 걸립니다)")
+                                     "클립보드가 차단됐을 수 있습니다(같은 복사를 두 번 저장하는 것도 이 경우에 해당합니다)")
                 value = self._get_clipboard_text()
                 if not value and not self._clipboard_has_text():
                     # 그림 등 글자가 아닌 것 - 빈 값으로 기존 값을 덮지 않는다(도움말의 약속).
-                    raise ValueError("클립보드에 글자가 없습니다(그림·파일 등)")
+                    raise ValueError("클립보드에 텍스트가 없습니다(이미지·파일 등)")
                 if seq:
                     self._clip_seq_seen = seq
                 # 엑셀 칸을 복사하면 끝에 줄바꿈이 붙는다 - "홍길동\r\n"이 '= 홍길동' 조건을 거짓으로 만들었다.
@@ -9957,7 +11051,7 @@ class MacroEngine:
                         raw, var_name=var_name, label=label,
                         once_key=f"capture_secret:{label}"):
                     # 도움말의 약속대로 그 액션에서 멈춘다 - 예전엔 return만 하고 다음 단계로 갔다.
-                    self._capture_refused(action, label, "비밀값(${비밀:…})은 변수에 담을 수 없습니다.")
+                    self._capture_refused(action, label, "보안 키(${비밀:…})는 변수에 저장할 수 없습니다.")
                     return
                 value = self._expand_placeholders(
                     raw, label=label, allow_secrets=False)
@@ -9974,7 +11068,7 @@ class MacroEngine:
             # "빈 값"으로 판단되며 매크로가 엉뚱하게 흘러간다.
             self._log_and_notify(f"'{label}': 값을 가져오지 못했습니다({source})", exc,
                                  once_key=f"capture_fail:{label}")
-            # 못 읽었으면 변수는 그대로 두고(빈 값으로 덮지 않는다) **실패로 남긴다**. 새로 만드는 값 담기는
+            # 못 읽었으면 변수는 그대로 두고(빈 값으로 덮지 않는다) **실패로 남긴다**. 새로 만드는 변수에 값 저장은
             # '실패하면 정지'가 기본이다(on_error=stop) - 예전엔 조용히 넘어가 앞 행의 값이 다음 단계에 입력됐다(4차 점검 A5).
             # 칸이 없는 옛 액션은 예전처럼 계속 간다(실행 끝의 '확인할 것'에는 남는다).
             choice = self._on_error_choice(action, f"'{label}': 값을 가져오지 못했습니다. {exc}")
@@ -9986,21 +11080,21 @@ class MacroEngine:
 
         self.variables[var_name] = value
         self._mark_variable_changed(var_name)
-        shown = value if len(value) <= 40 else value[:40] + "…"
+        shown = shown_text(value)
         if self.update_status:
             self.update_status(f"📥 {var_name} := \"{shown}\"")
 
 
     def _key_not_sent(self, action, combo):
         """키가 안 눌렸는데 '끝까지 돎'으로 끝나면 결과가 조용히 틀린다(곱하기가 빠진 계산, 2026-11-01 실측).
-        실패로 남겨 실행 끝의 '확인할 것'에 보인다. 실패 처리 칸이 없는 액션은 값 담기처럼 계속 가고, 정해 두면 따른다."""
-        why = f"키 '{combo}'를 보내지 못했습니다."
+        실패로 남겨 실행 끝의 '확인할 것'에 보인다. 실패 처리 칸이 없는 액션은 변수에 값 저장처럼 계속 가고, 정해 두면 따른다."""
+        why = f"키 '{combo}'를 전송하지 못했습니다."
         choice = self._on_error_choice(action, why)
         self._record_failure("key_not_sent", why, outcome=self.ON_ERROR_OUTCOME.get(choice, "계속 진행"), action=action)
         self._after_on_error(choice)
 
     def _capture_refused(self, action, label, why):
-        """값 담기가 비밀을 지키려고 거절했다 - 그 액션에서 멈춘다(실패 기록과 함께)."""
+        """변수에 값 저장이 비밀을 지키려고 거절했다 - 그 액션에서 멈춘다(실패 기록과 함께)."""
         self._record_failure("capture_refused", f"'{label}': {why}", outcome="매크로 정지", action=action)
         self._after_on_error("stop")
 
@@ -10079,7 +11173,7 @@ class MacroEngine:
 
         조건 평가와 달리 소문자로 바꾸거나 공백을 지우지 않는다 - 조건은 '있느냐'만 보지만
         여기서 읽은 값은 사용자가 그대로 쓰게 되므로 원문이어야 한다."""
-        self._warn_if_korean_unreadable(None, f"'{action.get('name') or '화면 글자 읽기'}'")
+        self._warn_if_korean_unreadable(None, f"'{action.get('name') or '화면 텍스트 읽기'}'")
         layout = action.get("ocr_layout") if action.get("ocr_layout") in OCR_LAYOUTS else "joined"
 
         def perform_ocr(image):      # 줄·칸을 살리려면 단어 상자로 읽는다(4차 점검 D2)
@@ -10091,7 +11185,7 @@ class MacroEngine:
         if not raw_regions:
             text = perform_ocr(screenshot).strip()
             if not text and LAST_OCR_ERROR:
-                self._warn_step(f"🔤 '{action.get('name') or '화면 글자 읽기'}'에서 글자를 읽지 못했습니다(OCR 오류)",
+                self._warn_step(f"🔤 '{action.get('name') or '화면 텍스트 읽기'}'에서 텍스트를 읽지 못했습니다(OCR 오류)",
                                      RuntimeError(LAST_OCR_ERROR), once_key="ocr_failed_read")
             return text
         origin = (ox, oy)
@@ -10110,17 +11204,17 @@ class MacroEngine:
         text = "\n".join(p for p in parts if p)
         if not text and LAST_OCR_ERROR:
             # 글자가 없는 것이 아니라 **읽지 못했다** - 빈 값으로 조용히 담지 않는다고 말한다.
-            self._warn_step(f"🔤 '{action.get('name') or '화면 글자 읽기'}'에서 글자를 읽지 못했습니다(OCR 오류)",
+            self._warn_step(f"🔤 '{action.get('name') or '화면 텍스트 읽기'}'에서 텍스트를 읽지 못했습니다(OCR 오류)",
                                  RuntimeError(LAST_OCR_ERROR), once_key="ocr_failed_read")
         return text
 
-    # ── ✂️ 글자 손질 ────────────────────────────────────────────────
+    # ── ✂️ 텍스트 가공 ────────────────────────────────────────────────
     #
     # OCR이나 클립보드로 가져온 값은 **거의 언제나 그대로는 못 쓴다.** 화면에는
     # "합계 12,340원"이라고 적혀 있는데 필요한 것은 12340이고, 파일 이름에는 날짜가
     # 붙어 있는데 필요한 것은 앞부분뿐이다. 이 액션이 없으면 읽어오는 기능이 반쪽이다.
     #
-    # 값 담기(_capture_value)와 나란한 짝이다. 그쪽은 "바깥에서 가져와 변수에 넣는다",
+    # 변수에 값 저장(_capture_value)과 나란한 짝이다. 그쪽은 "바깥에서 가져와 변수에 넣는다",
     # 이쪽은 "이미 가진 값을 손봐서 변수에 넣는다". 그래서 화면 구성도 같다 -
     # 무엇을(재료) → 어떻게(연산) → 어디에(변수).
 
@@ -10270,33 +11364,33 @@ class MacroEngine:
 
     def _text_edit(self, action):
         var_name = str(action.get("var_name") or "").strip()
-        label = action.get("name") or "글자 손질"
+        label = action.get("name") or "텍스트 가공"
         if not var_name:
-            self._step_failed(action, "결과를 담을 변수 이름이 비어 있습니다",
+            self._step_failed(action, "결과를 저장할 변수 이름이 비어 있습니다",
                                  ValueError("var_name"), once_key=f"textedit_novar:{label}")
             return
 
         op = action.get("op") or "trim"
         if op not in self._TEXT_OPS:
-            self._step_failed(action, f"'{label}': 알 수 없는 글자 연산입니다: {op}",
+            self._step_failed(action, f"'{label}': 알 수 없는 텍스트 연산입니다: {op}",
                                  ValueError(op), once_key=f"textedit_op:{op}")
             return
 
-        # ✂️ 결과는 변수에 담긴다 - 값 담기·변수 조작처럼 비밀(${비밀:…}·비밀 입력)이 든 칸은 펼치지 않고 그 액션에서 멈춘다(r26).
+        # ✂️ 결과는 변수에 담긴다 - 변수에 값 저장·변수 조작처럼 비밀(${비밀:…}·비밀 입력)이 든 칸은 펼치지 않고 그 액션에서 멈춘다(r26).
         # 예전엔 펼쳐서 손질했다: 잘라내기·나누기·뽑기·대문자는 비밀번호 일부나 바뀐 모양이 그대로 변수(💾 매크로 파일·
         # 화면의 변수 칸)에 남았고, 통째 같은 값만 ●●●●로 가려졌다(상태줄엔 원래 값이 찍혔다).
         for key in ("source_text", "find", "replace_with", "pattern"):
             if self._refuses_secret_into_variable(
                     action.get(key), var_name=var_name, label=label,
                     once_key=f"textedit_secret:{label}"):
-                self._capture_refused(action, label, "비밀값(${비밀:…})은 글자 손질로 변수에 담을 수 없습니다.")
+                self._capture_refused(action, label, "보안 키(${비밀:…})는 텍스트 가공으로 변수에 저장할 수 없습니다.")
                 return
 
         source = self._expand_placeholders(action.get("source_text") or "", label=label)
         if len(source) > self.TEXT_MAX_INPUT:
             # 조용히 잘라내면 뒤쪽이 사라진 줄 모르고 결과를 믿게 된다.
             self._step_failed(action, 
-                f"'{label}': 다룰 글자가 너무 깁니다"
+                f"'{label}': 다룰 텍스트가 너무 깁니다"
                 f" ({len(source):,}자, 한도 {self.TEXT_MAX_INPUT:,}자)",
                 ValueError("too_long"), once_key=f"textedit_long:{label}")
             return
@@ -10304,13 +11398,13 @@ class MacroEngine:
         try:
             value, matched = self._apply_text_op(op, source, action)
         except Exception as exc:
-            self._step_failed(action, f"'{label}': 글자를 다루지 못했습니다({op})", exc,
+            self._step_failed(action, f"'{label}': 텍스트를 다루지 못했습니다({op})", exc,
                                  once_key=f"textedit_fail:{label}")
             return
 
         if not matched:
             # **못 찾은 것을 조용히 빈 값으로 만들지 않는다.** 그러면 뒤따르는 조건이
-            # 전부 "빈 값"으로 판단되며 매크로가 엉뚱하게 흘러간다 - 값 담기가 실패했을
+            # 전부 "빈 값"으로 판단되며 매크로가 엉뚱하게 흘러간다 - 변수에 값 저장이 실패했을
             # 때와 같은 원칙이다. 무엇을 할지는 사용자가 고른다.
             on_no_match = action.get("on_no_match") or "keep"
             outcome = {"keep": "변수를 그대로 둠", "empty": "빈 값으로 둠"}.get(
@@ -10319,7 +11413,7 @@ class MacroEngine:
                 self.update_status(f"✂️ '{label}': 찾는 것이 없습니다 ({outcome}).")
             self._record_failure(
                 "text_no_match",
-                f"'{label}': 다룰 글자에서 찾는 것을 찾지 못했습니다.",
+                f"'{label}': 다룰 텍스트에서 찾는 것을 찾지 못했습니다.",
                 detail=f"연산={op}, 재료=\"{source[:80]}\"",
                 outcome=outcome, action=action)
             if on_no_match == "stop":
@@ -10332,8 +11426,7 @@ class MacroEngine:
         self.variables[var_name] = value
         self._mark_variable_changed(var_name)
         shown = self.format_variable_value(value)
-        if len(shown) > 40:
-            shown = shown[:40] + "…"
+        shown = shown_text(shown)
         if self.update_status:
             self.update_status(f"✂️ {var_name} := \"{shown}\"")
 
@@ -10358,14 +11451,14 @@ class MacroEngine:
         if op == "count":
             needle = self._expand_placeholders(action.get("find") or "")
             if not needle:
-                raise ValueError("셀 글자가 비어 있습니다.")
+                raise ValueError("셀 텍스트가 비어 있습니다.")
             return float(source.count(needle)), True
 
         if op == "replace":
             needle = self._expand_placeholders(action.get("find") or "")
             replacement = self._expand_placeholders(action.get("replace_with") or "")
             if not needle:
-                raise ValueError("바꿀 글자가 비어 있습니다.")
+                raise ValueError("변경할 텍스트가 비어 있습니다.")
             if action.get("use_regex"):
                 pattern = self._compile_user_pattern(needle, action, source)
                 # 원문에서 틀을 만든다 - 펼쳐진 결과로 만들면 변수 값 안의 `\1`까지
@@ -10378,8 +11471,8 @@ class MacroEngine:
                     # 파이썬의 원문 오류는 영어다("invalid group reference 1"). 어느 칸이
                     # 문제인지 모르면 사용자는 정규식 쪽만 들여다보게 된다.
                     raise ValueError(
-                        f"바꿔 넣을 글자가 올바르지 않습니다: {replacement} ({exc}). "
-                        f"`\\1`은 찾을 글자의 괄호 번호를 가리킵니다 — 그 번호의 괄호가 "
+                        f"변경해 입력할 텍스트가 올바르지 않습니다: {replacement} ({exc}). "
+                        f"`\\1`은 찾을 텍스트의 괄호 번호를 가리킵니다 — 그 번호의 괄호가 "
                         f"정규식에 있는지 확인하세요.") from exc
             else:
                 hits = source.count(needle)
@@ -10393,7 +11486,7 @@ class MacroEngine:
         if op == "extract":
             raw = self._expand_placeholders(action.get("pattern") or "")
             if not raw:
-                raise ValueError("뽑아낼 정규식이 비어 있습니다.")
+                raise ValueError("추출할 정규식이 비어 있습니다.")
             pattern = self._compile_user_pattern(raw, action, source)
             group = action.get("group", 0)
             try:
@@ -10452,7 +11545,7 @@ class MacroEngine:
                 return parts[index], True
             return "", False
 
-        raise ValueError(f"알 수 없는 글자 연산입니다: {op}")
+        raise ValueError(f"알 수 없는 텍스트 연산입니다: {op}")
 
     @staticmethod
     def _replacement_template(text):
@@ -10491,7 +11584,7 @@ class MacroEngine:
             raise ValueError(f"정규식이 너무 깁니다(한도 {self.TEXT_MAX_PATTERN}자).")
         if len(source) > self.TEXT_MAX_REGEX_INPUT:
             raise ValueError(
-                f"정규식으로 다루기에는 글자가 너무 깁니다"
+                f"정규식으로 다루기에는 텍스트가 너무 깁니다"
                 f" ({len(source):,}자, 한도 {self.TEXT_MAX_REGEX_INPUT:,}자).")
         risky = self._nested_quantifier(raw)
         if risky:
@@ -10500,17 +11593,17 @@ class MacroEngine:
             # 자기 식의 어디가 문제인지 알 방법이 없다.
             raise ValueError(
                 f"반복 안에 또 반복이 있어 실행하지 않았습니다: …{risky}… "
-                f"이런 식은 글자가 조금만 길어져도 몇 분씩 돌면서 프로그램 전체를 멈춥니다. "
-                f"안쪽이나 바깥쪽 중 하나의 반복 기호(*, +)를 빼주세요"
+                f"텍스트가 조금만 길어져도 몇 분씩 실행되어 프로그램 전체가 정지합니다. "
+                f"안쪽이나 바깥쪽 중 한 곳의 반복 기호(*, +)를 삭제하세요"
                 f" (예: (a+)+ → a+).")
         겹친갈래 = self._duplicate_alternation(raw)
         if 겹친갈래:
             # 같은 갈래가 둘이면 정규식이 매번 두 갈래로 나뉘고, 그것이 바깥 반복과
             # 곱해져 위와 똑같이 앱을 얼린다(실측: `(a|a)*`에 30글자면 몇 분).
             raise ValueError(
-                f"똑같은 갈래가 둘 있어 실행하지 않았습니다: …{겹친갈래}… "
-                f"이런 식은 글자가 조금만 길어져도 몇 분씩 돌면서 프로그램 전체를 멈춥니다. "
-                f"겹치는 갈래 하나를 지워주세요 (예: (a|a)* → a*).")
+                f"똑같은 선택지가 둘 있어 실행하지 않았습니다: …{겹친갈래}… "
+                f"텍스트가 조금만 길어져도 몇 분씩 실행되어 프로그램 전체가 정지합니다. "
+                f"겹치는 선택지 하나를 삭제해주세요 (예: (a|a)* → a*).")
         flags = 0 if action.get("case_sensitive") else re.IGNORECASE
         try:
             return re.compile(raw, flags)
@@ -10536,7 +11629,7 @@ class MacroEngine:
 
     def _paste_text(self, action, bg):
         source = action.get("source", "text")
-        label = action.get("name") or "글자 붙여넣기"
+        label = action.get("name") or "텍스트 붙여넣기"
         if source == "file":
             path = self._expand_placeholders(action.get("path") or "", label=label).strip()
             if not path:
@@ -10569,7 +11662,7 @@ class MacroEngine:
         sequence = (self._set_clipboard_text(text, sensitive=True) if sensitive
                     else self._set_clipboard_text(text, private=True))
         if sequence:
-            self._clip_seq_seen = sequence      # 이 붙여넣기 뒤 복사 없이 '값 담기'를 하면 '복사 안 됨'(4차 점검 A5)
+            self._clip_seq_seen = sequence      # 이 붙여넣기 뒤 복사 없이 '변수에 값 저장'을 하면 '복사 안 됨'(4차 점검 A5)
             self._clip_own_seq = sequence
         try:
             if bg:
@@ -10718,7 +11811,7 @@ class MacroEngine:
                  if box and box[0] > -20000]
         if len(boxes) != 1:
             why = "찾지 못했습니다" if not boxes else f"{len(boxes)}개 찾았습니다"
-            return None, f"판단 사진을 찍을 창 '{title}'을(를) {why}. 그 창을 하나만 띄워 두세요"
+            return None, f"판단 스크린샷을 캡처할 창 '{title}'을(를) {why}. 대상 창을 하나만 열어 두세요"
         return {"hwnd": boxes[0][0], "box": boxes[0][1]}, None
 
     # 판단 단계에 이름을 적어 고르는 창 없는 AI. 꺼져 있거나 로그인이 안 되면 목록에서 빠진다.
@@ -10740,8 +11833,8 @@ class MacroEngine:
 
     @staticmethod
     def _limited_text(limited):
-        return ", ".join(f"{judgment.EXECUTOR_LABELS.get(n, n)}은(는) 사용 한도에 걸려 "
-                         f"{time.strftime('%H:%M', time.localtime(until))}까지 쉽니다" for n, until in limited.items())
+        return ", ".join(f"{judgment.EXECUTOR_LABELS.get(n, n)}은(는) 사용 한도에 도달해 "
+                         f"{time.strftime('%H:%M', time.localtime(until))}까지 사용할 수 없습니다" for n, until in limited.items())
 
     def _note_skipped_judge_executors(self, cond, executors, ready, limited=None):
         """골라 둔 창 없는 AI를 쓸 수 없어 건너뛰면 알린다(테스터 점검 N3). 예전엔 말없이 다음(보통 사람)에게 가서,
@@ -10758,14 +11851,14 @@ class MacroEngine:
         noted.add(key)
         limited = limited or {}
         names = ", ".join(judgment.EXECUTOR_LABELS.get(n, n) for n in skipped if n not in limited)
-        where = "다음 실행기에게 묻습니다" if ready else "물을 곳이 없습니다"
+        where = "다음 실행기에게 질문합니다" if ready else "질문할 곳이 없습니다"
         why = f"판단 '{cond.get('name') or '이름 없음'}': "
         if names:
-            why += (f"{names}을(를) 지금 쓸 수 없어 건너뜁니다({where}). "
-                    "⚙️ 설정 → AI 연결 → 창 없이 묻기에서 켜고 설치·로그인 상태를 확인하세요")
+            why += (f"{names}을(를) 지금 사용할 수 없어 건너뜁니다({where}). "
+                    "⚙️ 설정 → AI 연결 → 창 없이 질문에서 켜고 설치·로그인 상태를 확인하세요")
         if limited:
             why += (" / " if names else "") + (f"{self._limited_text(limited)} - 건너뜁니다({where}). "
-                                               "묻지 않았으니 🧮 AI 질문 상한에도 세지 않습니다")
+                                               "확인하지 않았으니 🧮 AI 질문 상한에도 세지 않습니다")
         if self.update_status:
             self.update_status(f"🤖 {why}.")
         self._note_run_issue("warn", "judge_executor_unavailable", why)
@@ -10781,7 +11874,7 @@ class MacroEngine:
             detail={"판단": cond.get("name") or "",
                     "판단 실행기": judgment.EXECUTOR_LABELS.get(res.get("executor"), res.get("executor") or "없음"),
                     "출력 형식": judgment.output_of(cond).get("type")},
-            outcome="매크로 정지")
+            outcome="매크로 정지", mark=[cond.get("name"), cond.get("agent_prompt")])
         self.is_running = False
 
     # 목록에 다음 실행기가 있을 때 연결된 AI의 답을 기다리는 시간. AI 앱이 켜져만 있고 대화 중이
@@ -10828,11 +11921,11 @@ class MacroEngine:
                  if (windows.get(name) or self._cli_judgment_ready(name)) and name not in limited]
         self._note_skipped_judge_executors(cond, executors, ready, limited)
         if not ready:
-            where = (" — 창 없이 묻는 AI는 ⚙️ 설정 → AI 연결 → 창 없이 묻기에서 켜고 설치·로그인 상태를 확인하세요"
+            where = (" — 창 없이 질문하는 AI는 ⚙️ 설정 → AI 연결 → 창 없이 질문에서 켜고 설치·로그인 상태를 확인하세요"
                      if any(n in self.HEADLESS_EXECUTORS for n in executors) else "")
             if limited:
                 where = (" — " + self._limited_text(limited)
-                         + ". 사람 등 다른 실행기를 함께 적거나, 판단에서 '풀릴 때까지 기다렸다 다시 묻기'를 켜세요")
+                         + ". 사용자 등 다른 실행기를 함께 지정하거나, 판단에서 '풀릴 때까지 대기한 뒤 다시 질문'을 켜세요")
             return judgment.result("unavailable", problem=(
                 "이 판단에 지정된 실행기(" + ", ".join(judgment.EXECUTOR_LABELS[n] for n in executors)
                 + ") 중 지금 연결된 것이 없습니다" + where))
@@ -10920,8 +12013,8 @@ class MacroEngine:
                 self.update_status(
                     f"🤖 {judgment.EXECUTOR_LABELS[executor]}이(가) 답하지 못했습니다"
                     f"({judgment.STATUS_LABELS.get(failure['status'], failure['status'])}) - "
-                    f"{judgment.EXECUTOR_LABELS[ready[position + 1]]}에게 묻습니다."
-                    + (" 연결된 AI는 대화 중일 때만 답합니다 - 늘 AI에게 맡기려면 ⚙️ 설정 → AI 연결 → 창 없이 묻기를 쓰세요."
+                    f"{judgment.EXECUTOR_LABELS[ready[position + 1]]}에게 질문합니다."
+                    + (" 연결된 AI는 대화 중일 때만 답합니다 - 항상 AI에게 요청하려면 ⚙️ 설정 → AI 연결 → 창 없이 질문을 사용하세요."
                        if executor == "connected_agent" and outcome == "no_answer" else ""))
         self._apply_judgment_values(decision.get("values") or {})
         if output.get("into"):
@@ -10956,8 +12049,8 @@ class MacroEngine:
             return {"type": "boolean"}, None, f"판단 설정 오류: {exc}"
         value, problem = judgment.validate_answer(output, fixed["value"])
         if problem:
-            return output, None, (f"굳힌 답이 지금 판단 형식에 맞지 않습니다({problem}) - 조건 수정 창에서 "
-                                  "'다시 AI에게 묻기'를 누르거나 다시 굳히세요")
+            return output, None, (f"고정한 답이 지금 판단 형식에 맞지 않습니다({problem}) - 조건 수정 창에서 "
+                                  "'다시 AI에게 질문'을 누르거나 다시 고정하세요")
         return output, value, None
 
     def _use_fixed_judgment(self, cond, output, value, problem):
@@ -10972,16 +12065,16 @@ class MacroEngine:
         if self.update_status:
             label = judgment.answer_label(output, value, judgment.choices_of(cond))
             stored = f" → ${{{output['into']}}}" if output.get("into") else ""
-            self.update_status(f"📌 굳힌 답으로 진행: {label}{stored} (AI·사람에게 묻지 않음)")
-        return judgment.result("decided", value=value, message="굳힌 답")
+            self.update_status(f"📌 고정한 답으로 진행: {label}{stored} (AI·사용자에게 질문하지 않음)")
+        return judgment.result("decided", value=value, message="고정한 답")
 
     # ── 실패하면 물어보기(on_error="ask") ──────────────────────────────────────
     # 실패한 그 자리에서 멈추고 묻는다: 먼저 연결된 AI(붙어 있으면), AI가 정하지 못하거나 답이 없으면
     # 사람(앱 질문 창). 답은 다시 시도·건너뛰기·멈추기 셋뿐이다 - 묻는 쪽이 매크로를 고치지는 않는다
     # (고칠 곳은 실행 뒤 실패 기록 → AI 수정안으로). 창 없이 묻는 터미널 AI(claude_cli·codex_cli)는
     # 쓰지 않는다 - 화면을 AI 회사로 보내는 실행기라 판단 단계에 이름을 적은 경우에만 쓴다는 약속이다.
-    ON_ERROR_CHOICES = ("다시 시도", "건너뛰기", "멈추기")
-    ON_ERROR_RETRY_MAX = 3        # 같은 단계를 다시 시도할 수 있는 횟수(그 뒤엔 건너뛰기·멈추기만)
+    ON_ERROR_CHOICES = ("다시 시도", "건너뛰기", "정지")
+    ON_ERROR_RETRY_MAX = 3        # 같은 단계를 다시 시도할 수 있는 횟수(그 뒤엔 건너뛰기·정지만)
     ON_ERROR_AI_WAIT = 60.0       # 사람 창구가 없는 실행에서 연결된 AI의 답을 기다리는 시간(그 뒤엔 멈춤)
     ON_ERROR_OUTCOME = {"stop": "매크로 정지", "continue": "계속 진행", "retry": "다시 시도"}
 
@@ -11006,8 +12099,8 @@ class MacroEngine:
         else:
             prompt = (f"'{what}' 액션이 실패했습니다: {why}"
                       + (f" (이미 {attempt}번 다시 시도했습니다)" if attempt else "")
-                      + " 다시 시도할까요, 이 액션만 건너뛰고 계속할까요, 매크로를 멈출까요?"
-                      + " 화면을 보고 정하세요. 매크로를 고쳐야 하면 멈추기를 고르세요.")
+                      + " 다시 시도할까요, 이 액션만 건너뛰고 계속할까요, 매크로를 정지할까요?"
+                      + " 화면을 보고 정하세요. 매크로를 수정해야 하면 정지를 선택하세요.")
         cond = {"name": f"실패 처리: {action.get('name') or what}", "agent_prompt": prompt,
                 "agent_checkpoint_id": f"on_error:{action.get('name') or what}"}
         output = {"type": "choice", "options": options}
@@ -11020,11 +12113,11 @@ class MacroEngine:
         # 은행·관공서 계정이 잠긴다(보통 5번). AI·텔레그램이 '다시 시도'를 고르지 못하게 하고 사람에게 알린다(4차 점검 C2).
         keysec = "keysec" in (getattr(self, "_input_target_noted", None) or set())
         if keysec and not login:
-            prompt += (" ⚠️ 키보드 보안 프로그램이 도는 PC에서 브라우저에 글자를 넣었습니다. 비밀번호·인증서 칸이라면 RUNNIVE 입력이"
-                       " 틀린 값으로 들어가 다시 시도할 때마다 오류가 쌓여 계정이 잠길 수 있습니다 - 직접 입력한 뒤 고르세요.")
+            prompt += (" ⚠️ 키보드 보안 프로그램이 실행되는 PC에서 브라우저에 텍스트를 입력했습니다. 비밀번호·인증서 입력란이라면 RUNNIVE 입력이"
+                       " 틀린 값으로 들어가 다시 시도할 때마다 오류가 쌓여 계정이 잠길 수 있습니다 - 직접 입력한 뒤 선택하세요.")
             cond["agent_prompt"] = prompt
         # 되돌릴 수 없는 액션(보내기·삭제·결제)이 실패했으면 다시 할지·넘길지도 사람만 정한다 - 반쯤 보낸 뒤일 수 있다.
-        human_only = bool(login) or keysec or action.get("type") == "run_command" or bool(irreversible.reason(action))
+        human_only = bool(login) or keysec or action.get("type") == "run_command" or bool(self._irreversible_reason(action))
         executors = ["human"] if human_only else ["connected_agent", "human"]
         if human_only:
             # 📱 밖에서 답하기(텔레그램 버튼)로는 '다시 시도'를 고르지 못한다 - PC 앞에서 보고 정할 일이다.
@@ -11037,7 +12130,7 @@ class MacroEngine:
         if res["status"] != "decided":
             # 물을 곳이 없다 - 실패를 모른 척 넘어가지 않고 멈춘다
             if self.update_status:
-                self.update_status("⚠️ 실패 처리를 물을 곳이 없어 매크로를 멈춥니다.")
+                self.update_status("⚠️ 실패 처리를 질문할 곳이 없어 매크로를 정지합니다.")
             return "stop"
         return {"다시 시도": "retry", "건너뛰기": "continue"}.get(res["value"], "stop")
 
@@ -11108,29 +12201,29 @@ class MacroEngine:
         Claude·Codex 쪽 사용 한도(💳)와 말을 가른다 - 섞이면 앱 고장으로 안다."""
         more = f"이번 실행만 {self.AI_CALL_EXTEND_STEP}번 더" if scope == "run" else f"오늘만 {self.AI_CALL_EXTEND_STEP}번 더"
         what = f"이번 실행에서 AI에게 {cap}번" if scope == "run" else f"오늘 AI에게 {cap}번"
-        prompt = (f"🧮 RUNNIVE에서 정한 AI 질문 상한에 닿았습니다 — {what} 물었습니다. Claude·Codex 쪽 사용 한도와는 다른, "
-                  "RUNNIVE의 안전장치입니다(⚙️ 설정 → AI 연결에서 바꿉니다). 계속 물을까요, 여기서 멈출까요? "
-                  "같은 질문을 끝없이 되풀이하는 매크로라면 멈추고 고치세요.")
-        self._note_run_issue("warn", "ai_call_cap", f"🧮 AI 질문 상한({what})에 닿았습니다")
+        prompt = (f"🧮 RUNNIVE에서 정한 AI 질문 상한에 도달했습니다 — {what} 확인했습니다. Claude·Codex의 사용 한도와는 별개로 "
+                  "RUNNIVE에서 설정한 제한입니다(⚙️ 설정 → AI 연결에서 변경합니다). 계속 확인할까요, 정지할까요? "
+                  "매크로가 같은 질문을 계속 반복하면 정지하고 수정하세요.")
+        self._note_run_issue("warn", "ai_call_cap", f"🧮 AI 질문 상한({what})에 도달했습니다")
         if self.human_judgment_callback is None:
             if self.update_status:
-                self.update_status(f"🧮 AI 질문 상한({what})에 닿았는데 물을 사람이 없어, AI에게 더 묻지 않습니다.")
+                self.update_status(f"🧮 AI 질문 상한({what})에 도달했는데 확인할 사용자가 없어, AI에게 더 질문하지 않습니다.")
             return False
         if self.update_status:
             self.update_status(f"⏸ {prompt}")
         cond = {"name": "AI 질문 상한", "agent_prompt": prompt, "agent_checkpoint_id": f"ai_call_cap:{scope}"}
         res = self._request_judgment(dict(cond, agent_executors=["human"]), 0.0,
-                                     internal_output={"type": "choice", "options": [more, "멈추기"]})
+                                     internal_output={"type": "choice", "options": [more, "정지"]})
         if res is None:
             return None
         if res["status"] != "decided":
             return False
         if res["value"] == more:
             if self.update_status:
-                self.update_status(f"🧮 {more} 묻습니다.")
+                self.update_status(f"🧮 {more} 확인합니다.")
             return True
         if self.update_status:
-            self.update_status("🧮 AI 질문 상한에서 사람이 멈추기를 골라 매크로를 멈춥니다.")
+            self.update_status("🧮 AI 질문 상한에서 사용자가 정지를 선택해 매크로를 정지합니다.")
         self.is_running = False
         return None
 
@@ -11144,7 +12237,7 @@ class MacroEngine:
                 return "stopped", None
             if not allowed:
                 return "answered", {"status": "unavailable", "executor": executor,
-                                    "message": "🧮 RUNNIVE에서 정한 AI 질문 상한에 닿아 AI에게 묻지 않았습니다"}
+                                    "message": "🧮 RUNNIVE에서 정한 AI 질문 상한에 도달해 AI에게 질문하지 않았습니다"}
         payload = dict(payload, executor=executor)
         with self._agent_decision_lock:
             self._active_agent_checkpoint = payload
@@ -11180,6 +12273,7 @@ class MacroEngine:
                 self._agent_decision_event.wait(timeout=wait_seconds)
             return "stopped", None
         finally:
+            self._stall_waited += self._now() - asked_at
             with self._agent_decision_lock:
                 self._active_agent_checkpoint = None
             self._publish_agent_checkpoint(None, executor)
@@ -11218,7 +12312,7 @@ class MacroEngine:
                 rec["hash"] = jh.value_hash(value)
             callback(rec)
         except Exception as exc:
-            self._log_and_notify("AI 판단 기록을 남기지 못했습니다", exc, once_key="judgment_history")
+            self._log_and_notify("AI 판단 기록을 저장하지 못했습니다", exc, once_key="judgment_history")
 
     def _apply_judgment_values(self, values):
         """옛 MCP 응답의 `values`(이름:숫자). boolean 판단과 함께 숫자 변수를 고치던 길 - 그대로 둔다."""
@@ -11230,7 +12324,7 @@ class MacroEngine:
             # 깨울 뿐 아니라, 진짜 멈췄을 때의 알림까지 못 믿게 만든다.
             if name not in self.variables:
                 self._warn_step(
-                    f"🤖 AI가 없는 변수 '{name}'에 값을 넣으려 했습니다 - 무시합니다",
+                    f"🤖 AI가 없는 변수 '{name}'에 값을 입력하려 했습니다 - 무시합니다",
                     KeyError(name), once_key=f"agent_decision_novar:{name}")
                 continue
             try:
@@ -11286,8 +12380,8 @@ class MacroEngine:
             # 모르는 기대값은 어떤 신호와도 안 맞아서 이 조건이 영영 안 걸린다. 신호는
             # 이미 도착해 보관함에 들어와 있는데 말이다 - 사용자는 보낸 쪽을 의심하게 된다.
             self._warn_step(
-                f"📨 신호 조건의 기대 상태 '{expect}'를 알 수 없어 '{SIGNAL_EXPECT[0]}'로 봅니다"
-                f" (쓸 수 있는 값: {', '.join(SIGNAL_EXPECT)})",
+                f"📨 신호 조건의 기대 상태 '{expect}'를 알 수 없어 '{SIGNAL_EXPECT[0]}'로 처리합니다"
+                f" (사용할 수 있는 값: {', '.join(SIGNAL_EXPECT)})",
                 ValueError(bad_value_note(expect)),
                 once_key=f"signal_expect:{name}:{expect!r}")
             expect = SIGNAL_EXPECT[0]
@@ -11369,7 +12463,7 @@ class MacroEngine:
             # 화면·서버는 이 조합을 막지만, 예전 파일에 남아 있으면 되풀이하지 않고 한 번만 실행한다.
             self._warn_step(
                 f"'{action.get('name', '')}'의 성공 확인 조건 '{cond.get('name') or ''}'은 AI 판단이라 "
-                "재시도 확인에 쓸 수 없습니다 - 재시도 없이 한 번만 실행합니다",
+                "재시도 확인에 사용할 수 없습니다 - 재시도 없이 한 번만 실행합니다",
                 ValueError("agent condition as retry check"),
                 once_key=f"retry_agentcond_{action.get('name', '')}")
             self._execute_single_action(action)
@@ -11410,6 +12504,8 @@ class MacroEngine:
 
         attempt = 0
         runs = 0
+        if self._is_own_step(action):
+            self._step_moves(confirm=True)      # 성공 확인까지 끝나야 마친 것이다
         while self.is_running:
             self._execute_single_action(action)
             runs += 1
@@ -11450,8 +12546,10 @@ class MacroEngine:
         on_fail = action.get("retry_on_fail", "continue")
         tail = {"continue": "그대로 진행합니다", "stop": "매크로를 정지합니다",
                 "break_cycle": "이 사이클을 중단합니다"}.get(on_fail, "그대로 진행합니다")
+        again = runs - 1       # 실제로 다시 실행한 횟수 - 붙여넣기는 다시 하지 않는데 '3번 재시도 후에도 실패'라고 했다
         if getattr(self, "update_status", None):
-            self.update_status(f"❌ '{name}' {max_retry}번 재시도 후에도 실패 — {tail}")
+            self.update_status(f"❌ '{name}' {again}번 재시도 후에도 실패 — {tail}" if again
+                               else f"❌ '{name}' 확인 실패 — {tail}")
         self._record_failure(
             "retry_exhausted",
             f"실행한 뒤 '{cond_name}'이(가) {'사라지지' if expect_gone else '나타나지'} 않았습니다.",
@@ -11459,10 +12557,10 @@ class MacroEngine:
                 "성공 확인 조건": cond_name,
                 "기대한 상태": "사라짐" if expect_gone else "나타남",
                 "확인 제한 시간": f"{timeout:g}초",
-                "재시도 횟수": f"{max_retry}번 (모두 실패)",
+                "재시도 횟수": f"{again}번 (모두 실패)" if again else "재시도하지 않음",
             },
             outcome=tail,
-            action=action)
+            action=action, mark=[cond_name, "gone" if expect_gone else "shown"])
 
         if on_fail == "stop":
             self.is_running = False
@@ -11471,7 +12569,15 @@ class MacroEngine:
             raise CycleBreakException()
         # "continue" -> 그냥 다음 액션으로
 
-    IRREVERSIBLE_GO, IRREVERSIBLE_GO_ALL, IRREVERSIBLE_STOP = "진행", "이번 실행은 모두 진행", "멈추기"
+    IRREVERSIBLE_GO, IRREVERSIBLE_GO_ALL, IRREVERSIBLE_STOP = "진행", "이번 실행은 모두 진행", "정지"
+
+    def _irreversible_reason(self, action):
+        """되돌릴 수 없는 액션인 이유 또는 None. `${변수}`는 지금 값으로도 본다 - 버튼 이름·프로그램이 변수면 이름만
+        보고는 '결제하기'·cmd.exe를 놓친다. 비밀은 펼치지 않고(이유가 화면·기록에 남는다), 모르는 이름은 그대로 둔다."""
+        def fill(match):
+            found, value = self._runtime_lookup(match.group(1).strip())
+            return self._runtime_text(value) if found else match.group(0)
+        return irreversible.reason(action, lambda text: PLACEHOLDER_RE.sub(fill, text))
 
     def _guard_irreversible(self, action):
         """AI가 이번 실행에서 길을 정했으면, 되돌릴 수 없는 액션(보내기·삭제·결제·명령 실행) 앞에서 사람에게 묻는다.
@@ -11483,26 +12589,26 @@ class MacroEngine:
         steered = self._ai_steered
         if not steered or self.dry_run or self._irreversible_ok_all or not self.is_running:
             return
-        why = irreversible.reason(action)
+        why = self._irreversible_reason(action)
         if not why:
             return
         what = self._describe_action_intent(action)
-        prompt = (f"'{what}' 액션은 되돌릴 수 없는 일로 보입니다({why}). 이번 실행에서 {steered['by']}이(가) "
-                  f"'{steered['what']}'에서 길을 정했습니다 - 화면이 예상과 다를 수 있습니다. 화면을 보고 그대로 해도 "
-                  "되는지 정하세요.")
+        prompt = (f"'{what}' 액션은 되돌릴 수 없는 동작으로 보입니다({why}). 이번 실행에서 {steered['by']}이(가) "
+                  f"'{steered['what']}'에서 실행할 동작을 정했습니다 - 화면이 예상과 다를 수 있습니다. 화면을 확인하고 "
+                  "실행할지 선택하세요.")
 
         def hold(reason_text):
             if self.update_status:
                 self.update_status(f"⛔ {reason_text}")
             self._record_failure(
                 "irreversible_hold", reason_text,
-                detail={"되돌릴 수 없는 까닭": why, "AI가 정한 곳": steered["what"], "정한 AI": steered["by"]},
+                detail={"되돌릴 수 없는 이유": why, "AI가 정한 곳": steered["what"], "정한 AI": steered["by"]},
                 outcome="매크로 정지", action=action)
             self.is_running = False
             raise MacroTriggerException()
 
         if self.human_judgment_callback is None:
-            hold(f"'{what}'은(는) 되돌릴 수 없는 액션인데 이번 실행에서 AI가 길을 정했고, 확인할 사람이 없어 하지 않고 멈춥니다.")
+            hold(f"'{what}'은(는) 되돌릴 수 없는 액션인데 이번 실행에서 AI가 진행 방향을 정했고, 확인할 사람이 없어 하지 않고 정지합니다.")
         if self.update_status:
             self.update_status(f"⏸ {prompt}")
         cond = {"name": f"되돌릴 수 없는 액션: {action.get('name') or what}", "agent_prompt": prompt,
@@ -11515,19 +12621,33 @@ class MacroEngine:
             self.is_running = False
             raise MacroTriggerException()     # 사용자가 세웠다
         if res["status"] != "decided":
-            hold(f"'{what}' 앞에서 확인을 받지 못해 하지 않고 멈춥니다.")
+            hold(f"'{what}' 앞에서 확인을 받지 못해 하지 않고 정지합니다.")
         if res["value"] == self.IRREVERSIBLE_GO_ALL:
             self._irreversible_ok_all = True
         elif res["value"] != self.IRREVERSIBLE_GO:
-            hold(f"사람이 '{what}' 앞에서 멈추기를 골랐습니다.")
+            hold(f"사용자가 '{what}' 앞에서 정지를 선택했습니다.")
         if self.update_status:
-            self.update_status(f"▶ 사람이 확인해 '{what}'을(를) 진행합니다.")
+            self.update_status(f"▶ 사용자가 확인해 '{what}'을(를) 진행합니다.")
+
+    def _finish_action_run(self, action, started, interval):
+        """액션 한 번이 끝났다: 걸린 시간을 알리고(화면의 '소요 시간', backend/action_times.py) 뒤의 대기를 한다."""
+        callback = self.action_time_callback
+        # 실패한 실행은 평균에 넣지 않는다 - 바로 실패한 0.1초나 '실패하면 묻기'의 답을 기다린 10분이 소요 시간으로 보였다.
+        # 도중에 정지한 실행도 뺀다 - 10초짜리 액션이 0.7초로 보였다.
+        if callback and self.is_running and not getattr(self, "_action_run_failed", False):
+            try:
+                callback(self.actions.get(action.get("id"), action), self._now() - started)
+            except Exception as exc:
+                self._log_and_notify("소요 시간을 기록하지 못했습니다", exc, once_key="action_time_note")
+        self._step_run_done(action)
+        self._sleep_with_check(interval, self.use_antiban)
 
     def _execute_single_action(self, action):
         if self.dry_run:
             self._dry_run_simulate_action(action)
             return
         if not self.is_running: return
+        runs_done, self._action_runs_done = self._action_runs_done, 0      # 이어서 시작: 이 액션을 이미 몇 번 했나
         self._guard_irreversible(action)
         self._check_global_duration()
         self._wait_for_usable_screen()
@@ -11550,7 +12670,9 @@ class MacroEngine:
             self._action_loop_settings(action))
         
         action_start_time = self._now()
-        action_run_count = 0
+        action_run_count = runs_done if action_loop_mode == "count" and runs_done < action_loop_count else 0
+        if self._is_own_step(action):
+            self._step_moves(times=None if action_loop_mode == "duration" else action_loop_count, runs=action_run_count)
         
         while self.is_running:
             self._check_global_duration()
@@ -11560,6 +12682,11 @@ class MacroEngine:
                 break
             if action_loop_mode == "once" and action_run_count >= 1:
                 break
+            run_started = self._now()
+            self._action_run_failed = False
+            if atype not in self._STARTS_AT_INPUT and not self._changes_nothing(action):
+                self._step_acts()
+                if not self.is_running: break       # 적는 사이 정지했으면 하지 않는다
                 
             if atype in ["single", "right", "middle"]:
                 if len(coords) < 1: break
@@ -11577,7 +12704,7 @@ class MacroEngine:
                 else:
                     self._guard_bound_input((x, y))
                     self._send_input(pyautogui.click, x=int(x), y=int(y), button=btn)
-                self._sleep_with_check(interval, self.use_antiban)
+                self._finish_action_run(action, run_started, interval)
 
             elif atype in ["scroll_up", "scroll_down"]:
                 if len(coords) < 1: break
@@ -11597,7 +12724,7 @@ class MacroEngine:
                 else:
                     self._guard_bound_input(tuple(pyautogui.position()))
                     self._send_input(pyautogui.scroll, clicks)
-                self._sleep_with_check(interval, self.use_antiban)
+                self._finish_action_run(action, run_started, interval)
                 
             elif atype == "key_down":
                 key_val = normalize_key_name(action.get("key", ""))
@@ -11611,7 +12738,7 @@ class MacroEngine:
                     # 주석이 설명하는 바로 그 사고가 배경 모드에서만 그대로 남아 있었다.
                     if not self._send_input(window_utils.send_background_key, bg[0], key_val, modifiers):
                         self._log_and_notify(
-                            f"⌨️ 키 '{combo}'를 보내지 못했습니다(배경 입력이 모르는 키 이름입니다)",
+                            f"⌨️ 키 '{combo}'를 전송하지 못했습니다(배경 입력이 모르는 키 이름입니다)",
                             ValueError(key_val), once_key=f'bgkey_send:{combo}')
                         self._key_not_sent(action, combo)
                 else:
@@ -11632,44 +12759,44 @@ class MacroEngine:
                         elif not recorded_key and not modifiers and types_as_character(key_val):
                             self._send_input(keyboard.write, key_val, exact=True)     # 글자로 친다 - 자판 배치·Shift와 상관없이 그 글자
                         else:
-                            self._send_input(keyboard.press_and_release, combo)
+                            self._send_input(keyboard.press_and_release, replay_key_code(combo))
                     except MacroTriggerException:
                         raise
                     except Exception as e:
                         self._log_and_notify(
-                            f"⌨️ 키 '{combo}'를 보내지 못했습니다(이 PC에서 알 수 없는 키일 수 있습니다)",
+                            f"⌨️ 키 '{combo}'를 전송하지 못했습니다(이 PC에서 알 수 없는 키일 수 있습니다)",
                             e, once_key=f'key_send:{combo}')
                         self._key_not_sent(action, combo)
-                self._sleep_with_check(interval, self.use_antiban)
+                self._finish_action_run(action, run_started, interval)
 
             elif atype == "paste":
                 self._paste_text(action, bg)
                 interval = self._calculate_action_wait_time(action, action_run_count)
-                self._sleep_with_check(interval, self.use_antiban)
+                self._finish_action_run(action, run_started, interval)
 
             elif atype == "capture_value":
                 # 입력을 내보내지 않는 액션이다(화면을 읽거나 클립보드를 볼 뿐).
                 # 그래서 배경 입력(bg)과도 무관하다.
                 self._capture_value(action)
                 interval = self._calculate_action_wait_time(action, action_run_count)
-                self._sleep_with_check(interval, self.use_antiban)
+                self._finish_action_run(action, run_started, interval)
 
             elif atype == "text_edit":
-                # 값 담기와 마찬가지로 입력을 내보내지 않는 액션이라 배경 입력(bg)과 무관하다.
+                # 변수에 값 저장과 마찬가지로 입력을 내보내지 않는 액션이라 배경 입력(bg)과 무관하다.
                 self._text_edit(action)
                 interval = self._calculate_action_wait_time(action, action_run_count)
-                self._sleep_with_check(interval, self.use_antiban)
+                self._finish_action_run(action, run_started, interval)
 
             elif atype == "close_window":
                 self._close_window_action(action)
                 interval = self._calculate_action_wait_time(action, action_run_count)
-                self._sleep_with_check(interval, self.use_antiban)
+                self._finish_action_run(action, run_started, interval)
 
             elif atype == "ui_element":
                 # 🧩 앱 화면 요소: 창 안에서 종류·이름으로 찾아 누르기·값 넣기(ui_elements). 좌표가 없다.
                 self._ui_element_action(action, bg)
                 interval = self._calculate_action_wait_time(action, action_run_count)
-                self._sleep_with_check(interval, self.use_antiban)
+                self._finish_action_run(action, run_started, interval)
 
             elif atype in ["multi", "record"]:
                 intervals = self._recording_list(action, "intervals")
@@ -11691,7 +12818,7 @@ class MacroEngine:
                 # inflation compounds across potentially hundreds of points - this is why a
                 # screen recording with many fast clicks played back noticeably slower than it
                 # was actually recorded.
-                with self._timer_resolution_boost():
+                with self._timer_resolution_boost(), (nullcontext() if bg else self._replaying_recorded_keys()):
                     for i, (x, y) in enumerate(coords):
                         if not self.is_running: break
                         self._check_global_duration()
@@ -11702,6 +12829,7 @@ class MacroEngine:
                             ime_matched = True
                             if not bg:
                                 self._match_recorded_ime(action)
+                                self._replay_ime_fixed = isinstance(action.get("ime_hangul"), bool)
                                 self._note_layout_change(action)
                         key_val = normalize_key_name(keys_list[i]) if i < len(keys_list) else ""
                         dur_ms = durations[i] if i < len(durations) else 100.0
@@ -11749,7 +12877,7 @@ class MacroEngine:
                             if bg:
                                 if not self._send_input(window_utils.send_background_key, bg[0], key_val):
                                     self._step_failed(action, 
-                                        f"⌨️ 키 '{key_val}'를 보내지 못했습니다(배경 입력이 모르는 키 이름입니다)",
+                                        f"⌨️ 키 '{key_val}'를 전송하지 못했습니다(배경 입력이 모르는 키 이름입니다)",
                                         ValueError(key_val), once_key=f'bgkey_press:{key_val}')
                             else:
                                 try:
@@ -11776,7 +12904,7 @@ class MacroEngine:
                             if bg:
                                 if not self._send_input(window_utils.send_background_key, bg[0], key_val):
                                     self._step_failed(action, 
-                                        f"⌨️ 키 '{key_val}'를 보내지 못했습니다(배경 입력이 모르는 키 이름입니다)",
+                                        f"⌨️ 키 '{key_val}'를 전송하지 못했습니다(배경 입력이 모르는 키 이름입니다)",
                                         ValueError(key_val), once_key=f'bgkey_tap:{key_val}')
                             else:
                                 try:
@@ -11895,47 +13023,52 @@ class MacroEngine:
                 # action's configured wait (e.g. "90초 대기 후 다음 단계") was silently skipped
                 # entirely - the cycle moved on immediately once the recording finished replaying.
                 interval = self._calculate_action_wait_time(action, action_run_count)
-                self._sleep_with_check(interval, self.use_antiban)
+                self._finish_action_run(action, run_started, interval)
 
             elif atype == "launch":
                 # ▶️ 프로그램 실행. **끝날 때까지 기다리지 않는다** - 기다리는 것은 신호 조건의
-                # 몫이다(찾아 클릭이 대기를 트리거에 맡긴 것과 같은 분리). 여기서 붙잡고 있으면
+                # 몫이다(화면 인식 클릭이 대기를 트리거에 맡긴 것과 같은 분리). 여기서 붙잡고 있으면
                 # 프로그램이 안 끝날 때 매크로 전체가 멈춰버리고 F10도 안 먹는다.
                 self._launch_program(action)
                 interval = self._calculate_action_wait_time(action, action_run_count)
-                self._sleep_with_check(interval, self.use_antiban)
+                self._finish_action_run(action, run_started, interval)
             elif atype == "browser":
                 self._run_retrying(self._browser_control, action)
                 interval = self._calculate_action_wait_time(action, action_run_count)
-                self._sleep_with_check(interval, self.use_antiban)
+                self._finish_action_run(action, run_started, interval)
             elif atype == "window_ctl":
                 # on_error=ask에서 '다시 시도'를 고르면 같은 단계를 다시 한다(창 기다리기).
                 self._run_retrying(self._window_control, action)
                 interval = self._calculate_action_wait_time(action, action_run_count)
-                self._sleep_with_check(interval, self.use_antiban)
+                self._finish_action_run(action, run_started, interval)
             elif atype == "process_ctl":
                 self._run_retrying(self._process_control, action)
                 interval = self._calculate_action_wait_time(action, action_run_count)
-                self._sleep_with_check(interval, self.use_antiban)
+                self._finish_action_run(action, run_started, interval)
             elif atype == "screenshot":
                 self._save_screenshot(action)
                 interval = self._calculate_action_wait_time(action, action_run_count)
-                self._sleep_with_check(interval, self.use_antiban)
+                self._finish_action_run(action, run_started, interval)
             elif atype == "notify":
                 self._notify_action(action)
                 interval = self._calculate_action_wait_time(action, action_run_count)
-                self._sleep_with_check(interval, self.use_antiban)
+                self._finish_action_run(action, run_started, interval)
             elif atype == "file_op":
                 # 화면 입력을 내보내지 않으므로 배경 입력(bg)과 무관하다.
                 self._run_retrying(self._file_operation, action)
                 interval = self._calculate_action_wait_time(action, action_run_count)
-                self._sleep_with_check(interval, self.use_antiban)
+                self._finish_action_run(action, run_started, interval)
             elif atype == "run_command":
                 # ▶️ 프로그램 실행과 달리 **기다렸다가 결과를 받는다**(_run_command 주석 참고).
                 # 화면 입력을 내보내지 않으므로 배경 입력(bg)과는 무관하다.
                 self._run_retrying(self._run_command, action)
                 interval = self._calculate_action_wait_time(action, action_run_count)
-                self._sleep_with_check(interval, self.use_antiban)
+                self._finish_action_run(action, run_started, interval)
+            elif atype == "ai_task":
+                # 🤖 AI에게 일을 맡기고 끝날 때까지 기다린다. 성공 확인 재시도를 하지 않는다 - 같은 일을 두 번 시키지 않게.
+                self._run_ai_task(action)
+                interval = self._calculate_action_wait_time(action, action_run_count)
+                self._finish_action_run(action, run_started, interval)
             elif atype == "find_click":
                 # 저장된 고정 좌표 대신 실행 시점에 화면에서 대상을 찾아 그 위치를 클릭한다.
                 # 대기/등장 감시는 트리거의 몫이라(설계상 분리) 여기선 순수하게 찾고→클릭만 한다.
@@ -11957,19 +13090,21 @@ class MacroEngine:
                         self._find_click_do_clicks(action, bg)  # 찾으면 클릭, 없으면 아무것도 안 함
                         self._sleep_with_check(scan_interval, self.use_antiban)
                     interval = self._calculate_action_wait_time(action, action_run_count)
-                    self._sleep_with_check(interval, self.use_antiban)
+                    self._finish_action_run(action, run_started, interval)
                 else:
                     # 한 번만: 한 번 스캔해 찾으면 클릭, 못 찾으면 건너뜀/정지.
                     matches = self._find_all_matches(action)
+                    if not self.is_running:
+                        break       # 찾는 동안 사용자가 정지했다. 못 찾은 것이 실패가 아니고, 찾았어도 누르지 않는다.
                     if not matches:
                         nf = action.get("not_found_action", "skip")
                         if self.update_status:
                             self.update_status(
-                                f"🔍 '{action.get('name', '찾아 클릭')}': 대상을 화면에서 찾지 못했습니다 "
+                                f"🔍 '{action.get('name', '화면 인식 클릭')}': 대상을 화면에서 찾지 못했습니다 "
                                 f"({'정지' if nf == 'stop' else '건너뜀'}).")
                         self._record_failure(
                             "target_not_found",
-                            "저장된 대상을 지금 화면에서 찾지 못했습니다.",
+                            "저장된 대상을 현재 화면에서 찾지 못했습니다.",
                             detail=self._last_find_diag,
                             outcome="매크로 정지" if nf == "stop" else "이 액션을 건너뜀",
                             action=action)
@@ -11979,7 +13114,7 @@ class MacroEngine:
                         break  # 건너뜀: 이 액션 루프를 끝내고 다음 단계로
                     self._find_click_do_clicks(action, bg, matches=matches)
                     interval = self._calculate_action_wait_time(action, action_run_count)
-                    self._sleep_with_check(interval, self.use_antiban)
+                    self._finish_action_run(action, run_started, interval)
 
             elif atype == "drag":
                 if len(coords) < 2: break
@@ -12003,7 +13138,7 @@ class MacroEngine:
                         (int(end_x) - cl, int(end_y) - ct))
                 else:
                     self._drag_interruptible((start_x, start_y), (end_x, end_y), duration)
-                self._sleep_with_check(interval, self.use_antiban)
+                self._finish_action_run(action, run_started, interval)
 
             else:
                 # **모르는 종류는 조용히 지나가면 안 된다.** 위 갈래를 전부 빗나가면
@@ -12013,7 +13148,7 @@ class MacroEngine:
                 # 모르는 값을 만나면 말해준다.
                 #
                 # 어떻게 들어오나: 손으로 고친 저장 파일, 예전 버전에서 쓰던 이름,
-                # AI가 쓴 워크플로의 오타.
+                # AI가 쓴 매크로의 오타.
                 self._log_and_notify(
                     f"'{action_display_name(action)}'의 종류 '{atype}'을(를) 알 수 없어"
                     f" 이 액션을 건너뜁니다",
@@ -12044,7 +13179,7 @@ class MacroEngine:
         count = self._rehearsal_clicking_web_steps()
         if count:
             self._emit_dry_run("log", f"⚠️ 웹 액션 리허설이 '전부 실제로'입니다 - 누르기·입력 {count}곳을 RUNNIVE 브라우저에서 실제로 합니다. "
-                                      "되돌리려면 ⚙️ 설정 → 실행 → 리허설에서 웹페이지 액션을 '조회·이동만 실제로'로 바꾸세요.")
+                                      "되돌리려면 ⚙️ 설정 → 실행 → 리허설에서 웹페이지 액션을 '조회·이동만 실제로'로 변경하세요.")
 
     def _emit_dry_run(self, kind, message, **extra):
         """Push a dry-run log line or question to the frontend via the WebSocket bridge
@@ -12093,7 +13228,7 @@ class MacroEngine:
         seen[key] = emitted
         self._emit_dry_run("log", text, round=True)
         # 질문 창에도 지금 몇 번째인지 붙인다 - 로그에만 있어 '아니오'를 몇 번 눌렀는지 세야 했다(2026-11-22 14차 b).
-        if key[0] != "global":                # 전체 반복은 질문 앞의 '[전체 반복 N바퀴째]'가 이미 말한다
+        if key[0] != "global":                # 전체 반복은 질문 앞의 '[전체 반복 N회차]'가 이미 말한다
             self._dry_run_last_round = text.strip("— ").strip()
 
     def _dry_run_tick(self):
@@ -12128,7 +13263,7 @@ class MacroEngine:
                 return "" if value is None else str(value)
 
         if atype in ("single", "right", "middle"):
-            label_map = {"single": "🖱 좌클릭", "right": "🖱 우클릭", "middle": "🖱 휠클릭"}
+            label_map = {"single": "🖱 좌클릭", "right": "🖱 우클릭", "middle": "🖱 휠 클릭"}
             xy = f"({int(coords[0][0])}, {int(coords[0][1])})" if coords else ""
             base = f"{label_map.get(atype, atype)} {xy}"
             if atype == "single" and action.get("double") is True:
@@ -12148,7 +13283,7 @@ class MacroEngine:
                 # 리허설은 "실제로 넣기 전에 확인하는" 자리다. `${변수}`가 무엇으로 바뀌는지
                 # 여기서 보여주지 않으면, 확인할 수 있는 시점은 이미 남의 창에 들어간 뒤다.
                 # 자격증명은 펼치지 않는다(allow_secrets=False) - 로그로 새면 그 자체가 사고다.
-                # 아직 값이 빈 변수(리허설은 '값 담기'를 실제로 하지 않는다)는 빈칸 대신 ${이름} 그대로 보인다 - 예전엔
+                # 아직 값이 빈 변수(리허설은 '변수에 값 저장'을 실제로 하지 않는다)는 빈칸 대신 ${이름} 그대로 보인다 - 예전엔
                 # '" 출근 체크"'처럼 날짜 자리가 비어 날짜가 안 들어가는 줄 알았다(2026-11-08 처음 쓰는 사람 시험).
                 raw_text = action.get("text") or ""
                 pending = [n for n in dict.fromkeys(re.findall(r"\$\{([^{}]+)\}", raw_text))
@@ -12157,11 +13292,10 @@ class MacroEngine:
                     raw_text = raw_text.replace("${" + n + "}", "\x00" + n + "\x01")
                 preview = self._expand_placeholders(raw_text, allow_secrets=False).replace("\n", "⏎")
                 preview = preview.replace("\x00", "${").replace("\x01", "}")
-                if len(preview) > 30:
-                    preview = preview[:30] + "…"
+                preview = shown_text(preview)
                 base = f"📋 텍스트 붙여넣기: \"{preview}\"" if preview else "📋 텍스트 붙여넣기"
                 if pending:
-                    base += " (리허설: 실행 때 값이 들어갑니다)"
+                    base += " (리허설: 실행할 때 값을 입력합니다)"
         elif atype == "launch":
             import os as _os
             _p = action.get("path", "")
@@ -12173,7 +13307,7 @@ class MacroEngine:
                 _w = 0.0
             if _w > 0:
                 _t = action.get("wait_title") or ""
-                base += (f" → {'‘' + _t + '’ 창' if _t else '새 창'}이 뜰 때까지 최대 {_w:g}초 기다림"
+                base += (f" → {'‘' + _t + '’ 창' if _t else '새 창'}이 표시될 때까지 최대 {_w:g}초 대기"
                          f"(리허설은 켜지 않아 건너뜀)")
         elif atype == "browser":
             op_labels = self.BROWSER_OP_LABELS
@@ -12186,7 +13320,7 @@ class MacroEngine:
                 # 스크립트 실행에는 대상이 없다. 스크립트 글은 길고 무엇을 하는지 드러나지 않으므로
                 # 보이지 않고, 사용자가 붙인 이름 → 결과를 담을 변수 → "이름 없는 스크립트" 순으로 쓴다.
                 var_name = str(action.get("var_name") or "").strip()
-                where = name or (f'결과를 변수 "{var_name}"에 담는 스크립트' if var_name else "이름 없는 스크립트")
+                where = name or (f'결과를 변수 "{var_name}"에 저장하는 스크립트' if var_name else "이름 없는 스크립트")
                 name = None   # 이름을 이미 썼으니 끝에 " — 이름"을 또 붙이지 않는다
             base = f"🌐 브라우저 {op_labels.get(op, op)}: {where or ''}"
             # 브라우저는 남의 서버에 글을 올리거나 결제를 누를 수도 있다. 리허설이 그걸
@@ -12199,12 +13333,12 @@ class MacroEngine:
             title = 보여줄글자(action.get("title_pattern")).strip()
             process = 보여줄글자(action.get("process_name")).strip()
             wait = self._window_wait_seconds(action)
-            base = (f"⏳ ‘{title or process or '대상 미지정'}’ 창이 뜰 때까지 기다림 (최대 {wait:g}초) — "
-                    f"{self._rehearsal_window_now(title, process, wait, action.get('on_error'))} (리허설은 기다리지 않습니다)")
+            base = (f"⏳ ‘{title or process or '대상 미지정'}’ 창이 표시될 때까지 대기 (최대 {wait:g}초) — "
+                    f"{self._rehearsal_window_now(title, process, wait, action.get('on_error'))} (리허설은 대기하지 않습니다)")
         elif atype == "window_ctl":
             op_labels = {"minimize": "최소화", "maximize": "최대화", "restore": "복원",
-                         "focus": "맨 앞으로", "move": "위치·크기 옮기기"}
-            target_labels = {"foreground": "지금 맨 앞 창", "bound": "이 사이클에 연결된 창"}
+                         "focus": "맨 앞으로", "move": "위치·크기 변경"}
+            target_labels = {"foreground": "현재 맨 앞 창", "bound": "이 사이클에 연결된 창"}
             target = action.get("target") or "match"
             if target == "match":
                 parts = [p for p in (action.get("title_pattern"),
@@ -12213,7 +13347,7 @@ class MacroEngine:
             else:
                 described = target_labels.get(target, target)
             base = (f"🪟 창 {op_labels.get(action.get('op'), action.get('op') or '?')}:"
-                    f" {described} (리허설에서는 건드리지 않습니다)")
+                    f" {described} (리허설에서는 변경하지 않습니다)")
         elif atype == "process_ctl":
             op_labels = {"running": "실행 중인지 확인", "wait_exit": "끝날 때까지 대기",
                          "kill": "강제 종료"}
@@ -12225,7 +13359,7 @@ class MacroEngine:
                 # "실제로 하기 전에 확인하는 자리"라는 약속이 깨진다.
                 base += " (리허설에서는 종료하지 않습니다)"
             elif op == "wait_exit":
-                base += " (리허설에서는 기다리지 않습니다)"
+                base += " (리허설에서는 대기하지 않습니다)"
         elif atype == "screenshot":
             area_labels = {"screen": "화면 전체", "region": "지정한 영역",
                            "window": "연결된 창"}
@@ -12234,14 +13368,13 @@ class MacroEngine:
             base += " (리허설에서는 저장하지 않습니다)"
         elif atype == "notify":
             message = 보여줄글자(action.get("message"))
-            if len(message) > 40:
-                message = message[:40] + "…"
+            message = shown_text(message)
             base = f"🔔 알림: \"{message}\""
             if action.get("desktop"):
                 base += " [PC 화면]"
             # 리허설에서 진짜 Discord/Telegram 메시지가 날아가면 안 된다 - 트리거 알림과
             # 변수 정체 알림이 이미 지키고 있는 원칙과 같다.
-            base += " (리허설에서는 보내지 않습니다)"
+            base += " (리허설에서는 전송하지 않습니다)"
         elif atype == "file_op":
             import os as _os
             op_labels = self.FILE_OP_LABELS
@@ -12259,13 +13392,18 @@ class MacroEngine:
                 base += " (AI가 시작한 리허설에서는 읽지 않습니다)"     # _rehearsal_file_read - 사람이 누른 리허설만 읽는다
         elif atype == "run_command":
             command = 보여줄글자(action.get("command"))
-            if len(command) > 50:
-                command = command[:50] + "…"
-            shell = "PowerShell" if (action.get("shell") or "powershell") == "powershell" else "CMD"
+            command = shown_text(command)
+            shell = command_shells.LABELS.get(action.get("shell") or "powershell", "?")
             base = f"🖥 명령 실행 ({shell}): {command}"
             # 명령은 파일을 지우거나 메일을 보낼 수도 있다. 리허설이 그걸 진짜로 하면
             # "실제로 누르기 전에 확인하는" 자리라는 약속이 깨진다.
             base += " (리허설에서는 실행하지 않습니다)"
+        elif atype == "ai_task":
+            text = " ".join(보여줄글자(action.get("prompt")).split())
+            text = shown_text(text)
+            who = judgment.EXECUTOR_LABELS.get(action.get("provider"), "?")
+            # 글이 AI 회사로 나가고, AI가 폴더 안 파일을 고칠 수 있다 - 리허설은 보내지 않는다.
+            base = f"🤖 AI에게 작업 요청 ({who}): {text} (리허설에서는 전송하지 않습니다)"
         elif atype == "drag":
             if len(coords) >= 2:
                 base = f"🖐 드래그 ({int(coords[0][0])}, {int(coords[0][1])}) → ({int(coords[1][0])}, {int(coords[1][1])})"
@@ -12275,8 +13413,8 @@ class MacroEngine:
             kind_label = "화면 녹화 재생" if atype == "record" else "다중 클릭"
             base = f"🎬 {kind_label} ({len(coords)}개 포인트)"
         elif atype == "find_click":
-            cm = "찾은 것 전부" if action.get("click_mode") == "all" else "가장 일치 하나"
-            btn_map = {"left": "좌클릭", "right": "우클릭", "middle": "휠클릭"}
+            cm = "찾은 대상 전체" if action.get("click_mode") == "all" else "가장 일치하는 1개"
+            btn_map = {"left": "좌클릭", "right": "우클릭", "middle": "휠 클릭"}
             btn_kr = btn_map.get(action.get("click_button", "left"), "좌클릭")
             if action.get("target_type", "image") == "text":
                 txts = self._get_condition_texts(action)
@@ -12287,27 +13425,27 @@ class MacroEngine:
             if action.get("repeat_mode") == "duration":
                 base += f" [{action.get('repeat_duration', 10)}{action.get('repeat_duration_unit', 's')} 동안 반복]"
         elif atype == "capture_value":
-            source_labels = {"clipboard": "클립보드", "screen_text": "화면 글자(OCR)",
-                             "timestamp": "지금 시각", "literal": "직접 입력한 글자",
+            source_labels = {"clipboard": "클립보드", "screen_text": "화면 텍스트(OCR)",
+                             "timestamp": "현재 시각", "literal": "직접 입력한 텍스트",
                              "qr": "QR 코드", "barcode": "바코드"}
             source = source_labels.get(action.get("source"), action.get("source") or "?")
-            base = f"📥 값 담기: {source} → 변수 \"{action.get('var_name', '?')}\""
+            base = f"📥 변수에 값 저장: {source} → 변수 \"{action.get('var_name', '?')}\""
             # 리허설은 화면을 읽지 않으므로 변수 값이 실제로 바뀌지 않는다. 그 말을 안 하면
             # 뒤따르는 조건이 왜 리허설에서만 다르게 흐르는지 알 수 없다.
-            base += " (리허설에서는 값을 실제로 담지 않습니다)"
+            base += " (리허설에서는 값을 실제로 저장하지 않습니다)"
         elif atype == "text_edit":
-            op_labels = {"trim": "앞뒤 공백 없애기", "upper": "대문자로", "lower": "소문자로",
-                         "replace": "바꾸기", "extract": "정규식으로 뽑기",
-                         "number": "숫자만 뽑기", "substring": "잘라내기",
-                         "split": "나누기", "length": "글자 수", "count": "개수 세기"}
+            op_labels = {"trim": "앞뒤 공백 제거", "upper": "대문자로", "lower": "소문자로",
+                         "replace": "변경", "extract": "정규식으로 추출",
+                         "number": "숫자만 추출", "substring": "잘라내기",
+                         "split": "분리", "length": "글자 수", "count": "개수 세기"}
             op = op_labels.get(action.get("op"), action.get("op") or "?")
-            base = f"✂️ 글자 손질: {op} → 변수 \"{action.get('var_name', '?')}\""
-            # 재료가 대개 OCR로 담은 값인데 리허설은 화면을 읽지 않는다(값 담기 참고).
+            base = f"✂️ 텍스트 가공: {op} → 변수 \"{action.get('var_name', '?')}\""
+            # 재료가 대개 OCR로 담은 값인데 리허설은 화면을 읽지 않는다(변수에 값 저장 참고).
             # 그 상태로 실제 계산까지 해버리면 "찾는 것이 없습니다"가 뜨면서 멀쩡한
             # 매크로의 리허설이 실패한 것처럼 보인다.
-            base += " (리허설에서는 값을 실제로 바꾸지 않습니다)"
+            base += " (리허설에서는 값을 실제로 변경하지 않습니다)"
         elif atype == "close_window":
-            target_labels = {"foreground": "지금 맨 앞 창", "bound": "이 사이클에 연결된 창"}
+            target_labels = {"foreground": "현재 맨 앞 창", "bound": "이 사이클에 연결된 창"}
             target = action.get("target") or "match"
             if target == "match":
                 parts = [p for p in (보여줄글자(action.get("title_pattern")),
@@ -12318,7 +13456,7 @@ class MacroEngine:
             base = f"🪟 창 닫기: {described} (리허설에서는 닫지 않습니다)"
         elif atype == "ui_element":
             import ui_elements
-            verb = "값 넣기" if action.get("op") == "set_value" else "누르기"
+            verb = "값 입력" if action.get("op") == "set_value" else "누르기"
             base = f"🧩 앱 요소 {verb}: {ui_elements.describe(action)} (리허설에서는 찾거나 누르지 않습니다)"
         else:
             base = f"액션 실행 ({atype})"
@@ -12363,7 +13501,7 @@ class MacroEngine:
             base = f"🤖 AI 판단: {cond.get('agent_prompt') or '이 조건이 충족되었습니까?'}"
             fixed = self._fixed_judgment(cond)
             if fixed is not None and not fixed[2]:
-                base += f" (📌 굳힌 답: {judgment.answer_label(fixed[0], fixed[1], judgment.choices_of(cond))})"
+                base += f" (📌 고정한 답: {judgment.answer_label(fixed[0], fixed[1], judgment.choices_of(cond))})"
         elif c_type == "time":
             # 예전엔 '조건 (time)'처럼 영어 종류 이름이 그대로 나왔다(2026-11-08 처음 쓰는 사람 시험).
             when = f"{weekday_label(time_condition_weekdays(cond))} " if cond.get("time_mode") == "daily" else (
@@ -12381,7 +13519,7 @@ class MacroEngine:
     _REHEARSAL_WRITES_VARIABLE = ("var_name", "output_var", "exit_code_var")
 
     def _warn_rehearsal_stale_variable(self, cond, var_name):
-        """리허설이 건너뛴 단계의 결과 변수로 조건을 판단할 때 한 번 알린다(3차 점검 D12). 예전엔 화면 읽기·값 담기·
+        """리허설이 건너뛴 단계의 결과 변수로 조건을 판단할 때 한 번 알린다(3차 점검 D12). 예전엔 화면 읽기·변수에 값 저장·
         명령 같은 단계를 건너뛴 뒤 그 결과 변수의 **옛 값**으로 뒤 분기를 정하면서 아무 말이 없어, 리허설이 보여 준
         길이 실제 실행과 달랐다."""
         unfilled = getattr(self, "_rehearsal_unfilled", None)
@@ -12394,8 +13532,8 @@ class MacroEngine:
         found, value = self._runtime_lookup(var_name)
         shown = self.format_variable_value(value) if found else "없음"
         self._emit_dry_run(
-            "log", f"⚠️ 조건 '{cond.get('name') or ''}'은(는) 리허설이 건너뛴 액션이 채울 변수 '{var_name}'로 판단합니다 — "
-                   f"지금 값({shown})으로 정했을 뿐, 실제 실행에서는 다른 쪽으로 갈 수 있습니다")
+            "log", f"⚠️ 조건 '{cond.get('name') or ''}'은(는) 리허설에서 건너뛴 액션이 값을 저장하는 변수 '{var_name}'로 판단합니다 — "
+                   f"현재 값({shown})으로 정했을 뿐, 실제 실행에서는 결과가 다를 수 있습니다")
 
     def _rehearsal_window_now(self, title, process, wait, on_error):
         """리허설 기록용: 기다릴 창이 지금 있는지(보기만 한다 - 앞으로 가져오거나 옮기지 않는다)."""
@@ -12404,15 +13542,15 @@ class MacroEngine:
         try:
             count = len(window_utils.find_windows(title, process or None, exclude_pid=os.getpid()))
         except Exception:
-            return "지금 그 창이 있는지는 확인하지 못했습니다"
+            return "지정한 창이 있는지 확인하지 못했습니다"
         if count:
-            return "지금 그 창이 있습니다 — 실제 실행은 바로 넘어갑니다"
-        then = {"stop": "멈춥니다", "ask": "어떻게 할지 묻습니다"}.get(on_error, "실패로 남기고 계속합니다")
-        return f"지금은 그 창이 없습니다 — 실제 실행이면 {wait:g}초 기다린 뒤에도 없을 때 {then}"
+            return "현재 지정한 창이 있습니다 — 실제 실행에서는 바로 다음 액션을 실행합니다"
+        then = {"stop": "정지합니다", "ask": "어떻게 할지 확인합니다"}.get(on_error, "실패로 기록하고 계속합니다")
+        return f"현재 지정한 창이 없습니다 — 실제 실행이면 {wait:g}초 대기한 뒤에도 없을 때 {then}"
 
     # 리허설 설명 끝의 "실제로 담지/바꾸지 않습니다" - 리허설에서도 계산한 값이면 떼고 담은 값을 보인다.
-    _REHEARSAL_NOT_STORED_NOTES = (" (리허설에서는 값을 실제로 담지 않습니다)",
-                                   " (리허설에서는 값을 실제로 바꾸지 않습니다)")
+    _REHEARSAL_NOT_STORED_NOTES = (" (리허설에서는 값을 실제로 저장하지 않습니다)",
+                                   " (리허설에서는 값을 실제로 변경하지 않습니다)")
 
     def _rehearsal_knows_all(self, text):
         """글 안의 `${이름}`이 전부 지금 아는 값인가. 비밀, 리허설이 건너뛴 단계가 채울 변수, 없는 이름이 하나라도 있으면 False."""
@@ -12428,7 +13566,7 @@ class MacroEngine:
     def _rehearsal_pure_value(self, action):
         """리허설에서도 계산해 담을 수 있으면 (변수, 값), 아니면 None.
 
-        **바깥을 건드리지 않는 두 가지만**: 📥 값 담기의 '직접 입력한 글자'와, 재료가 모두 아는 값인 ✂️ 글자 손질.
+        **바깥을 건드리지 않는 두 가지만**: 📥 변수에 값 저장의 '직접 입력한 글자'와, 재료가 모두 아는 값인 ✂️ 텍스트 가공.
         화면·클립보드·파일·명령·네트워크를 읽는 출처는 여기 오지 않는다. 비밀(`${비밀:…}`·비밀 입력)이 섞였거나,
         리허설이 건너뛴 단계(화면 읽기 등)가 채울 변수를 쓰거나, 손질이 '찾는 것이 없음'·오류로 끝나면 None -
         예전처럼 담지 않고 넘어간다(OCR 값이 없는 리허설에서 손질이 실패한 것처럼 보이지 않게, 실패 기록도 남기지 않는다)."""
@@ -12438,7 +13576,7 @@ class MacroEngine:
             return self._rehearsal_file_read(action, var_name)
         if not var_name or atype not in ("capture_value", "text_edit"):
             return None
-        label = action.get("name") or ("값 담기" if atype == "capture_value" else "글자 손질")
+        label = action.get("name") or ("변수에 값 저장" if atype == "capture_value" else "텍스트 가공")
         if atype == "capture_value":
             if action.get("source") != "literal":
                 return None
@@ -12473,7 +13611,7 @@ class MacroEngine:
                 or getattr(self, "rehearsal_origin", "agent") != "human"
                 or not self._rehearsal_knows_all(action.get("path"))):
             return None
-        label = action.get("name") or "파일 작업"
+        label = action.get("name") or "파일·폴더 작업"
         try:
             raw = self._expand_placeholders(action.get("path") or "", label=label, allow_secrets=False).strip()
             path = self.resolve_user_path(raw) if raw else ""
@@ -12483,12 +13621,11 @@ class MacroEngine:
         except Exception:
             return None      # 없는 파일 등 - 실제 실행의 실패 처리(계속/정지/묻기)는 리허설이 흉내 내지 않는다
 
-    def _rehearsal_computed_label(self, label, var_name, why="바깥을 건드리지 않는 값이라 리허설에서도 담습니다"):
+    def _rehearsal_computed_label(self, label, var_name, why="바깥을 변경하지 않는 값이라 리허설에서도 저장합니다"):
         for note in self._REHEARSAL_NOT_STORED_NOTES:
             label = label.replace(note, "")
         shown = self.format_variable_value(self.variables.get(var_name)).replace("\n", ", ").rstrip(", ")
-        if len(shown) > 60:
-            shown = shown[:60] + "…"
+        shown = shown_text(shown)
         return f"{label} = \"{shown}\" ({why})"
 
     def _dry_run_simulate_action(self, action):
@@ -12507,7 +13644,7 @@ class MacroEngine:
             self._rehearsal_launched = True
         computed = self._rehearsal_pure_value(action)
         if computed is not None:
-            # 직접 적은 글자·이미 아는 값의 글자 손질은 화면·클립보드·파일을 건드리지 않는 계산이라 리허설에서도 담는다 -
+            # 직접 적은 글자·이미 아는 값의 텍스트 가공은 화면·클립보드·파일을 건드리지 않는 계산이라 리허설에서도 담는다 -
             # 뒤의 '목록마다 반복'이 실제 항목 수만큼 돈다(처음 쓰는 사람 시험 9차: "한 바퀴만"이라 4바퀴를 확인 못 함).
             # 리허설이 끝나면 시작 전 값으로 돌아간다(_restore_dry_run_variables).
             var_name, value = computed
@@ -12573,7 +13710,7 @@ class MacroEngine:
                     return ""
                 text = f"{wait:g}초"
             else:
-                text = "바퀴마다 달라지는 시간"
+                text = "회차마다 달라지는 시간"
         except (TypeError, ValueError, OverflowError):
             return ""
         self._dry_run_note_waits_skipped()
@@ -12582,7 +13719,7 @@ class MacroEngine:
     def _dry_run_note_waits_skipped(self):
         if not self.__dict__.get("_rehearsal_wait_noted"):
             self._rehearsal_wait_noted = True
-            self._emit_dry_run("log", "⏱ 뒤에 N초 대기는 그 줄이 끝난 뒤 쉬는 시간입니다(새로 만든 줄은 기본 1초 — 바꾸려면 세부 편집 → 사이클 관리에서 그 액션의 '실행 후 대기'). 리허설에서는 기다리지 않고 바로 넘어갑니다(실제 실행에서는 그만큼 기다립니다)")
+            self._emit_dry_run("log", "⏱ 뒤에 N초 대기는 액션을 실행한 뒤 대기하는 시간입니다(새 액션은 기본 1초 — 변경하려면 세부 편집 → 사이클 관리에서 그 액션의 '실행 후 대기'). 리허설에서는 대기하지 않고 바로 진행합니다(실제 실행에서는 그만큼 대기합니다)")
 
     # 웹 단계를 실제로 실행하는 브라우저의 이름(사용자에게 보이는 말).
     _REAL_BROWSER_NAMES = {"app": "RUNNIVE 브라우저", "managed": "RUNNIVE가 여는 Edge 창", "cdp": "디버깅 브라우저"}
@@ -12618,7 +13755,7 @@ class MacroEngine:
         if backend not in self._REAL_BROWSER_NAMES:
             return None, f"알 수 없는 브라우저 방식입니다: {backend}"
         if getattr(self, "app_browser", None) is None:
-            return None, "이 실행에서는 RUNNIVE 브라우저를 쓸 수 없습니다"
+            return None, "이 실행에서는 RUNNIVE 브라우저를 사용할 수 없습니다"
         if backend == "app":
             return action, None
         if not self.rehearsal_web_in_app:
@@ -12676,7 +13813,7 @@ class MacroEngine:
         mode = self.rehearsal_browser_mode if self.rehearsal_browser_mode in ("read_only", "all") else "read_only"
         if op == "wait_download" and mode != "all":
             self._emit_browser_rehearsal("skipped", label, actual=actual, target=target,
-                                         detail="리허설은 받기 단추를 실제로 누르지 않아 받을 파일이 없습니다 - 실제 실행에서 기다립니다")
+                                         detail="리허설은 받기 버튼을 실제로 누르지 않아 받을 파일이 없습니다 - 실제 실행에서 대기합니다")
             return
         if mode == "all" or op in READ_ONLY_OPS:
             try:
@@ -12686,7 +13823,7 @@ class MacroEngine:
                 if self._last_browser_error:
                     self._emit_browser_rehearsal(
                         "failed", label, actual=actual, target=target, detail=self._rehearsal_error_text(),
-                        hint=f"{hint} · '실패하면 매크로 정지' 액션이라 리허설도 여기서 멈춥니다")
+                        hint=f"{hint} · '실패하면 매크로 정지' 액션이라 리허설도 여기서 정지합니다")
                 raise
             if not self.is_running:
                 return   # F10 등으로 멈췄다 - 실패가 아니다
@@ -12701,7 +13838,7 @@ class MacroEngine:
             if var_name and op in self.BROWSER_OPS_RETURN_VALUE:
                 self._remember_dry_run_variable_output(var_name)
                 shown = str(self.variables.get(var_name, ""))
-                shown = shown if len(shown) <= 60 else shown[:60] + "…"
+                shown = shown_text(shown)
                 self._emit_dry_run("log", f"📥 {var_name} = {shown}")
             return
 
@@ -12770,7 +13907,7 @@ class MacroEngine:
         if network:
             return f"페이지를 열지 못했습니다 ({network.group(1)})"
         first = re.sub(r"^\w+(\.\w+)+: ", "", text.splitlines()[0] if text else "").strip()
-        return (first[:160] + "…") if len(first) > 160 else (first or "알 수 없는 오류가 났습니다")
+        return shown_text(first) or "알 수 없는 오류가 났습니다"
 
     _NOT_IN_REHEARSAL = " (리허설에서는 실행하지 않습니다)"
 
@@ -12786,14 +13923,14 @@ class MacroEngine:
         self.dry_run_answer = None
         # 전체 반복의 둘째 바퀴부터는 같은 질문이 또 나온다 - 되풀이인지 몰랐다(2026-11-09 처음 쓰는 사람 시험 r3a#34).
         lap = getattr(self, "current_global_run_count", 0) or 0
-        prefix = f"[전체 반복 {lap + 1}바퀴째] " if isinstance(lap, int) and lap > 0 else ""
+        prefix = f"[전체 반복 {lap + 1}회차] " if isinstance(lap, int) and lap > 0 else ""
         round_now = getattr(self, "_dry_run_last_round", "")
         if round_now:
             prefix += f"[{round_now}] "
         if not note and cond.get("cond_type") == "time":
             # '예 (맞다고 가정)'이 시각에는 무슨 뜻인지 바로 안 들어왔고, 무한 반복이라 끝나지 않아 당황했다(2026-11-22 12차 b).
-            note = ("예 = 그 시각이 됐다고 치고 다음으로 갑니다 · 아니오 = 아직 그 시각이 아니라고 칩니다."
-                    + (" 한 바퀴를 다 봤으면 ■ 정지로 끝내세요." if prefix else ""))
+            note = ("예 = 지정한 시각이 됐다고 가정하고 다음으로 진행합니다 · 아니오 = 아직 지정한 시각이 아니라고 가정합니다."
+                    + (" 한 회차를 모두 확인했으면 ■ 정지를 누르세요." if prefix else ""))
         self._emit_dry_run("question", prefix + self._describe_condition_for_dry_run(cond) + (f"\n{note}" if note else ""))
         while self.dry_run_answer is None and self.is_running and self.dry_run:
             time.sleep(0.1)
@@ -12810,7 +13947,7 @@ class MacroEngine:
         self.variables[into] = judgment.stored_value(output, value)
         self._mark_variable_changed(into)
         self._remember_dry_run_variable_output(into)
-        self._emit_dry_run("log", f"📌 굳힌 답: ${{{into}}} ← {judgment.answer_label(output, value)}")
+        self._emit_dry_run("log", f"📌 고정한 답: ${{{into}}} ← {judgment.answer_label(output, value)}")
 
     def _dry_run_judgment_value(self, cond):
         """리허설에서 숫자·글자·고르기 판단을 '답했다'고 가정할 때, 답을 담는 변수에 그럴듯한 값을 넣는다.
@@ -12846,12 +13983,12 @@ class MacroEngine:
         if cond.get("cond_type") == "variable":
             var_name = str(cond.get("var_name") or "")
             if var_name and var_name in (getattr(self, "_rehearsal_unfilled", None) or ()):
-                # 이 변수는 리허설이 실제로 하지 않은 단계(화면 읽기·값 담기·파일 세기·명령)가 채운다. 예전엔 옛 값으로
+                # 이 변수는 리허설이 실제로 하지 않은 단계(화면 읽기·변수에 값 저장·파일 세기·명령)가 채운다. 예전엔 옛 값으로
                 # 혼자 한쪽 길을 골라, '파일이 있는 날'을 리허설로 볼 방법이 없었다(r3a#34). 이미지·글자 조건처럼 묻는다.
                 found, value = self._runtime_lookup(var_name)
                 shown = self.format_variable_value(value) if found else "없음"
                 detected = self._dry_run_ask_condition(
-                    cond, note=f"변수 '{var_name}'은(는) 리허설이 건너뛴 액션이 채웁니다(지금 값: {shown}). "
+                    cond, note=f"변수 '{var_name}'은(는) 리허설이 건너뛴 액션이 채웁니다(현재 값: {shown}). "
                                f"실제 실행에서 이 조건이 맞는다고 가정할까요?")
                 if detected is None:
                     return
@@ -12861,7 +13998,7 @@ class MacroEngine:
             # 📌 굳힌 답은 리허설에서도 묻지 않고 그 답으로 간다 - 실제 실행과 같은 길을 보여 준다.
             output, value, problem = fixed
             if problem:
-                self._emit_dry_run("log", f"⚠️ {problem} (실제 실행이면 여기서 멈춥니다)")
+                self._emit_dry_run("log", f"⚠️ {problem} (실제 실행이면 여기서 정지합니다)")
                 self.is_running = False
                 return
             detected = bool(value) if output.get("type", "boolean") == "boolean" else True
@@ -12874,11 +14011,11 @@ class MacroEngine:
             if cond.get("cond_type") == "time":    # 시간 조건은 _dry_run_ask_condition이 따로 말한다
                 hint = ""
             elif cfg.get("check_once"):
-                hint = "지금 한 번 확인합니다 — 예 = 맞는다고 칩니다 · 아니오 = 아니라고 칩니다."
+                hint = "지금 한 번 확인합니다 — 예 = 맞는다고 가정합니다 · 아니오 = 아니라고 가정합니다."
             elif wait > 0:
                 unit = {"ms": "밀리초", "s": "초", "m": "분", "h": "시간"}.get(cfg.get("timeout_unit") or "s", "초")
-                hint = (f"최대 {wait:g}{unit} 기다리는 줄입니다 — 예 = 그 안에 맞았다고 칩니다 · "
-                        f"아니오 = 끝까지({wait:g}{unit}) 안 맞았다고 칩니다(시간이 지나면 할 일로).")
+                hint = (f"최대 {wait:g}{unit} 대기하는 항목입니다 — 예 = 시간 안에 조건이 맞았다고 가정합니다 · "
+                        f"아니오 = 끝까지({wait:g}{unit}) 맞지 않았다고 가정합니다(시간이 지나면 실행할 동작으로).")
             else:
                 hint = ""
             detected = self._dry_run_ask_condition(cond, note=hint)
@@ -12951,7 +14088,8 @@ class MacroEngine:
 
         return "-".join(str(value) for value in order), mode, loop_val
 
-    def _apply_trigger_directive(self, cfg, directive, seq_tasks_key="sequence_tasks", after_seq_key="after_sequence"):
+    def _apply_trigger_directive(self, cfg, directive, seq_tasks_key="sequence_tasks", after_seq_key="after_sequence",
+                                 by_timeout=False):
         """Shared after_trigger/not_detected_action handling for cycle-internal trigger blocks
         (_execute_trigger_block). Mirrors _check_and_handle_trigger's option set (resume/stop/
         restart/change_order/variable_edit/sequence) so cycle-internal triggers and global
@@ -12974,13 +14112,15 @@ class MacroEngine:
             # 무엇을 할지는 알 수 없으니 예전처럼 "계속 진행"으로 두되, 말은 한다 -
             # 형제인 반복 방식과 대기 방식이 이미 그렇게 하고 있다.
             self._warn_step(
-                f"트리거 동작 '{directive}'을(를) 알 수 없어 그냥 계속 진행합니다"
-                f" (쓸 수 있는 값: {', '.join(TRIGGER_DIRECTIVES_WITH_SKIP)})",
+                f"트리거 동작 '{directive}'을(를) 알 수 없어 무시하고 계속 진행합니다"
+                f" (사용할 수 있는 값: {', '.join(TRIGGER_DIRECTIVES_WITH_SKIP)})",
                 ValueError(bad_value_note(directive)),
                 once_key=f"trigger_directive:{directive!r}")
             return
 
         if directive == "stop":
+            if not by_timeout:
+                self.stop_note = ""     # 앞에서 '시간이 지나 이 사이클까지 하고 정지'를 정했어도 실제로 멈춘 까닭은 이것이다
             self.is_running = False
             raise MacroTriggerException()
         elif directive == "restart":
@@ -12998,7 +14138,7 @@ class MacroEngine:
                 # 전체 실행의 대기 트리거나 사이클 사이에 걸린 배경 트리거 - 끊을 사이클이 없다.
                 # 더 센 효과(매크로 정지)로 바꾸지 않고 건너뛴다. 새로 저장하는 것은 화면·서버가 막는다.
                 self._warn_step(
-                    "'현재 사이클 중단': 지금 돌고 있는 사이클이 없어 이 효과를 건너뜁니다",
+                    "'이 사이클 중단': 지금 실행 중인 사이클이 없어 이 효과를 건너뜁니다",
                     ValueError("전체 실행의 대기 트리거나 사이클 사이에서 걸렸습니다"),
                     once_key="break_cycle_no_active_cycle")
                 return
@@ -13017,12 +14157,41 @@ class MacroEngine:
                 if self._active_cycle_depth > 0:
                     raise CycleBreakException()
                 self._warn_step(
-                    "'이 사이클 빠져나가기': 지금 돌고 있는 사이클이 없어 이 효과를 건너뜁니다",
+                    "'이 사이클 중단': 지금 실행 중인 사이클이 없어 이 효과를 건너뜁니다",
                     ValueError("전체 실행의 트리거에서 걸렸습니다"), once_key="after_seq_break_no_cycle")
             # "resume" -> fall through, nothing more to do
         elif directive == "variable_edit":
             self._apply_var_edit(cfg)
         # "resume"/"skip" -> fall through, nothing to do
+
+    STOP_BY_TIMEOUT = "대기 시간 초과"
+    stop_note = ""                      # 실행을 시작하지 않은 엔진에서도 읽는다(start_macro가 실행마다 비운다)
+
+    def _apply_timeout_directive(self, cond, cfg, trigger_mode, timeout,
+                                 seq_tasks_key="sequence_tasks", after_seq_key="after_sequence"):
+        """조건을 기다리다 시간이 지났다: 정해 둔 동작을 하고, 넘어갔거나 정지했으면 그 사실을 남긴다.
+
+        예전엔 '시간이 지나면 정지'로 200행 중 40행에서 멈춘 실행도 '끝까지 실행됨'으로 적히고 알림이 없었다. 일부러
+        그렇게 끝나게 짠 매크로도 있으므로 실패로 적지는 않는다 - 무엇을 얼마나 기다리다 정지했는지만 적는다.
+        기다리지 않고 한 번만 확인하는 조건 분기와 AI 판단의 '아니오'는 정해 둔 갈래를 고른 것이라 여기로 오지 않는다."""
+        then = cfg.get("not_detected_action", "skip")
+        name = (cond or {}).get("name") or "조건"
+        if then == "skip":
+            self._note_run_issue(
+                "skip", "wait_timeout",
+                f"'{name}'을(를) {timeout:g}초 대기했지만 "
+                f"{'사라지지' if trigger_mode == 'disappear' else '나타나지'} 않아 넘어갔습니다",
+                action=cfg)
+            return
+        if then in ("stop", "stop_after_action", "stop_after_cycle") or (
+                then == "sequence" and cfg.get(after_seq_key, "resume") == "stop"):
+            self.stop_note = f"'{name}' 조건을 {timeout:g}초 기다리다 시간이 지나 정지했습니다"
+        try:
+            self._apply_trigger_directive(cfg, then, seq_tasks_key=seq_tasks_key, after_seq_key=after_seq_key,
+                                          by_timeout=True)
+        except (RestartException, ChangeOrderException, CycleBreakException):
+            self.stop_note = ""         # 이어서 실행할 작업 안의 다른 트리거가 길을 바꿔 정지하지 않는다
+            raise
 
     def _execute_trigger_block(self, trigger_act):
         raw_idx = trigger_act.get("cond_index")
@@ -13101,24 +14270,15 @@ class MacroEngine:
                     break
 
                 if timeout > 0 and (self._now() - start_time) >= timeout:
-                    nd_action = trigger_act.get("not_detected_action", "skip")
-                    if nd_action == "skip":
-                        self._note_run_issue(
-                            "skip", "wait_timeout",
-                            f"'{(cond or {}).get('name') or '조건'}'을(를) {timeout:g}초 기다렸지만 "
-                            f"{'사라지지' if trigger_mode == 'disappear' else '나타나지'} 않아 넘어갔습니다",
-                            action=trigger_act)
-                        break
-                    self._apply_trigger_directive(
-                        trigger_act, nd_action,
-                        seq_tasks_key="nd_sequence_tasks", after_seq_key="nd_after_sequence"
-                    )
+                    self._apply_timeout_directive(
+                        cond, trigger_act, trigger_mode, timeout,
+                        seq_tasks_key="nd_sequence_tasks", after_seq_key="nd_after_sequence")
                     break
 
                 self._wait_poll_sleep(cond, boost)
 
     def _run_check_once_branch(self, cond, trigger_act):
-        """🔀 갈림길 - 기다리지 않고 **지금 한 번만** 확인해, 맞으면 '맞으면' 동작, 아니면 '아니면' 동작(2026-11-08 처음 쓰는
+        """🔀 조건 분기 - 기다리지 않고 **지금 한 번만** 확인해, 맞으면 '맞으면' 동작, 아니면 '아니면' 동작(2026-11-08 처음 쓰는
         사람 시험: '링크가 있으면 누르고, 없으면 알림'을 만들려고 짧은 대기·시간 초과·트리거 두 개를 엮어야 했다).
         '사라질 때' 조건은 지금 안 보이면 맞은 것이다. AI 판단 조건은 묻는 시간이 있어 기다리는 트리거로 돈다.
         리허설은 원래도 한 번 묻고 갈라진다(_dry_run_check_trigger)."""
@@ -13154,18 +14314,18 @@ class MacroEngine:
             count = None
         wait = float(BIND_WINDOW_WAIT_SECONDS or 0)
         if count is None:
-            now = "지금 그 창이 있는지는 확인하지 못했습니다"
+            now = "지정한 창이 있는지 확인하지 못했습니다"
         elif count == 0 and getattr(self, "_rehearsal_launched", False):
             # 앞 줄에서 프로그램을 여는 매크로면 리허설에선 창이 없는 게 당연하다 - 경고처럼 읽혔다(2026-11-23 18차 b).
             now = (f"✅ 앞에서 프로그램을 여니 실제 실행에서는 그때 생깁니다(지금은 리허설이라 열지 않아 없음 — "
-                   f"실제로 {wait:g}초 기다려도 안 뜨면 정지)")
+                   f"실제로 {wait:g}초 대기해도 표시되지 않으면 정지)")
         elif count == 0:
-            now = f"⚠️ 지금은 그 창이 없습니다 — 실제 실행이면 {wait:g}초 기다린 뒤에도 없을 때 정지합니다"
+            now = f"⚠️ 현재 지정한 창이 없습니다 — 실제 실행이면 {wait:g}초 대기한 뒤에도 없을 때 정지합니다"
         elif count == 1:
-            now = "지금 그 창이 있습니다"
+            now = "현재 지정한 창이 있습니다"
         else:
-            now = f"지금 맞는 창이 {count}개입니다 — 실제 실행은 맨 앞 창을 쓰고 알립니다"
-        self._emit_dry_run("log", f"🪟 사이클 '{cycle.get('name', '')}': '{title}' 창 안에서 실행 — {now} (리허설은 창을 건드리지 않습니다)")
+            now = f"지금 맞는 창이 {count}개입니다 — 실제 실행은 맨 앞 창을 사용하고 알립니다"
+        self._emit_dry_run("log", f"🪟 사이클 '{cycle.get('name', '')}': '{title}' 창 안에서 실행 — {now} (리허설은 창을 변경하지 않습니다)")
 
     def _wait_for_bound_window(self, wb):
         """묶은 창이 아직 없으면 **잠깐 기다린다**(최대 BIND_WINDOW_WAIT_SECONDS초). 앞 사이클에서 프로그램을
@@ -13176,7 +14336,7 @@ class MacroEngine:
         if wait <= 0:
             return []
         if self.update_status:
-            self.update_status(f"🪟 '{wb.get('title_pattern', '')}' 창이 뜨기를 기다립니다(최대 {wait:g}초)")
+            self.update_status(f"🪟 '{wb.get('title_pattern', '')}' 창이 표시되기를 기다립니다(최대 {wait:g}초)")
         # 일시정지한 동안은 세지 않는다(_now) - 예전엔 창이 뜨길 기다리다 멈췄다 재개하면 남은 시간을 버리고 멈췄다.
         deadline = self._now() + wait
         while self.is_running and self._now() < deadline:
@@ -13212,8 +14372,8 @@ class MacroEngine:
             key = (item.get("name") or id(item), captured, now)
             if key not in once:
                 once.add(key)
-                self.update_status(f"🖼 '{item.get('name') or '그림'}'은(는) 화면 배율 {captured:g}%에서 잡은 그림입니다 — "
-                                   f"지금 화면({now}%)에 맞춰 크기를 바꿔 찾습니다")
+                self.update_status(f"🖼 '{item.get('name') or '이미지'}'은(는) 화면 배율 {captured:g}%에서 캡처한 이미지입니다 — "
+                                   f"현재 화면({now}%)에 맞춰 크기를 변경해 찾습니다")
         return resized
 
     @staticmethod
@@ -13243,8 +14403,8 @@ class MacroEngine:
         except Exception:
             return
         if diffs:
-            self.update_status(f"🎨 '{item.get('name') or '그림'}': " + ", ".join(diffs)
-                               + " — 모양이 달라 못 찾을 수 있습니다. 그 설정을 맞추거나 지금 화면에서 그림을 다시 잡으세요")
+            self.update_status(f"🎨 '{item.get('name') or '이미지'}': " + ", ".join(diffs)
+                               + " — 모양이 달라 찾지 못할 수 있습니다. 그 설정을 맞추거나 현재 화면에서 이미지를 다시 캡처하세요")
 
     def _note_layout_change(self, action):
         """녹화한 자판과 지금 맨 앞 창의 자판이 다르면 실행마다 한 번 알린다. 키 이름만 저장하므로 일본어 자판에서 녹화한
@@ -13259,13 +14419,38 @@ class MacroEngine:
         noted.add((then, now))
         names = window_utils.LAYOUT_NAMES
         self.update_status(f"⌨️ '{action.get('name') or '녹화'}'은(는) {names.get(then, then)} 자판에서 녹화했습니다"
-                           f"(지금은 {names.get(now, now)}) - 기호 키가 다른 글자로 들어갈 수 있습니다. "
-                           "글자를 넣는 부분은 ⌨️ 텍스트 입력(붙여넣기)으로 바꾸면 자판과 상관없습니다.")
+                           f"(지금은 {names.get(now, now)}) - 기호 키가 다른 텍스트로 입력될 수 있습니다. "
+                           "텍스트를 입력하는 부분은 ⌨️ 텍스트 입력(붙여넣기)으로 변경하면 자판과 상관없습니다.")
+
+    def _switch_ime(self, hwnd, hangul):
+        """맨 앞 창의 한/영을 바꾼다 → 바뀌었으면 True. 사람처럼 **한/영 키를 눌러서** 바꾼다.
+
+        입력기에 보내는 명령(set_ime_hangul)은 새로 연 창에서 '바뀌었다'고 답하고도 영문으로 들어갔다(2026-12-26 실측:
+        명령 0/3, 한/영 키 3/3). 명령은 키가 듣지 않을 때만 쓴다."""
+        for _ in range(2):      # 글자 칸이 막 앞에 나오던 중이면 거꾸로 바뀔 수 있다 - 그때는 한 번 더 누르면 돌아온다
+            self._guard_bound_input()
+            note_injected_keys("hangul")
+            self._send_input(window_utils.tap_hangul_key)
+            end = time.monotonic() + self.IME_SWITCH_WAIT
+            while time.monotonic() < end:
+                if window_utils.ime_hangul(hwnd) == hangul:
+                    return True
+                time.sleep(0.01)
+        return window_utils.set_ime_hangul(hwnd, hangul)
+
+    IME_SWITCH_WAIT = 0.4       # 초. 보통 0.01초면 바뀐다
 
     def _match_recorded_ime(self, action):
         """녹화할 때의 한/영 상태로 맨 앞 창을 맞춘다(3차 점검 F4). 녹화한 'abc'가 한글 모드 창에서 'ㅁㅠㅊ'로
         들어가거나, 녹화한 한/영 키가 시작 상태에 따라 거꾸로 뒤집히던 것을 막는다. 상태를 모르면(옛 녹화·한국어
         자판이 아님) 아무것도 하지 않는다."""
+        caps = action.get("caps_lock")
+        if isinstance(caps, bool) and not self.dry_run and window_utils.caps_lock_on() == (not caps):
+            # 켜 둔 채 녹화한 'BCD'가 'bcd'로, 꺼 두고 녹화한 비밀번호가 대문자로 들어가던 것(2026-12-26).
+            note_injected_keys("caps lock")
+            self._send_input(keyboard.press_and_release, "caps lock")
+            if self.update_status:
+                self.update_status("⌨ Caps Lock을 녹화할 때처럼 켰습니다" if caps else "⌨ Caps Lock을 녹화할 때처럼 껐습니다")
         wanted = action.get("ime_hangul")
         if not isinstance(wanted, bool) or self.dry_run:
             return
@@ -13279,13 +14464,13 @@ class MacroEngine:
             window_utils.set_ime_hangul(hwnd, wanted)
             return
         이름 = "한글" if wanted else "영문"
-        if window_utils.set_ime_hangul(hwnd, wanted):
+        if self._switch_ime(hwnd, wanted):
             if self.update_status:
                 self.update_status(f"⌨ 한/영을 녹화할 때처럼 '{이름}'으로 맞췄습니다")
         else:
             self._warn_step(
-                f"⌨ 한/영을 녹화할 때처럼 '{이름}'으로 맞추지 못했습니다 — 글자가 다르게 들어갈 수 있습니다"
-                f"(예: abc → ㅁㅠㅊ). 대상 창의 한/영을 직접 맞춘 뒤 다시 실행하세요",
+                f"⌨ 한/영을 녹화할 때처럼 '{이름}'으로 맞추지 못했습니다 — 텍스트가 다르게 입력될 수 있습니다"
+                f"(예: abc → ㅁㅠㅊ). 대상 창의 한/영을 직접 변경한 뒤 다시 실행하세요",
                 RuntimeError(이름), once_key="ime_match_failed")
 
     def _bind_cycle_window(self, cycle):
@@ -13315,6 +14500,8 @@ class MacroEngine:
         맞는창 = windows_matching_binding(wb)
         if not 맞는창 and self.is_running:
             맞는창 = self._wait_for_bound_window(wb)
+            if not 맞는창 and not self.is_running:
+                raise MacroTriggerException()      # 기다리는 동안 사용자가 정지했다. 실패가 아니다.
         # 같은 제목의 창이 여럿이면 이번 실행에서 ▶️ 프로그램 실행이 방금 띄운 창을 먼저 쓴다(가장 최근 것부터) - 그 창이면 묻지 않는다.
         if len(맞는창) > 1:
             for hwnd in reversed(self.__dict__.get("_launched_hwnds") or []):
@@ -13325,7 +14512,7 @@ class MacroEngine:
         말 = ambiguous_window_note(wb, 맞는창, "움직일지")
         if 말:
             self._warn_step(
-                말 + " 지금은 맨 앞 창을 씁니다 — 실행할 때마다 달라질 수 있습니다",
+                말 + " 지금은 맨 앞 창을 사용합니다 — 실행할 때마다 달라질 수 있습니다",
                 LookupError(wb.get("title_pattern", "")),
                 once_key="bind_ambiguous:%s:%d" % (wb.get("title_pattern", ""), len(맞는창)))
         info = 맞는창[0] if 맞는창 else None
@@ -13347,20 +14534,20 @@ class MacroEngine:
                           if getattr(self, "rehearsal_origin", "agent") == "human" else [])
             except Exception:
                 비슷한 = []
-            비슷한말 = (" 지금 열린 비슷한 창: " + ", ".join(f"'{t}'" for t in 비슷한) + ".") if 비슷한 else ""
+            비슷한말 = (" 현재 열린 비슷한 창: " + ", ".join(f"'{t}'" for t in 비슷한) + ".") if 비슷한 else ""
             if self.update_status:
                 self.update_status(
                     f"⚠️ '창 안에서' 창 '{제목}'을(를) {waited}찾지 못해 정지합니다{f'(사이클 {사이클})' if 사이클 else ''}.{비슷한말} "
-                    f"창 제목이 맞는지 확인하세요 — 제목에 들어 있는 낱말만 적어도 됩니다(예: 파일 이름만), 다른 언어 Windows면 "
-                    f"'메모장|Notepad'처럼 후보를 이어 적을 수 있습니다.")
+                    f"창 제목이 맞는지 확인하세요 — 제목에 포함된 단어만 입력해도 됩니다(예: 파일 이름만), 다른 언어 Windows면 "
+                    f"'메모장|Notepad'처럼 후보를 이어서 적을 수 있습니다.")
             # 실패로 남긴다(바로 아래 '복원 실패'와 같다). 남기지 않으면 실행 기록이 '완료'가 되어,
             # 화면에서도 AI 실행 결과에서도 아무것도 누르지 않은 실행이 성공으로 보인다(실측: 4.3 실물 확인).
             self._record_failure(
                 "window_not_found",
                 f"'창 안에서' 창 '{제목}'을(를) {waited}찾지 못했습니다.{비슷한말}",
-                detail=("이 사이클은 정한 창 안에서만 누르고 입력합니다 - 그 창이 열려 있어야 시작합니다. 대상 프로그램을 열거나, "
-                        "사이클 🔧 속성의 '창 안에서' 창 제목을 고치세요(제목에 들어 있는 낱말만 적어도 됩니다)."),
-                outcome="매크로 정지")
+                detail=("이 사이클은 지정한 창 안에서만 클릭하고 입력합니다 - 지정한 창이 열려 있어야 시작합니다. 대상 프로그램을 열거나, "
+                        "사이클 🔧 속성의 '창 안에서' 창 제목을 수정하세요(제목에 포함된 단어만 입력해도 됩니다)."),
+                outcome="매크로 정지", mark=[제목])
             raise MacroTriggerException()
 
         if window_utils.is_minimized(info["hwnd"]):
@@ -13376,13 +14563,13 @@ class MacroEngine:
                 if self.update_status:
                     self.update_status(
                         f"⚠️ '창 안에서' 창이 최소화된 채로 복원되지 않았습니다: "
-                        f"'{wb.get('title_pattern', '')}'. 그 창을 직접 열어 둔 뒤 "
+                        f"'{wb.get('title_pattern', '')}'. 대상 창을 직접 연 뒤 "
                         f"다시 실행해 주세요. 정지합니다.")
                 self._record_failure(
                     "window_restore_failed",
                     f"'창 안에서' 창을 복원하지 못했습니다: '{wb.get('title_pattern', '')}'.",
                     detail="최소화 상태에서는 창 안의 좌표를 계산할 수 없습니다.",
-                    outcome="매크로 정지")
+                    outcome="매크로 정지", mark=[wb.get("title_pattern")])
                 raise MacroTriggerException()
 
         if wb.get("align_enabled"):
@@ -13402,7 +14589,7 @@ class MacroEngine:
                 self._log_and_notify(
                     f"‘창 안에서’의 자동 정렬이 실패했습니다: "
                     f"'{wb.get('title_pattern', '')}' — 창이 지정한 위치·크기로 "
-                    f"옮겨지지 않았습니다. 창 안의 좌표가 어긋날 수 있습니다",
+                    f"이동하지 않았습니다. 창 안의 좌표가 어긋날 수 있습니다",
                     RuntimeError(str(wb.get("title_pattern", ""))),
                     once_key="bind_align_failed:%s" % wb.get("title_pattern", ""))
                 self._record_failure(
@@ -13411,7 +14598,7 @@ class MacroEngine:
                     detail="지정: %s,%s %sx%s" % (
                         wb.get("align_x", 0), wb.get("align_y", 0),
                         wb.get("align_width", 1280), wb.get("align_height", 720)),
-                    outcome="계속 진행(창 안의 좌표가 어긋날 수 있음)")
+                    outcome="계속 진행(창 안의 좌표가 어긋날 수 있음)", mark=[wb.get("title_pattern")])
 
         rect = window_utils.get_client_rect_on_screen(info["hwnd"])
         if not rect:
@@ -13422,8 +14609,8 @@ class MacroEngine:
             self._record_failure(
                 "window_rect_unavailable",
                 f"'창 안에서' 창의 위치를 읽을 수 없습니다: '{wb.get('title_pattern', '')}'. 정지합니다.",
-                detail="창이 방금 닫혔거나 위치를 알려 주지 않는 창일 수 있습니다. 대상 프로그램을 다시 연 뒤 실행하세요.",
-                outcome="매크로 정지")
+                detail="창이 방금 닫혔거나 위치를 확인할 수 없는 창일 수 있습니다. 대상 프로그램을 다시 연 뒤 실행하세요.",
+                outcome="매크로 정지", mark=[wb.get("title_pattern")])
             raise MacroTriggerException()
 
         self._current_bound_hwnd = info["hwnd"]
@@ -13440,12 +14627,8 @@ class MacroEngine:
             return coords
         rect = self._current_bound_window_rect
         if not rect:
-            self.is_running = False
-            if self.update_status:
-                self.update_status(
-                    f"⚠️ '{action.get('name', '액션')}'은 창 기준(상대) 좌표인데 현재 '창 안에서' 창이 없습니다. "
-                    f"사이클 설정에서 ‘창 안에서’를 켜세요. 정지합니다.")
-            raise MacroTriggerException()
+            self._stop_without_bound_window(
+                action, f"'{action.get('name', '액션')}'은 창 기준(상대) 좌표인데 현재 '창 안에서' 창이 없습니다.")
         left, top = rect[0], rect[1]
         return [(int(c[0]) + left, int(c[1]) + top) for c in coords]
 
@@ -13519,13 +14702,19 @@ class MacroEngine:
         hwnd = self._current_bound_hwnd
         rect = self._current_bound_window_rect
         if not hwnd or not rect:
-            self.is_running = False
-            if self.update_status:
-                self.update_status(
-                    f"⚠️ '{action.get('name', '액션')}'은 배경 입력 모드인데 현재 '창 안에서' 창이 없습니다. "
-                    f"사이클 설정에서 ‘창 안에서’를 켜세요. 정지합니다.")
-            raise MacroTriggerException()
+            self._stop_without_bound_window(
+                action, f"'{action.get('name', '액션')}'은 배경 입력 모드인데 현재 '창 안에서' 창이 없습니다.")
         return (hwnd, rect[0], rect[1])
+
+    def _stop_without_bound_window(self, action, why):
+        """'창 안에서' 창이 있어야 하는 액션인데 없다 - 정지하고 실패로 남긴다. 상태줄로만 말하면 아무것도 누르지
+        않은 실행이 실행 기록·AI 실행 결과에 '끝까지'로 남는다(_bind_cycle_window의 창 못 찾음과 같다)."""
+        if self.update_status:
+            self.update_status(f"⚠️ {why} 사이클 설정에서 ‘창 안에서’를 켜세요. 정지합니다.")
+        self._record_failure("bound_window_missing", why, detail="사이클 설정에서 ‘창 안에서’를 켜세요.",
+                             outcome="매크로 정지", action=action)
+        self.is_running = False
+        raise MacroTriggerException()
 
     def _execute_cycle_logic(self, c_idx):
         """창 바인딩 문맥을 세우고 본문(_execute_cycle_logic_body)을 실행하는 래퍼.
@@ -13536,15 +14725,25 @@ class MacroEngine:
         액션이 엉뚱한 창 기준으로 번역되는 일이 구조적으로 없다. stop/restart 예외가
         빠져나갈 때도 finally는 돌지만, 그 시점엔 실행이 끝나는 중이라 무해하다."""
         if c_idx >= len(self.cycles): return
+        of_item, self._stop_frame_ready = self._stop_frame_ready, False
         prev_binding = (self._current_bound_hwnd, self._current_bound_window_rect)
+        prev_step = (self._current_step, self._current_step_index, self._current_step_raw_index,
+                     self.execution_status, getattr(self, "_loop_progress_now", None))
+        nested = self._active_cycle_depth > 0
         self._bind_cycle_window(self.cycles[c_idx])
         self._active_cycle_depth += 1
         try:
-            self._execute_cycle_logic_body(c_idx)
-        except CycleBreakException:
-            # 몸통 안의 트리거·재시도는 스스로 잡는다. 여기까지 오는 것은 사이클의 반복 사이 대기 등
-            # 몸통의 다른 자리에서 배경 트리거가 "현재 사이클 중단"을 건 경우다 - 이 사이클만 끝낸다.
-            pass
+            try:
+                self._execute_cycle_logic_body(c_idx, of_item)
+            except CycleBreakException:
+                # 몸통 안의 트리거·재시도는 스스로 잡는다. 여기까지 오는 것은 사이클의 반복 사이 대기 등
+                # 몸통의 다른 자리에서 배경 트리거가 "이 사이클 중단"을 건 경우다 - 이 사이클만 끝낸다.
+                pass
+            if nested:
+                # 트리거가 부른 사이클이 끝났다 - 하던 액션으로 되돌린다. 안 그러면 그 뒤의 실패가 안쪽 사이클의 액션으로 적힌다.
+                # 예외로 나갈 때는 그대로 둔다 - 오류가 난 진짜 자리를 _macro_loop가 적는다.
+                (self._current_step, self._current_step_index, self._current_step_raw_index,
+                 self.execution_status, self._loop_progress_now) = prev_step
         finally:
             self._active_cycle_depth -= 1
             self._current_bound_hwnd, self._current_bound_window_rect = prev_binding
@@ -13607,16 +14806,16 @@ class MacroEngine:
         겹침 = None
         if 항목 == 목록:
             겹침 = (f"목록 변수와 항목 변수가 둘 다 '{목록}'입니다 - 이 사이클을 두 번째로"
-                  f" 돌 때 목록에 마지막 항목 하나만 남습니다")
+                  f" 실행할 때 목록에 마지막 항목만 저장되어 있습니다")
         elif 번호 and 번호 == 항목:
             겹침 = (f"항목 변수와 번호 변수가 둘 다 '{번호}'입니다 - ${{{번호}}}에는 항상"
-                  f" 숫자만 담깁니다")
+                  f" 숫자만 저장됩니다")
         elif 번호 and 번호 == 목록:
             겹침 = (f"목록 변수와 번호 변수가 둘 다 '{목록}'입니다 - 이 사이클을 두 번째로"
-                  f" 돌 때 목록을 잃습니다")
+                  f" 실행할 때 목록을 잃습니다")
         if 겹침:
             self._warn_step(
-                f"🔁 '{이름}'의 {겹침}. 서로 다른 이름을 쓰세요",
+                f"🔁 '{이름}'의 {겹침}. 서로 다른 이름을 사용하세요",
                 ValueError(f"{목록}/{항목}/{번호}"),
                 once_key=f"foreach_clash:{이름}:{목록}:{항목}:{번호}")
 
@@ -13634,8 +14833,7 @@ class MacroEngine:
             self._mark_variable_changed(index_var)
         if self.update_status:
             shown = items[index]
-            if len(shown) > 30:
-                shown = shown[:30] + "…"
+            shown = shown_text(shown)
             self.update_status(f"🔁 {index + 1}/{len(items)}: {item_var} = \"{shown}\"")
 
     def _cycle_repeat_wait(self, cycle, run_count):
@@ -13706,9 +14904,10 @@ class MacroEngine:
         try:
             if cycle_index is not None and 0 <= cycle_index < len(self.cycles):
                 self._bind_cycle_window(self.cycles[cycle_index])
+            self._single_action_test = True
             self.is_running = True
             if self.update_status:
-                self.update_status(f"🧪 '{name}' 1회 시험 실행 중...")
+                self.update_status(f"🧪 '{name}' 1회 시험 실행 중")
             self._ai_steered = None      # 시험 실행은 사람이 직접 누른 것 - 지난 실행의 'AI가 길을 정함'을 끌고 오지 않는다
             # 여기만 일부러 _run_action_with_retry가 아니다. 테스트 버튼은 "이 액션이 지금
             # 어떻게 동작하는지"를 눈으로 보려고 누르는 것인데, 재시도가 끼면 실패해도
@@ -13725,13 +14924,14 @@ class MacroEngine:
             return {"status": "error", "message": str(e)}
         finally:
             self.is_running = False
+            self._single_action_test = False
             try:
                 self._close_managed_browser()
             except Exception as exc:
                 self._log_and_notify("관리형 브라우저 테스트 종료 실패", exc)
             self._current_bound_hwnd, self._current_bound_window_rect = prev_binding
 
-    def _execute_cycle_logic_body(self, c_idx):
+    def _execute_cycle_logic_body(self, c_idx, of_item=False):
         if c_idx >= len(self.cycles): return
         cycle = self.cycles[c_idx]
         current_actions = []
@@ -13827,7 +15027,7 @@ class MacroEngine:
                     str(s.get("name") or s["action_id"]) for s in 끊긴참조[:3]))
                 self._warn_step(
                     f"사이클 '{cycle.get('name', '')}'의 {len(끊긴참조)}곳이 "
-                    f"**지워진 액션**을 가리켜 건너뜁니다 ({이름들})",
+                    f"**삭제된 액션**과 연결되어 건너뜁니다 ({이름들})",
                     LookupError(str([s.get("action_id") for s in 끊긴참조[:5]])),
                     once_key=f"dangling_steps:{c_idx}:{len(끊긴참조)}")
 
@@ -13842,7 +15042,7 @@ class MacroEngine:
             if self.update_status and 원본스텝:
                 이유 = ""
                 if 끊긴참조:
-                    이유 = f" {len(끊긴참조)}곳이 **지워진 액션**을 가리킵니다."
+                    이유 = f" {len(끊긴참조)}곳이 **삭제된 액션**과 연결되어 있습니다."
                 elif 꺼둔것:
                     이유 = f" 액션 {len(꺼둔것)}개가 모두 꺼진 상태입니다."
                 self.update_status(
@@ -13854,19 +15054,41 @@ class MacroEngine:
         # 다시 나오거나 스스로 반복(loop_mode count/duration)해도 두 번째부터는 무시된다).
         # c_idx가 지정된 사이클과 다르면(다른 사이클이 먼저 실행되는 경우) 여기선 아무 효과가
         # 없다 - _macro_loop의 resume_skip_index가 그 사이클 자체는 이미 건너뛰어준다.
+        # 전체 실행 항목의 사이클만 소비한다 - 먼저 끼어든 트리거의 사이클이 써 버리면 처음부터 다시 돈다.
+        takes_resume = of_item or self._stop_frame is None
         start_action_active = (
+            takes_resume and
             getattr(self, '_start_action_a_idx', None) is not None and
             c_idx == getattr(self, '_start_action_cycle_index', None)
         )
         target_a_idx = self._start_action_a_idx if start_action_active else None
+        target_more = dict(self._resume_step_more) if start_action_active else {}
+        target_name = self._resume_step_name if start_action_active else ""
         if start_action_active:
             self._start_action_a_idx = None
             self._start_action_cycle_index = None
         action_skip_pending = start_action_active
 
-        act_loop_mode = cycle.get("loop_mode", "once")
-        act_loop_count = cycle.get("loop_count", 1)
-        act_loop_duration = cycle.get("loop_duration", 1.0) * unit_to_seconds_multiplier(cycle.get("loop_duration_unit", "s"))
+        # .json 파일로는 모르는 방식이나 글자로 적힌 숫자("3")도 들어온다. 예전엔 모르는 방식이면 끝없이 돌고 "3"이면 오류로
+        # 멈췄다. 전체 실행 항목의 반복과 똑같이: 숫자로 읽히면 쓰고, 아니면 까닭을 말하고 건너뛴다.
+        act_loop_mode = cycle.get("loop_mode") or "once"
+        act_loop_count, act_loop_duration = 1, 1.0
+        try:
+            if act_loop_mode not in ("once", "count", "duration", "for_each"):
+                raise ValueError(str(act_loop_mode))
+            if act_loop_mode == "count":
+                act_loop_count = float(cycle.get("loop_count", 1))
+                if act_loop_count == int(act_loop_count):
+                    act_loop_count = int(act_loop_count)
+            elif act_loop_mode == "duration":
+                act_loop_duration = float(cycle.get("loop_duration", 1.0)) * unit_to_seconds_multiplier(
+                    cycle.get("loop_duration_unit", "s"))
+                if not math.isfinite(act_loop_duration):
+                    raise ValueError(str(cycle.get("loop_duration")))
+        except (TypeError, ValueError, OverflowError) as exc:
+            self._warn_step(f"사이클 '{cycle.get('name', '')}'의 반복 설정이 잘못되어 건너뜁니다", exc,
+                            once_key=f"cycle_badloop_{c_idx}")
+            return
 
         # 🔁 목록마다 반복. 목록은 **바퀴를 돌기 전에 한 번만** 읽는다 - 도는 도중에
         # 그 변수가 바뀌어도(목록 자체를 다시 채우는 매크로는 흔하다) 이번 반복의 대상은
@@ -13884,13 +15106,13 @@ class MacroEngine:
                 why = (f"'{filler}' 액션이 실제 실행에서 채웁니다" if filler
                        else "지금은 비어 있습니다")
                 self._emit_dry_run(
-                    "log", f"🔁 목록 '{list_var}'은(는) {why} — 리허설에서는 한 바퀴만 보여 주고, "
-                           f"실제 실행에서는 항목마다 한 바퀴씩 돕니다")
-                for_each_items = ["(리허설: 목록이 아직 비어 있어 한 바퀴만 보여줍니다)"]
+                    "log", f"🔁 목록 '{list_var}'은(는) {why} — 리허설에서는 한 회차만 표시하고, "
+                           f"실제 실행에서는 항목마다 한 회차씩 실행됩니다")
+                for_each_items = ["(리허설: 목록이 아직 비어 있어 한 회차만 표시합니다)"]
             elif self.dry_run:
-                shown = ", ".join(for_each_items[:5]) + (" …" if len(for_each_items) > 5 else "")
+                shown = ", ".join(for_each_items[:5]) + (f" 외 {len(for_each_items) - 5}개" if len(for_each_items) > 5 else "")
                 self._emit_dry_run(
-                    "log", f"🔁 목록 '{cycle.get('for_each_var')}' {len(for_each_items)}바퀴: {shown}")
+                    "log", f"🔁 목록 '{cycle.get('for_each_var')}' {len(for_each_items)}회차: {shown}")
             if for_each_items is None:
                 return   # 목록을 못 읽었다. 이유는 _for_each_items가 이미 말했다.
             if not for_each_items:
@@ -13900,19 +15122,19 @@ class MacroEngine:
                 return
             if self.update_status:
                 self.update_status(
-                    f"🔁 목록 {len(for_each_items)}개를 하나씩 돕니다"
+                    f"🔁 목록 {len(for_each_items)}개를 하나씩 실행합니다"
                     f" ('{cycle.get('name', '')}').")
 
         cycle_start_time = self._now()
         cycle_run_count = 0
         resume = getattr(self, "_resume_cycle_run", None)
-        if resume is not None:
+        if resume is not None and takes_resume and resume[0] == c_idx:
             self._resume_cycle_run = None        # 이어 가는 첫 사이클에서 한 번만 쓴다
-            if resume[0] == c_idx and act_loop_mode in ("for_each", "count") and resume[1] > 0:
+            if act_loop_mode in ("for_each", "count", "once") and resume[1] > 0:
                 cycle_run_count = resume[1]
-                if self.update_status:
-                    unit = "항목" if act_loop_mode == "for_each" else "바퀴"
-                    self.update_status(f"⏯ '{cycle.get('name', '')}'을(를) {cycle_run_count + 1}번째 {unit}부터 이어 갑니다.")
+                if self.update_status and act_loop_mode != "once":
+                    unit = "항목" if act_loop_mode == "for_each" else "회차"
+                    self.update_status(f"⏯ '{cycle.get('name', '')}'을(를) {cycle_run_count + 1}번째 {unit}부터 계속합니다.")
         progress_total = (len(for_each_items) if act_loop_mode == "for_each"
                           else act_loop_count if act_loop_mode == "count" else None)
         # 📊 상태 바의 "1,234 / 3,000 · 남은 시간 약 52분"(4차 점검 D7). 이 사이클이 시작할 때(이어 가면 그 자리)부터 잰다.
@@ -13920,15 +15142,16 @@ class MacroEngine:
         loop_t0, loop_n0 = self._now(), cycle_run_count
 
         while self.is_running:
+            if of_item:
+                self._stop_frame = {"mode": act_loop_mode, "row": cycle_run_count, "total": progress_total,
+                                    "step": target_a_idx if action_skip_pending else None,
+                                    "step_name": target_name if action_skip_pending else "", "phase": "before",
+                                    **(target_more if action_skip_pending else {})}
             if not self.dry_run:
-                progress = getattr(self, "_cycle_progress", None)
-                if progress is None:
-                    progress = self._cycle_progress = {}
-                progress[c_idx] = {"mode": act_loop_mode, "run_count": cycle_run_count, "total": progress_total}
                 if progress_total and progress_total >= 2:
                     self._loop_progress_now = {"done": cycle_run_count, "total": progress_total,
                                                "t0": loop_t0, "n0": loop_n0,
-                                               "unit": "항목" if act_loop_mode == "for_each" else "바퀴"}
+                                               "unit": "항목" if act_loop_mode == "for_each" else "회차"}
             self._check_global_duration()
             if act_loop_mode == "duration" and self._now() - cycle_start_time >= act_loop_duration:
                 break
@@ -13953,6 +15176,8 @@ class MacroEngine:
             if cycle_run_count > 0 and not self.dry_run:
                 repeat_wait = self._cycle_repeat_wait(cycle, cycle_run_count)
                 if repeat_wait > 0:
+                    if of_item and repeat_wait >= self.CHECKPOINT_MIN_SECONDS:
+                        self._checkpoint_progress(force=True)
                     self._sleep_with_check(repeat_wait, self.use_antiban)
                     if not self.is_running:
                         break
@@ -13985,13 +15210,20 @@ class MacroEngine:
             total_cycles = len(self.cycles)
 
             cycle_break_requested = False
+            # '1-2-1-3'처럼 같은 액션이 두 번 나오는 순서면 번호만으로는 어느 것인지 모른다 - 순서의 몇 번째인지로 찾는다.
+            target_pos = target_more.get("pos")
+            if not (isinstance(target_pos, int) and 0 <= target_pos < len(order_indices)
+                    and order_indices[target_pos] == target_a_idx):
+                target_pos = None
             for i, a_idx in enumerate(order_indices):
                 if not self.is_running: break
 
+                runs_done = 0
                 if action_skip_pending:
-                    if a_idx != target_a_idx:
+                    if a_idx != target_a_idx or target_pos is not None and i != target_pos:
                         continue
                     action_skip_pending = False  # 목표 지점 도달 - 이후로는 다시 건너뛰지 않음
+                    runs_done = target_more.get("runs", 0)
 
                 curr_act = current_actions[a_idx]
                 curr_name = curr_act.get("name", f"액션 {a_idx+1}")
@@ -14001,6 +15233,12 @@ class MacroEngine:
                 self._current_step = curr_act
                 self._current_step_index = a_idx
                 self._current_step_raw_index = current_action_raw_indices[a_idx]
+                if of_item:
+                    follow = order_indices[i + 1] if i + 1 < len(order_indices) else None
+                    self._stop_frame = dict(
+                        self._stop_frame, step=a_idx, step_name=curr_name, pos=i, action=curr_act, phase="before",
+                        runs=runs_done, times=1, confirm=False,
+                        next=None if follow is None else (follow, i + 1, current_actions[follow].get("name", f"액션 {follow + 1}")))
 
                 prev_name = None
                 if i > 0:
@@ -14042,12 +15280,16 @@ class MacroEngine:
                 elif curr_act.get("type") == "variable_edit":
                     self._apply_var_edit(curr_act)
                 else:
+                    self._action_runs_done = runs_done
                     # 재시도 설정이 없으면 _execute_single_action을 그대로 부르므로 기존 동작과 같다.
                     try:
                         self._run_action_with_retry(curr_act)
                     except CycleBreakException:
                         cycle_break_requested = True
                         break  # 재시도 전부 실패 + "이 사이클 중단" 선택. 트리거의 break와 같은 처리.
+
+                if of_item and self.is_running:
+                    self._step_moves(phase="done")      # 여기까지 왔으면 이 액션은 끝났다
 
                 # Re-push the status AFTER the step ran, so the 변수 관리 table shows the value
                 # this step just produced. Without this the snapshot only ever goes out BEFORE a
@@ -14067,9 +15309,12 @@ class MacroEngine:
                     self.is_running = False
                     raise MacroTriggerException()
                 
+            if not self.is_running:
+                break       # 도중에 멈춘 바퀴를 끝난 것으로 세면 이어 할 때 그 바퀴를 건너뛴다
             cycle_run_count += 1
-            if not self.dry_run and c_idx in (getattr(self, "_cycle_progress", None) or {}):
-                self._cycle_progress[c_idx]["run_count"] = cycle_run_count   # 이 바퀴는 끝났다
+            if of_item:
+                # 이 바퀴는 끝났다. 단계는 비운다 - 남겨 두면 반복 사이 대기에서 멈췄을 때 다음 바퀴를 마지막 액션부터 한다.
+                self._stop_frame = dict(self._stop_frame, row=cycle_run_count, step=None, step_name="", phase="before")
                 self._checkpoint_progress()
             action_skip_pending = False  # 이 while-패스가 끝났으니 이후 반복(자기 반복이든 재등장이든)엔 다시 적용 안 함
 
@@ -14114,13 +15359,13 @@ class MacroEngine:
         **항목이 전부 어긋나 있으면** 루프는 아무 일도 안 하면서 계속 돈다 - 화면엔 "실행 중"만
         남고 클릭은 한 번도 안 나간다. 시작 단계에서 "순서가 비었나"만 보던 탓에, 순서에 항목은
         있는데 **없는 사이클을 가리키는** 경우를 그대로 통과시켰다(실측: 사이클 번호 5·-1).
-        손으로 고친 .json, AI가 쓴 워크플로, 사이클을 지운 뒤에 실제로 난다.
+        손으로 고친 .json, AI가 쓴 매크로, 사이클을 지운 뒤에 실제로 난다.
 
         **_macro_loop의 건너뛰기 조건과 같아야 한다.** 한쪽만 고치면 시작은 막는데 루프는
         돌리거나, 시작은 통과시키는데 루프가 전부 건너뛴다(tests/test_sequence_runnable.py가
         두 쪽을 맞대어 본다)."""
         if not isinstance(item, dict):
-            return "항목의 모양이 잘못됐습니다"
+            return "항목의 형식이 잘못됐습니다"
         item_type = item.get("type", "cycle")
         if item_type == "trigger":
             raw = item.get("condition_index")
@@ -14256,6 +15501,7 @@ class MacroEngine:
         current_state = self._new_global_execution_state(
             run_count=self._resume_run_count if self._resume_run_count is not None else 0)
         self._resume_run_count = None
+        resume_item_runs, self._resume_item_runs = self._resume_item_runs, 0
         if current_state is None:
             self.is_running = False
             return
@@ -14285,24 +15531,30 @@ class MacroEngine:
                 if self.dry_run:
                     self._dry_run_round_marker(
                         ("global", len(self.state_stack)),
-                        "바뀐 순서" if current_state.get("is_temp") else "전체 반복",
+                        "변경된 순서" if current_state.get("is_temp") else "전체 반복",
                         current_state["loop_mode"], current_state["run_count"], current_state["loop_val"])
 
                 for seq_idx, item in enumerate(current_state["cycles_to_run"]):
+                    item_runs_done = 0
                     if resume_pass_active:
                         if seq_idx < resume_skip_index:
                             continue
                         resume_pass_active = False  # 재개 지점 도달 - 이후로는 다시 안 건너뜀
+                        item_runs_done = resume_item_runs
                     if not self.is_running: break
                     self._check_global_duration()
-                    self.current_global_run_count = current_state["run_count"]
-                    self._current_seq_item_index = seq_idx
-                    self._current_state_is_temp = current_state.get("is_temp", False)
+                    with self._stop_point_lock:
+                        self.current_global_run_count = current_state["run_count"]
+                        self._current_seq_item_index = seq_idx
+                        self._current_state_is_temp = current_state.get("is_temp", False)
+                        self._stop_item_runs = item_runs_done
+                        self._stop_frame = self._pending_resume_frame(item)
+                        self._trigger_item_acted = False
                     self._checkpoint_progress(force=True)
 
                     if not isinstance(item, dict):
                         self._warn_step(
-                            "전체 실행 항목의 데이터 모양이 잘못됐습니다",
+                            "전체 실행 항목의 데이터 형식이 잘못됐습니다",
                             ValueError(bad_value_note(item)),
                             once_key=f"global_item_badshape_{type(item).__name__}")
                         continue
@@ -14405,7 +15657,7 @@ class MacroEngine:
                         elif interval_mode == "sequence":
                             seq_type = gc.get("sequence_type", "arithmetic")
                             if seq_type not in ("arithmetic", "geometric", "custom"):
-                                raise ValueError(f"모르는 수열 방식: {seq_type}")
+                                raise ValueError(f"알 수 없는 수열 방식: {seq_type}")
                             seq_start = float(gc.get("seq_start", 0.0)) * unit_multiplier
                             # 등비의 공비는 배율이라 단위를 곱하지 않는다(_calculate_action_wait_time과 같이).
                             seq_step = float(gc.get("seq_step", 0.0))
@@ -14436,7 +15688,7 @@ class MacroEngine:
                             wait_time = float(self._calculate_action_wait_time(
                                 gc, current_state["run_count"]))
                         else:
-                            raise ValueError(f"모르는 대기 방식: {interval_mode}")
+                            raise ValueError(f"알 수 없는 대기 방식: {interval_mode}")
                     except (AttributeError, TypeError, ValueError, OverflowError) as exc:
                         self._warn_step(
                             "전체 실행 항목의 대기 설정이 잘못됐습니다",
@@ -14454,7 +15706,7 @@ class MacroEngine:
                     if wait_time < 0: wait_time = 0.0
 
                     gc_start_time = self._now()
-                    gc_run_count = 0
+                    gc_run_count = item_runs_done
                     self._dry_run_last_round = ""     # 앞 줄의 '2/3회차'가 다음 줄의 질문에 남지 않게
 
                     while self.is_running:
@@ -14471,8 +15723,22 @@ class MacroEngine:
                                 f"전체 실행: {self.cycles[c_idx].get('name') or f'사이클 {c_idx + 1}'}",
                                 gc_loop_mode, gc_run_count, gc_loop_count)
 
+                        if self._stop_frame is None:
+                            self._stop_frame = {"mode": self.cycles[c_idx].get("loop_mode", "once"), "row": 0,
+                                                "total": None, "step": None, "step_name": ""}
+                        self._stop_frame_ready = True
                         self._execute_cycle_logic(c_idx)
+                        if not self.is_running:
+                            break       # 멈춘 회차의 변수 조작까지 하면, 이어 할 때 한 번 더 한다
+                        # 이어서 시작한 자리는 이 회차에서만 쓴다 - 목록이 비어 건너뛰면 남아 다음 회차의 앞 행을 빼먹었다.
+                        self._resume_cycle_run = self._start_action_a_idx = self._start_action_cycle_index = None
                         self._apply_var_edit(gc)
+                        with self._stop_point_lock:      # 이 회차는 끝났다 - 뒤의 대기에서 멈추면 다음 회차부터
+                            self._stop_item_runs = gc_run_count + 1
+                            self._stop_frame = None
+                        after_all = after_loop_wait_seconds(gc)
+                        # 뒤에 오래 기다리면 지금 남긴다 - 1초 제한에 걸려 대기 내내 '처리 중'이면, 그때 앱이 꺼졌을 때 끝낸 회차를 또 한다.
+                        self._checkpoint_progress(force=max(wait_time, after_all) >= self.CHECKPOINT_MIN_SECONDS)
 
                         # Dry-run skips real inter-cycle waiting entirely (rehearsal verifies order/
                         # branching quickly, not real timing) - see _dry_run_simulate_action.
@@ -14492,7 +15758,7 @@ class MacroEngine:
                     if after_all > 0 and self.is_running:
                         if self.dry_run:
                             self._dry_run_note_waits_skipped()
-                            self._emit_dry_run("log", f"⏱ 사이클 '{self.cycles[c_idx].get('name', '')}' 되풀이가 다 끝난 뒤 {after_all:g}초 대기")
+                            self._emit_dry_run("log", f"⏱ 사이클 '{self.cycles[c_idx].get('name', '')}' 반복이 다 끝난 뒤 {after_all:g}초 대기")
                         else:
                             self._sleep_with_check(after_all, False)
 
@@ -14512,6 +15778,7 @@ class MacroEngine:
                 # 재시작은 "처음부터 다시"이므로, 아직 못 쓴 재개 건너뛰기가 남아있었다면
                 # 여기서 완전히 버린다 - 방금 새로 초기화한 시퀀스에 이전 인덱스를 적용하면 안 된다.
                 resume_pass_active = False
+                self._resume_cycle_run = self._start_action_a_idx = None
                 self.state_stack.clear()
                 current_state = self._new_global_execution_state()
                 if current_state is None:
@@ -14521,6 +15788,7 @@ class MacroEngine:
             except ChangeOrderException as e:
                 # 마찬가지로 임시(재배열된) 시퀀스는 원래 인덱스 체계와 다르므로 건너뛰기를 끈다.
                 resume_pass_active = False
+                self._resume_cycle_run = self._start_action_a_idx = None
                 self.state_stack.append(current_state.copy())
                 # Generate temporary cycles_to_run from string
                 temp_cycles = []
@@ -14554,7 +15822,7 @@ class MacroEngine:
                 self.is_running = False
                 if self.update_status:
                     if "FailSafeException" in type(e).__name__:
-                        self.update_status("정지했습니다 (마우스를 화면 모서리로 옮겨 긴급 정지됨).")
+                        self.update_status("정지했습니다 (마우스를 화면 모서리로 이동해 긴급 정지됨).")
                         self._record_failure(
                             "user_failsafe",
                             "마우스가 화면 모서리에 닿아 긴급 정지했습니다.",
@@ -14569,11 +15837,11 @@ class MacroEngine:
                         print(f"[Ornel] 실행 중 오류로 매크로가 정지됨: {type(e).__name__}: {e}")
                         _tb.print_exc()
                         self.update_status(
-                            f"오류가 발생해 정지했습니다 ({type(e).__name__}). 어느 액션에서 멈췄는지는 홈 화면의 실패 요약에 있습니다.")
+                            f"오류가 발생해 정지했습니다 ({type(e).__name__}). 어느 액션에서 정지했는지는 홈 화면의 실패 요약에 있습니다.")
                         # 사용자에게는 읽을 수 있는 요약을, 파이썬 예외 원문은 '상세'에만 둔다.
                         self._record_failure(
                             "action_error",
-                            "액션을 실행하는 중 오류가 나서 매크로가 멈췄습니다.",
+                            "액션을 실행하는 중 오류가 나서 매크로가 정지했습니다.",
                             detail={"내부 오류": f"{type(e).__name__}: {e}",
                                     "기술 정보": _tb.format_exc(limit=6)},
                             outcome="매크로 정지")
@@ -14614,6 +15882,7 @@ class MacroEngine:
             "takeover_pause": getattr(self, "takeover_pause", False),
             "yield_to_others": getattr(self, "yield_to_others", False),
             "skip_run_options_prompt": self.skip_run_options_prompt,
+            "run_overrides": self.current_run_overrides(),
             "variables": self._variables_for_persistence(),
             "variable_initial": self.variable_initial,
             "current_cycle_idx": self.current_cycle_idx,
@@ -14624,9 +15893,20 @@ class MacroEngine:
         비교한다 - 엔드포인트를 하나라도 빠뜨리면 조용히 틀리는 방식을 피하기 위해서다."""
         import json as _json, hashlib as _hashlib
         try:
-            blob = _json.dumps(self.macro_data_dict(), sort_keys=True, ensure_ascii=False, default=str)
+            return self._fingerprint_of(self.macro_data_dict())
         except Exception:
             return None   # 지문을 못 만들면 "모름"이고, is_dirty가 보수적으로 True를 준다
+
+    @staticmethod
+    def _fingerprint_of(macro_data):
+        """매크로 데이터의 지문. 기본값을 따르는 실행 중 동작 칸은 빼고 센다 - 모든 매크로 기본값을 바꿨다고 열린 매크로가
+        '저장 안 됨'이 되지 않게. 저장(save_to_file)도 이것을 쓴다 - 두 곳이 다르게 세면 저장 직후에도 '저장 안 됨'이 된다."""
+        import json as _json, hashlib as _hashlib
+        data = dict(macro_data)
+        for key in RUN_BEHAVIOR_KEYS:
+            if key not in (data.get("run_overrides") or {}):
+                data.pop(key, None)
+        blob = _json.dumps(data, sort_keys=True, ensure_ascii=False, default=str)
         return _hashlib.sha1(blob.encode("utf-8", "replace")).hexdigest()
 
     def mark_saved(self):
@@ -14657,8 +15937,7 @@ class MacroEngine:
         except Exception:
             pass
         data = _copy.deepcopy(self.macro_data_dict())
-        saved_blob = _json.dumps(data, sort_keys=True, ensure_ascii=False, default=str)
-        saved_fingerprint = _hashlib.sha1(saved_blob.encode("utf-8", "replace")).hexdigest()
+        saved_fingerprint = self._fingerprint_of(data)
         # 목적지 파일에 바로 쓰면 안 된다. 'w'는 여는 순간 기존 내용을 비우므로, 쓰는 도중
         # 디스크가 가득 차거나 앱이 종료되면 **이미 저장돼 있던 매크로가 통째로 사라진다**
         # (반쪽짜리 JSON만 남아 다시 열리지 않는다). 이미지가 들어간 매크로는 수십 MB라
@@ -14685,6 +15964,8 @@ class MacroEngine:
                 _json.dump(dict(data, format_revision=FORMAT_REVISION), f, ensure_ascii=False, indent=2, default=str)
                 f.flush()
                 _os.fsync(f.fileno())
+            with open(tmp, "rb") as written:
+                digest = _hashlib.sha256(written.read()).hexdigest()
             window_utils.retry_locked(_os.replace, tmp, filepath)
         except BaseException:
             # 실패했으면 원본은 손대지 않은 채 그대로 두고, 쓰다 만 임시 파일만 치운다.
@@ -14699,6 +15980,7 @@ class MacroEngine:
                 pass
             raise
         self._saved_fingerprint = saved_fingerprint
+        return digest, data.get("actions", {})
 
     @staticmethod
     def _validate_loaded_macro_shape(data):
@@ -14708,14 +15990,14 @@ class MacroEngine:
                 raise ValueError("매크로 파일에는 사이클이 하나 이상 있어야 합니다.")
             for cycle in data:
                 if not isinstance(cycle, dict):
-                    raise ValueError("옛 형식 매크로의 사이클 항목은 객체여야 합니다.")
+                    raise ValueError("이전 형식 매크로의 사이클 항목은 객체여야 합니다.")
                 if "actions" in cycle and not isinstance(cycle["actions"], list):
-                    raise ValueError("옛 형식 사이클의 actions 항목은 목록이어야 합니다.")
+                    raise ValueError("이전 형식 사이클의 actions 항목은 목록이어야 합니다.")
                 if not all(isinstance(action, dict) for action in cycle.get("actions", [])):
-                    raise ValueError("옛 형식 사이클의 actions 항목은 객체 목록이어야 합니다.")
+                    raise ValueError("이전 형식 사이클의 actions 항목은 객체 목록이어야 합니다.")
             return
         if not isinstance(data, dict):
-            raise ValueError("매크로 파일의 최상위 값은 객체 또는 옛 형식 목록이어야 합니다.")
+            raise ValueError("매크로 파일의 최상위 값은 객체 또는 이전 형식 목록이어야 합니다.")
         if "cycles" not in data:
             raise ValueError("매크로 파일에 cycles 항목이 없습니다.")
 
@@ -14743,8 +16025,8 @@ class MacroEngine:
                   if isinstance(action.get("id"), str)]
         for what, name, unsafe in names:
             if unsafe.search(str(name)):
-                raise ValueError(f"매크로 파일의 {what}에 쓸 수 없는 글자(< > \" ' ` \\ 또는 제어 문자)가 있습니다: "
-                                 f"{str(name)[:40]!r} - 남이 만든 파일이면 열지 마세요.")
+                raise ValueError(f"매크로 파일의 {what}에 사용할 수 없는 텍스트(< > \" ' ` \\ 또는 제어 문자)가 있습니다: "
+                                 f"{str(name)[:40]!r} - 다른 사람이 만든 파일이면 열지 마세요.")
         for cycle in data["cycles"]:
             if not isinstance(cycle, dict):
                 raise ValueError("매크로 파일의 사이클 항목은 객체여야 합니다.")
@@ -14756,6 +16038,54 @@ class MacroEngine:
         for key in ("conditions", "global_monitors", "global_cycles", "global_sequence"):
             if not all(isinstance(item, dict) for item in data.get(key, [])):
                 raise ValueError(f"매크로 파일의 {key} 항목은 객체 목록이어야 합니다.")
+
+    def apply_run_behavior(self, data):
+        """매크로 데이터의 실행 중 동작을 엔진에 넣는다 - 이 매크로만 칸은 그 값, 나머지는 지금 기본값."""
+        self.run_overrides = run_overrides_from(data)
+        self.follow_run_defaults()
+
+    def follow_run_defaults(self):
+        """이 매크로만이 아닌 칸을 지금 모든 매크로 기본값으로 맞춘다(기본값을 바꾼 뒤에도 부른다)."""
+        defaults = run_defaults()
+        overrides = getattr(self, "run_overrides", None) or {}
+        for key in RUN_BEHAVIOR_KEYS:
+            setattr(self, key, bool(overrides[key]) if key in overrides else defaults[key])
+
+    def current_run_overrides(self):
+        """이 매크로만 칸 - 따로 표시한 칸에 더해, 값을 직접 바꿔 기본값과 달라진 칸도 넣는다(시험·옛 코드가 값만 바꿔도 안 사라지게)."""
+        defaults = run_defaults()
+        marked = getattr(self, "run_overrides", None) or {}
+        out = {}
+        for key in RUN_BEHAVIOR_KEYS:
+            value = bool(getattr(self, key, defaults[key]))
+            if key in marked or value != defaults[key]:
+                out[key] = value
+        return out
+
+    def set_run_override(self, key, value):
+        """이 매크로만 다르게 한다."""
+        if key not in RUN_BEHAVIOR_KEYS:
+            raise KeyError(key)
+        self.run_overrides = {**self.current_run_overrides(), key: bool(value)}
+        setattr(self, key, bool(value))
+
+    def clear_run_override(self, key):
+        """이 매크로만을 풀고 기본값을 따르게 한다."""
+        overrides = self.current_run_overrides()
+        overrides.pop(key, None)
+        self.run_overrides = overrides
+        self.follow_run_defaults()
+
+    def run_overrides_after_edit(self, data):
+        """글 형식(.ams)처럼 여섯 값을 통째로 다시 주는 고치기에서, 바뀌지 않은 '따름' 칸은 계속 따르게 한다."""
+        overrides = self.current_run_overrides()
+        for key in RUN_BEHAVIOR_KEYS:
+            if not isinstance(data, dict) or data.get(key) is None:
+                continue
+            value = bool(data[key])
+            if key in overrides or value != bool(getattr(self, key, RUN_BEHAVIOR_FACTORY[key])):
+                overrides[key] = value
+        return overrides
 
     def _restore_macro_data(self, data):
         """Restore only persisted macro fields after a failed transactional load."""
@@ -14771,13 +16101,7 @@ class MacroEngine:
         self.global_loop_count = data["global_loop_count"]
         self.global_loop_duration = data["global_loop_duration"]
         self.global_loop_duration_unit = data["global_loop_duration_unit"]
-        self.hide_overlay = data["hide_overlay"]
-        self.use_antiban = data["use_antiban"]
-        # 이 필드를 모르는 옛 파일은 기존 동작(꺼짐)을 유지한다.
-        self.stop_on_user_input = data.get("stop_on_user_input", False)
-        self.takeover_pause = bool(data.get("takeover_pause", False))
-        self.yield_to_others = bool(data.get("yield_to_others", False))
-        self.skip_run_options_prompt = bool(data.get("skip_run_options_prompt", False))
+        self.apply_run_behavior(data)   # 실행 중 동작 여섯 칸(이 매크로만 + 기본값)
         self.variables = data["variables"]
         self.variable_initial = data["variable_initial"]
         self.per_pc_variables = list(data.get("per_pc_variables") or [])
@@ -14788,7 +16112,7 @@ class MacroEngine:
         """저장 파일에서 읽은 coords를 tuple 목록으로. **목록이 아니면 안 터진다.**
 
         JSON은 tuple을 모르므로 저장할 때 목록이 된다 - 그걸 되돌리는 자리다. 그런데
-        손으로 고친 파일이나 AI가 쓴 워크플로에는 숫자나 글자가 들어 있을 수 있고,
+        손으로 고친 파일이나 AI가 쓴 매크로에는 숫자나 글자가 들어 있을 수 있고,
         그때 예전에는 `'int' object is not iterable`이 그대로 사용자에게 나갔다.
         이 함수의 다른 거절은 전부 한국어로 이유를 말하는데 여기만 그랬다.
 
@@ -14855,8 +16179,11 @@ class MacroEngine:
         import os as _os
         import uuid as _uuid
         if _os.path.exists(filepath):
-            with open(filepath, 'r', encoding='utf-8-sig') as f:
-                data = _json.load(f)
+            import hashlib
+            with open(filepath, "rb") as f:
+                raw = f.read()
+            data = _json.loads(raw.decode("utf-8-sig"))
+            self._loaded_file_digest = hashlib.sha256(raw).hexdigest()
             self._validate_loaded_macro_shape(data)
             if isinstance(data, dict):
                 # 이 필드가 없으면 도입 이전에 저장된 파일이다(0세대). 아래 마이그레이션들은
@@ -14872,7 +16199,7 @@ class MacroEngine:
                     # 형식 번호를 모르면 "아주 옛날 파일"로 보는 것이 가장 덜 위험하다 -
                     # 미래 파일 경고를 안 띄울 뿐, 읽는 방식은 필드 유무로 정해진다.
                     self._log_and_notify(
-                        f"매크로 파일의 형식 번호를 읽을 수 없어 옛 형식으로 봅니다",
+                        f"매크로 파일의 형식 번호를 읽을 수 없어 이전 형식으로 처리합니다",
                         ValueError(bad_value_note(raw_schema)),
                         once_key="load_bad_schema")
                     self.loaded_schema_version = 0
@@ -14889,7 +16216,7 @@ class MacroEngine:
                     shown = (" (" + ", ".join(unknown[:5]) + (f" 외 {len(unknown) - 5}개" if len(unknown) > 5 else "")
                              + ")") if unknown else ""
                     self.update_status(
-                        f"⚠️ 이 파일은 더 새로운 RUNNIVE에서 저장됐습니다{shown}. 이 버전이 모르는 설정은 실행에 쓰이지 "
+                        f"⚠️ 이 파일은 더 새로운 RUNNIVE에서 저장됐습니다{shown}. 이 버전이 모르는 설정은 실행에 사용되지 "
                         f"않고, 이대로 저장하면 사라질 수 있습니다. RUNNIVE를 업데이트한 뒤 여세요.")
 
                 self.actions = data.get("actions", {})
@@ -14904,14 +16231,8 @@ class MacroEngine:
                 self.global_loop_count = data.get("global_loop_count", 1)
                 self.global_loop_duration = data.get("global_loop_duration", 60.0)
                 self.global_loop_duration_unit = data.get("global_loop_duration_unit", "s")
-                self.hide_overlay = data.get("hide_overlay", False)
-                # 이 필드를 모르는 옛 파일은 기존 동작(켜짐)을 유지한다.
-                self.use_antiban = data.get("use_antiban", True)
-                self.stop_on_user_input = data.get("stop_on_user_input", False)
-                self.takeover_pause = bool(data.get("takeover_pause", False))
-                self.yield_to_others = bool(data.get("yield_to_others", False))
-                # 이 필드를 모르는 옛 파일은 처음 시작할 때 한 번 묻는다.
-                self.skip_run_options_prompt = bool(data.get("skip_run_options_prompt", False))
+                # 실행 중 동작 여섯 칸: run_overrides(이 매크로만) + 모든 매크로 기본값. 옛 파일은 처음 값과 다른 칸만 이 매크로만.
+                self.apply_run_behavior(data)
                 self.variables = data.get("variables", {})
                 self.variable_initial = data.get("variable_initial", {})
                 self.per_pc_variables = [str(n) for n in (data.get("per_pc_variables") or []) if isinstance(n, str)]
@@ -15068,9 +16389,7 @@ class MacroEngine:
                 self.global_loop_count = 1
                 self.global_loop_duration = 60.0
                 self.global_loop_duration_unit = "s"
-                self.hide_overlay = False
-                self.use_antiban = True
-                self.skip_run_options_prompt = False
+                self.apply_run_behavior({})   # 아주 옛 목록 파일: 실행 중 동작은 모두 기본값을 따른다
                 self.variables = {}
                 self.variable_initial = {}
                 self.per_pc_variables = []

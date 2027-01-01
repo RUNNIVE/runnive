@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """리허설이 혼자 한쪽 길만 가지 않고, 대기와 창 확인을 기록에 보인다 (처음 쓰는 사람 시험 r3a#34·r3b#23·r4#17).
 
-리허설은 화면 읽기·값 담기·파일 세기·명령을 실제로 하지 않는다. 그 결과 변수로 갈라지는 곳을 옛 값으로 혼자 정하면
+리허설은 화면 읽기·변수에 값 저장·파일 세기·명령을 실제로 하지 않는다. 그 결과 변수로 갈라지는 곳을 옛 값으로 혼자 정하면
 '파일이 있는 날'의 길을 리허설로 볼 방법이 없었다 - 이미지·글자 조건처럼 묻는다. 지키는 것:
   - 리허설이 건너뛴 단계가 채우는 변수의 조건은 묻고, 답한 쪽 길로 간다(예 = 감지, 아니오 = 미감지 쪽 동작)
   - 리허설이 실제로 계산하는 변수(변수 조작 단계 등)는 묻지 않고 진짜 값으로 판단한다
@@ -70,7 +70,7 @@ def test_건너뛴_단계가_채우는_변수의_갈림은_묻고_답한_쪽으�
         waiter.join(timeout=5)
         questions = _messages(events, "question")
         assert len(questions) == 1, events
-        assert "파일수 == 0" in questions[0] and "리허설이 건너뛴 액션이 채웁니다" in questions[0] and "지금 값: 0" in questions[0]
+        assert "파일수 == 0" in questions[0] and "리허설이 건너뛴 액션이 채웁니다" in questions[0] and "현재 값: 0" in questions[0]
         assert seen == expected, f"답 {answer}: {seen}"
         assert any(("감지됨(가정)" if answer else "미감지(가정)") in m for m in _messages(events))
 
@@ -108,7 +108,7 @@ def test_질문_도중에_멈추면_어느_쪽_동작도_하지_않는다(monkey
 def test_둘째_바퀴부터는_질문에_몇_바퀴째인지_붙는다(monkeypatch):
     engine, events = _engine(monkeypatch)
     _directives(engine)
-    image = {"cond_type": "image", "name": "단추 보임", "images": []}
+    image = {"cond_type": "image", "name": "버튼 보임", "images": []}
     for lap in (0, 1):
         engine.current_global_run_count = lap
         events.clear()
@@ -116,7 +116,7 @@ def test_둘째_바퀴부터는_질문에_몇_바퀴째인지_붙는다(monkeypa
         engine._dry_run_check_trigger(image, {})
         waiter.join(timeout=5)
         question = _messages(events, "question")[0]
-        assert question.startswith("[전체 반복 2바퀴째] ") if lap else not question.startswith("["), question
+        assert question.startswith("[전체 반복 2회차] ") if lap else not question.startswith("["), question
 
 
 def test_스텝_뒤_대기가_줄에_나오고_실제로_기다리지는_않는다(monkeypatch):
@@ -129,30 +129,30 @@ def test_스텝_뒤_대기가_줄에_나오고_실제로_기다리지는_않는�
     engine._dry_run_simulate_action(dict(click, interval_mode="random", interval_min=1, interval_max=3))
     engine._dry_run_simulate_action(dict(click, interval=0))
     logs = _messages(events)
-    assert sum("기다리지 않고 바로 넘어갑니다" in m for m in logs) == 1, "대기를 건너뛴다는 안내는 한 번만"
+    assert sum("대기하지 않고 바로 진행합니다" in m for m in logs) == 1, "대기를 건너뛴다는 안내는 한 번만"
     lines = [m for m in logs if "누르기" in m]
     assert lines[0].endswith("⏱ 뒤에 2초 대기") and lines[1].endswith("⏱ 뒤에 0.5초 대기")
     assert lines[2].endswith("⏱ 뒤에 1~3초 무작위 대기") and "⏱" not in lines[3]
-    assert all(s == 0.0 for s in slept), f"리허설이 진짜로 기다렸다: {slept}"
+    assert all(s == 0.0 for s in slept), f"리허설이 진짜로 대기했다: {slept}"
 
 
 def test_사이클_뒤_대기가_기록에_나온다(monkeypatch):
     engine, events = _engine(monkeypatch)
-    engine.cycles = [{"name": "메모 쓰기", "actions": []}]
+    engine.cycles = [{"name": "메모 사용", "actions": []}]
     engine.global_sequence = [{"type": "cycle", "cycle_index": 0, "loop_mode": "count", "loop_count": 2, "interval": 2}]
     engine.global_loop_mode, engine.global_loop_count = "count", 1
     slept = []
     engine._sleep_with_check = lambda seconds, _final: slept.append(seconds)
     engine._complete_run = lambda _m: setattr(engine, "is_running", False)
     engine._macro_loop()
-    assert sum("사이클 '메모 쓰기' 뒤에 2초 대기" in m for m in _messages(events)) == 2
+    assert sum("사이클 '메모 사용' 뒤에 2초 대기" in m for m in _messages(events)) == 2
     assert 2 not in slept and 2.0 not in slept
 
 
 def test_창_안에서_사이클은_어느_창인지와_지금_있는지를_말한다(monkeypatch):
     engine, events = _engine(monkeypatch)
-    cycle = {"name": "메모 쓰기", "window_binding": {"enabled": True, "title_pattern": "메모장"}}
-    for found, word in (([], "지금은 그 창이 없습니다"), ([object()], "지금 그 창이 있습니다"), ([1, 2], "맞는 창이 2개")):
+    cycle = {"name": "메모 사용", "window_binding": {"enabled": True, "title_pattern": "메모장"}}
+    for found, word in (([], "현재 지정한 창이 없습니다"), ([object()], "현재 지정한 창이 있습니다"), ([1, 2], "맞는 창이 2개")):
         engine._rehearsal_binding_noted = set()
         events.clear()
         monkeypatch.setattr(macro_core, "windows_matching_binding", lambda wb, found=found: found)

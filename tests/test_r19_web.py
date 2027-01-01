@@ -25,7 +25,7 @@ def test_안_나타나면_하나도_없는지_말한다():
     runner, *_ = _runner(_LateLocator(10 ** 6, count=0))
     with pytest.raises(TimeoutError) as caught:
         runner.run(op="read", target_kind="role", target_role="heading", target_value="Example Domain", timeout=0.6)
-    assert "지금 페이지에 그런 것이 하나도 없습니다" in str(caught.value)
+    assert "현재 페이지에 맞는 대상이 없습니다" in str(caught.value)
     runner.close()
 
 
@@ -63,7 +63,7 @@ def test_실패하면_정지면_변수는_그대로():
     engine.variables["제목"] = "어제 제목"
     action = {"type": "browser", "op": "read", "var_name": "제목", "name": "제목 읽기", "on_error": "stop"}
     with pytest.raises(MacroTriggerException):
-        engine._browser_failed(action, "제목 읽기", "read", TimeoutError("못 찾음"))
+        engine._browser_failed(action, "제목 읽기", "read", TimeoutError("찾지 못함"))
     assert engine.variables["제목"] == "어제 제목"
 
 
@@ -80,5 +80,5 @@ def test_값을_돌려주지_않는_동작은_변수를_건드리지_않는다()
     engine = _engine()
     engine.variables["결과"] = "그대로"
     action = {"type": "browser", "op": "click", "var_name": "결과", "name": "누르기", "on_error": "continue"}
-    engine._browser_failed(action, "누르기", "click", TimeoutError("못 찾음"))
+    engine._browser_failed(action, "누르기", "click", TimeoutError("찾지 못함"))
     assert engine.variables["결과"] == "그대로"

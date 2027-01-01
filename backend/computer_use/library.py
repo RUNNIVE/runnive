@@ -19,7 +19,7 @@ from collections import Counter
 from typing import Any, Callable, Dict, List, Optional
 
 from . import sources as src
-from . import zipped
+from . import outside, reask, zipped
 from .scanner import Scanner, open_source, source_size
 from .store import CUStore
 from . import opener as op_mod
@@ -30,20 +30,33 @@ from . import review as review_mod
 SCAN_INTERVAL = 60.0
 FIRST_DELAY = 30.0
 TITLE_WINDOW = 256 << 10
-_SECRETISH = [
-    re.compile(r"https?://\S+"), re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+"), re.compile(r"\d{4,}"),
-    re.compile(r"\b[A-Za-z0-9_\-]{20,}\b"),
+# 제목에서 가리는 것 → 대신 적는 글. ●●●로만 바꾸면 화면이 깨진 것처럼 보여(2026-12-27 사용자 지적) 무엇을 가렸는지 적는다.
+_TITLE_MASKS = [
+    (re.compile(r"https?://\S+"), "(웹 주소)"),
+    (re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+"), "(이메일)"),
+    # 전화·주민등록·카드·계좌처럼 이어 적은 번호와 7자리가 넘는 숫자. 날짜(2026-12-24)와 계산할 숫자(1234)는 그대로 둔다.
+    (re.compile(r"(?<!\d)(?:0\d{1,2}[-. ]\d{3,4}[-. ]\d{4}|\d{6}-\d{7}|\d{4}[- ]\d{4}[- ]\d{4}(?:[- ]\d{1,4})?|\d{2,6}-\d{2,6}-\d{4,}|\d{7,})(?!\d)"),
+     "(가린 번호)"),
+    (re.compile(r"\b[A-Za-z0-9_\-]{20,}\b"), "(가린 값)"),
 ]
+# 이런 말이 있는 제목에서는 4자리 이상 숫자를 모두 가린다 - 비밀번호·인증번호일 수 있다.
+_CODE_WORDS = re.compile(r"비밀\s*번호|비번|암호|패스워드|인증|보안\s*코드|핀\s*번호|계좌|카드|전화|휴대폰|연락처|주민|여권|"
+                         r"\b(?:password|passcode|passwd|pw|pwd|pin|otp|code|cvc|cvv|token|secret|account|phone)\b", re.I)
+_CODE_NUMBER = re.compile(r"\d{4,}")
 
 
-def _clean_title(text: str, limit: int = 30) -> Optional[str]:
+def _clean_title(text: str, limit: int = 200) -> Optional[str]:
     first = text.strip().splitlines()[0].strip() if text and text.strip() else ""
-    for pattern in _SECRETISH:
-        first = pattern.sub("…", first)
-    first = re.sub(r"\s+", " ", first).strip(" …")
-    if len(first) < 2:
+    first = re.sub(r"\\+(?=[#*_`>\-\[\]]|$)", "", first).lstrip("# ")     # 마크다운 꾸밈 글자(\# 제목\)는 제목이 아니다
+    code = bool(_CODE_WORDS.search(first))
+    left = first
+    for pattern, shown in _TITLE_MASKS + ([(_CODE_NUMBER, "(가린 번호)")] if code else []):
+        first = pattern.sub(shown, first)
+        left = pattern.sub("", left)
+    first = re.sub(r"\s+", " ", first).strip()
+    if len(left.strip()) < 2:           # 가린 것뿐이면 제목으로 쓰지 않는다
         return None
-    return first if len(first) <= limit else first[:limit - 1] + "…"
+    return first if len(first) <= limit else first[:limit].rstrip()
 
 
 class CULibrary:
@@ -55,6 +68,7 @@ class CULibrary:
         self.on_change = on_change
         self.env = env
         self._titles: Dict[str, tuple] = {}
+        self._review_history: Dict[str, Dict[str, List[dict]]] = {}      # 검토에서 고른 것 되돌리기(메모리에만)
         self._thread: Optional[threading.Thread] = None
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -158,7 +172,14 @@ class CULibrary:
             roots[source.provider] = [{"path": r, "exists": os.path.isdir(r)} for r in source.roots(self.env)]
         return {"enabled": bool(s.get("enabled")), "providers": s["providers"], "range_days": s.get("range_days"),
                 "progress": p, "roots": roots, "rebuilt": self.store.rebuilt, "error": self._last_error,
-                "error_files": len(self.scanner.progress.get("errors") or {})}
+                "error_files": max(p.get("unreadable", 0), len(self.scanner.progress.get("errors") or {})),
+                "hidden_work": self._hidden_work(self.store.load_index())}
+
+    @staticmethod
+    def _hidden_work(index, provider="", hidden=False):
+        """'명령·파일만 한 기록 N개 보기'의 N - 눌렀을 때 정말 나올 것만(지금 고른 AI, 사용자가 감추지 않은 것)."""
+        return sum(1 for e in index["records"].values() if e.get("work_count") and not e.get("acting_count")
+                   and (not provider or e["provider"] == provider) and (hidden or not e.get("hidden")))
 
     # ---------------------------------------------------------------- 목록·머리
     def _public(self, entry: dict, record: Optional[dict] = None) -> dict:
@@ -167,22 +188,22 @@ class CULibrary:
         out = {k: entry.get(k) for k in ("record_id", "provider", "session_id", "kind", "parent", "forked_from",
                                           "format", "first_cu_at", "last_cu_at", "last_write_at", "cu_count",
                                           "acting_count", "cu_kinds", "apps", "activity", "status", "readable", "reason")}
-        out["observe_only"] = entry.get("acting_count", 0) == 0
+        out["work_count"] = entry.get("work_count", 0)
+        out["observe_only"] = not out["work_count"] and entry.get("acting_count", 0) == 0
         out["hidden"] = bool(overlay.get("hidden"))
         out["title"], out["title_source"] = self.title_for(entry, overlay)
         out["source_refs"] = [dict(r, exists=os.path.exists(r["path"])) for r in entry.get("source_refs", [])]
         return out
 
     def list(self, *, q: str = "", provider: str = "", todo: bool = False, hidden: bool = False,
-             observe_only: bool = False, offset: int = 0, limit: int = 50) -> Dict[str, Any]:
+             observe_only: bool = False, include_work: bool = False, offset: int = 0, limit: int = 50) -> Dict[str, Any]:
         index = self.store.load_index()
         rows = []
         for entry in index["records"].values():
             if provider and entry["provider"] != provider:
                 continue
-            if not entry.get("cu_count"):
-                continue            # 호출이 모두 부모 기록으로 넘어간 fork 사본 - 자기 몫의 CU가 없다
-            if not observe_only and entry.get("acting_count", 0) == 0:
+            if not (entry.get("acting_count") or (include_work and entry.get("work_count"))
+                    or (observe_only and entry.get("cu_count"))):
                 continue
             rows.append(entry)
         rows.sort(key=lambda e: -(e.get("last_cu_at") or e.get("last_write_at") or 0))
@@ -198,9 +219,13 @@ class CULibrary:
                 if q.lower() not in hay:
                     continue
             out.append(pub)
-        hidden_observe = sum(1 for e in index["records"].values() if e.get("cu_count") and e.get("acting_count", 0) == 0)
+        hidden_observe = sum(1 for e in index["records"].values() if e.get("cu_count") and e.get("acting_count", 0) == 0
+                             and (not provider or e["provider"] == provider) and (hidden or not e.get("hidden")))
         return {"records": out[offset:offset + limit], "total": len(out),
+                "hidden_work": 0 if include_work else self._hidden_work(index, provider, hidden),
                 "observe_only_count": hidden_observe if not observe_only else 0}
+
+    records = list
 
     def get(self, record_id: str) -> Dict[str, Any]:
         entry = self.store.load_index()["records"].get(record_id)
@@ -208,7 +233,8 @@ class CULibrary:
             raise KeyError(record_id)
         return self._public(entry)
 
-    def update(self, record_id: str, *, title: Any = ..., hidden: Any = ..., opened: Any = ...):
+    def update(self, record_id: str, *, title: Any = ..., hidden: Any = ..., opened: Any = ...,
+               show_work: Any = ...):
         with self.store.lock:
             index = self.store.load_index()
             entry = index["records"].get(record_id)
@@ -225,8 +251,13 @@ class CULibrary:
                 else:
                     overlay.pop("title", None)
                 self._titles.pop(record_id, None)
+                self._review_history.pop(record_id, None)
             if hidden is not ...:
                 overlay["hidden"] = bool(hidden)
+                entry["hidden"] = bool(hidden)       # 개수를 셀 때 기록 파일을 모두 열지 않게 목록에도 둔다
+                self.store.save_index(index)
+            if show_work is not ...:
+                overlay["show_work"] = bool(show_work)
             if opened is not ... and opened:
                 overlay["opened"] = True
                 if entry["status"] == "new":
@@ -262,6 +293,8 @@ class CULibrary:
             for cur in cursors["files"].values():
                 cur["offset"] = 0
                 cur["head_sha"] = None          # 다시 읽어야 지운 기록이 다시 잡힌다
+                if "db" in cur:
+                    cur["complete"] = False
             self.store.save_cursors(cursors)
         self.request_scan()
         return {"status": "restoring", "count": len(tombs["records"])}
@@ -304,6 +337,9 @@ class CULibrary:
             fresh = self.store.load_record(record_id)
             ov = fresh.setdefault("overlay", {})
             changed = ov.get("analysis_seen") != now_versions or not ov.get("opened")
+            if (ov.get("analysis_seen") or now_versions).get("parser") != now_versions["parser"]:
+                for picked in ((ov.get("promote") or {}).get("decisions") or {}).values():
+                    picked.setdefault("of", "old")          # 지문 없이 고른 결정 - 지금 같은 동작인지 알 수 없다
             ov["analysis_seen"], ov["opened"] = now_versions, True
             marks = self._task_marks(view["tasks"])
             if fresh.get("task_marks") != marks:
@@ -395,6 +431,9 @@ class CULibrary:
             "folded": sum(t["folded_count"] for t in tasks), "human": sum(t["human"] for t in tasks),
             "external": sum(t["external"] for t in tasks), "irreversible": sum(t["irreversible"] for t in tasks),
             "hidden_turns": result["hidden_turns"], "observe_turns": result.get("observe_turns", 0),
+            "work_turns": result.get("work_turns", 0),
+            # 다시 할 수 없는 동작(기록에 내용이 없음). 작업 목록에는 없으니 수라도 알린다.
+            "lost": sum(1 for r in holder["ir"].skipped if r["class"] == "impossible"),
             "surfaces": dict(sum((Counter(t.get("surfaces") or {}) for t in tasks), Counter())),
         }
         turns = []
@@ -402,7 +441,7 @@ class CULibrary:
             ids = [t["id"] for t in tasks if t["turn_id"] == turn["id"]]
             turns.append({"index": turn["index"], "status": turn["status"], "task_ids": ids})
         return {
-            "record_id": entry["record_id"], "versions": op_mod.versions(entry["provider"]),
+            "record_id": entry["record_id"], "provider": entry["provider"], "versions": op_mod.versions(entry["provider"]),
             "analyzed_at": holder["analyzed_at"], "source_role": holder["source_role"],
             "live": (entry.get("activity") or {}).get("state") in ("active", "resumed"),
             "last_write_at": entry.get("last_write_at"), "partial": holder["partial"],
@@ -474,7 +513,7 @@ class CULibrary:
         if ev is None or not isinstance(ev.get("text"), str):
             raise KeyError(native_id)
         if step.get("value_source") == "secret_like":
-            return {"status": "error", "code": "secret_like", "message": "비밀처럼 보이는 값이라 보여 주지 않습니다."}
+            return {"status": "error", "code": "secret_like", "message": "비밀처럼 보이는 값이라 표시하지 않습니다."}
         return {"status": "ok", "value": ev["text"]}
 
     def edit_overlay(self, record_id: str, op: Optional[Dict[str, Any]] = None, undo: bool = False) -> Dict[str, Any]:
@@ -493,7 +532,7 @@ class CULibrary:
                 clean = overlay_mod.validate_op(op or {})
                 current = self.opener.view(holder, rec)["tasks"]
                 if not overlay_mod.anchors_exist(current, clean):
-                    raise ValueError("편집할 자리를 찾지 못했습니다(기록이 바뀌었을 수 있습니다)")
+                    raise ValueError("편집할 위치를 찾지 못했습니다(기록이 변경됐을 수 있습니다)")
                 if clean["op"] in ("label", "unfold"):
                     ops = [o for o in ops if not (o.get("op") == clean["op"] and o.get("anchor") == clean["anchor"])]
                 if clean["op"] == "label" and clean["text"] and contains_typed(clean["text"], holder.get("values") or []):
@@ -536,6 +575,8 @@ class CULibrary:
         out = self._public_review(result)
         names = [t["name"] for t in holder["tasks"] if t["id"] in result["task_ids"]]
         out["default_name"] = (names[0] if names else "AI 기록에서 만든 작업")[:60]
+        stacks = self._review_stacks(record_id)
+        out["can_undo"], out["can_redo"] = bool(stacks["undo"]), bool(stacks["redo"])
         return out
 
     def _step(self, holder, step_id):
@@ -545,12 +586,49 @@ class CULibrary:
                     return step
         raise KeyError(step_id)
 
+    # 검토에서 고른 것의 되돌리기(↩·Ctrl+Z). 창 크기 재기(calibration)는 고른 것이 아니라 잰 값이라 되돌리지 않는다.
+    _REVIEW_UNDO_FIELDS = ("decisions", "window_titles")
+    _REVIEW_UNDO_MAX = 50
+
+    def _review_picks(self, promote: dict) -> dict:
+        return copy.deepcopy({k: promote.get(k) or {} for k in self._REVIEW_UNDO_FIELDS})
+
+    def _review_stacks(self, record_id: str) -> Dict[str, List[dict]]:
+        return self._review_history.setdefault(record_id, {"undo": [], "redo": []})
+
     def _save_promote(self, record_id: str, change: Callable[[dict], None]):
         with self.store.lock:
             rec = self.store.load_record(record_id)
             promote = rec.setdefault("overlay", {}).setdefault("promote", {})
+            before = self._review_picks(promote)
             change(promote)
             self.store.save_record(record_id, rec)
+            if self._review_picks(promote) != before:
+                stacks = self._review_stacks(record_id)
+                stacks["undo"] = (stacks["undo"] + [before])[-self._REVIEW_UNDO_MAX:]
+                stacks["redo"] = []
+
+    @staticmethod
+    def _live_decisions(promote: dict, holder: dict) -> dict:
+        """새로 고를 때, 이제 다른 동작을 가리키는 옛 결정은 지운다."""
+        decisions = promote.setdefault("decisions", {})
+        for step_id in review_mod.stale_decisions(holder, decisions):
+            del decisions[step_id]
+        return decisions
+
+    def review_undo(self, record_id: str, select: Dict[str, Any], backwards: bool = True) -> Dict[str, Any]:
+        """검토에서 마지막으로 고른 것 하나를 되돌리거나(backwards) 다시 한다. 앱을 켜 둔 동안만 기억한다."""
+        source, target = ("undo", "redo") if backwards else ("redo", "undo")
+        with self.store.lock:
+            stacks = self._review_stacks(record_id)
+            if not stacks[source]:
+                return dict(self.review(record_id, select), moved=False)
+            rec = self.store.load_record(record_id)
+            promote = rec.setdefault("overlay", {}).setdefault("promote", {})
+            stacks[target].append(self._review_picks(promote))
+            promote.update(copy.deepcopy(stacks[source].pop()))
+            self.store.save_record(record_id, rec)
+        return dict(self.review(record_id, select), moved=True)
 
     def review_decide(self, record_id: str, select: Dict[str, Any], step_id: str,
                       decision: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -561,13 +639,21 @@ class CULibrary:
         if decision is None:
             clean = None
         else:
-            command = next((e.get("command") for e in step.get("events") or [] if e.get("command")), None)
-            clean = review_mod.clean_decision(step, decision, command=command if decision.get("shell") else None)
+            todo = outside.events_of(step) if decision.get("shell") else []
+            reask_seen = None
+            if decision.get("reask") is not None:
+                # 그대로 재생할 수 없는 동작이 있는 단계만, 그리고 사람이 지금 초안을 연 뒤에만(seen)
+                _e, _h, _p, result = self._review_state(record_id, select)
+                view = next((v for v in result["steps"] if v["id"] == step_id), None)
+                if view is not None and "reask" in view["options"]:
+                    reask_seen = reask.seen_of(reask.draft(step, holder["ir"]))
+            clean = review_mod.clean_decision(step, decision, seen=outside.step_digest(todo) if todo else None,
+                                              reask_seen=reask_seen)
 
         def change(promote):
-            decisions = promote.setdefault("decisions", {})
+            decisions = self._live_decisions(promote, holder)
             if clean:
-                decisions[step_id] = clean
+                decisions[step_id] = dict(clean, of=review_mod.step_mark(step))
             else:
                 decisions.pop(step_id, None)
         self._save_promote(record_id, change)
@@ -576,18 +662,31 @@ class CULibrary:
     def review_drop_unconvertible(self, record_id: str, select: Dict[str, Any]) -> Dict[str, Any]:
         """변환 불가 단계를 한꺼번에 '빼기'로. 이미 결정이 있는 단계(대안을 고른 것)는 그대로 둔다.
         '결정 지우기'로 하나씩 되돌릴 수 있다."""
-        _entry, _holder, _promote, result = self._review_state(record_id, select)
+        _entry, holder, _promote, result = self._review_state(record_id, select)
         ids = review_mod.unconvertible_open(result)
 
         def change(promote):
-            decisions = promote.setdefault("decisions", {})
+            decisions = self._live_decisions(promote, holder)
             for step_id in ids:
-                decisions[step_id] = {"keep": "drop"}
+                decisions[step_id] = {"keep": "drop", "of": review_mod.step_mark(self._step(holder, step_id))}
         if ids:
             self._save_promote(record_id, change)
         out = self.review(record_id, select)
         out["dropped"] = len(ids)
         return out
+
+    def review_accept_positions(self, record_id: str, select: Dict[str, Any]) -> Dict[str, Any]:
+        """위치만 확인하면 되는 단계를 한꺼번에 '그대로 쓰기'로. 되돌리기 한 번이면 모두 돌아온다."""
+        _entry, holder, _promote, result = self._review_state(record_id, select)
+        ids = [v["id"] for v in result["steps"] if v["why"] in ("window_guess", "screen_position")]
+
+        def change(promote):
+            decisions = self._live_decisions(promote, holder)
+            for step_id in ids:
+                decisions[step_id] = dict(decisions.get(step_id) or {}, keep="accept", of=review_mod.step_mark(self._step(holder, step_id)))
+        if ids:
+            self._save_promote(record_id, change)
+        return dict(self.review(record_id, select), accepted=len(ids))
 
     def review_calibrate(self, record_id: str, select: Dict[str, Any], app: str) -> Dict[str, Any]:
         _entry, holder, promote, result = self._review_state(record_id, select)
@@ -603,7 +702,7 @@ class CULibrary:
         if not measured:
             raise review_mod.ReviewError("window_not_found", "그 창이 지금 열려 있지 않습니다. 창을 열고 다시 누르세요.")
         if measured.get("error") == "minimized":
-            raise review_mod.ReviewError("window_minimized", "창이 최소화돼 있습니다. 창을 화면에 띄우고 다시 누르세요.")
+            raise review_mod.ReviewError("window_minimized", "창이 최소화돼 있습니다. 창을 화면에 표시하고 다시 누르세요.")
         keep = {k: measured[k] for k in ("scale", "caption_px", "border_px", "measured", "basis")}
         keep["at"] = self.store_clock()
         self._save_promote(record_id, lambda promote: promote.setdefault("calibration", {}).__setitem__(app, keep))
@@ -631,10 +730,14 @@ class CULibrary:
         self.opener.view(holder, rec)
         step = self._step(holder, step_id)
         if what == "command":
-            ev = next((e for e in step.get("events") or [] if e.get("command")), None)
-            if not ev:
+            todo = outside.events_of(step)
+            if not todo:
                 raise KeyError(step_id)
-            return {"status": "ok", "command": ev["command"], "shell": ev.get("shell"), "cwd": ev.get("cwd")}
+            return {"status": "ok", "command": outside.shown(todo), "count": len(todo), "seen": outside.step_digest(todo)}
+        if what == "reask":
+            # AI에게 다시 시킬 글의 초안 - 메모리에서 만들어 보여 주기만 한다. 고른 글은 review_decide가 받는다.
+            proposal = reask.draft(step, holder["ir"])
+            return {"status": "ok", **proposal, "seen": reask.seen_of(proposal)}
         if what == "window":
             win = next((e.get("window") for e in step.get("events") or [] if isinstance(e.get("window"), dict)), None)
             if not win:
@@ -651,7 +754,7 @@ class CULibrary:
         entry, holder, _promote, result = self._review_state(record_id, select)
         conv = result["conversion"]
         if not result["ready"]:
-            raise review_mod.ReviewError("review_required", f"결정이 {result['remaining']}개 남았습니다.")
+            raise review_mod.ReviewError("review_required", f"정하지 않은 단계가 {result['remaining']}개 있습니다.")
         clean_name = " ".join(str(name or "").split())[:60] or "AI 기록에서 만든 작업"
         # 창 사이클 이름은 사용자가 정한 이름으로(컴파일러 기본 '창 작업' 대신). 변환 결과의 사본에만.
         # 창 없는 단계 묶음은 기존 repeat(1번) 단계로 감싸 이름을 붙인다 - 실행은 같다(사이클 하나, 한 번).
@@ -674,7 +777,7 @@ class CULibrary:
         preview = tc.preview(conv, clean_name, store)
         compiled = SimpleWorkflowCompiler(store.assets_dir).compile(
             clean_name, copy.deepcopy(conv["steps"]), inputs=copy.deepcopy(conv["inputs"]),
-            metadata={"description": "AI 작업 기록에서 검토 후 만든 워크플로"})
+            metadata={"description": "AI 작업 기록에서 검토 후 만든 매크로"})
         return {"entry": entry, "result": result, "conversion": conv, "preview": preview,
                 "data": compiled["data"], "name": clean_name}
 
@@ -712,7 +815,8 @@ class CULibrary:
         stamp = None
         if own:
             try:
-                stamp = os.stat(own).st_mtime_ns
+                # WAL에만 쓰면 본 파일 시각은 그대로여도 제목에 들어갈 작업 수가 바뀐다.
+                stamp = (os.stat(own).st_mtime_ns, entry.get("cu_count"), entry.get("work_count"))
             except OSError:
                 own = None
         cached = self._titles.get(entry["record_id"])
@@ -724,7 +828,7 @@ class CULibrary:
                 if entry["provider"] == "claude_code":
                     text = self._claude_title(own, entry["session_id"])
                     source = "provider_title"
-                else:
+                elif entry["provider"] == "codex":
                     text = self._codex_title(own)
                     source = "first_request"
             except OSError:
@@ -733,6 +837,8 @@ class CULibrary:
             label = src.source(entry["provider"]).label
             kind = "데스크톱" if entry.get("cu_kinds", {}).get("desktop") else "브라우저"
             text, source = f"{label} {kind} 조작 {entry.get('cu_count', 0)}번", "structure"
+            if not entry.get("acting_count") and entry.get("work_count"):
+                text = f"{label} 명령·파일 변경 {entry['work_count']}번"
         self._titles[entry["record_id"]] = (stamp, text, source)
         return text, source
 

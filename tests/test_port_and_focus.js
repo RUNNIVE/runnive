@@ -31,12 +31,12 @@ for (const [name, source] of [['main.js', mainJs], ['overlay.js', overlayJs]]) {
     const hits = codeLines(source).match(/127\.0\.0\.1:8000|localhost:8000/g) || [];
     check(hits.length === 0,
         `${name}가 아직 포트를 박아두고 있습니다 (${hits.length}곳). ` +
-        `location.origin / location.host를 쓰세요.`);
+        `location.origin / location.host를 사용하세요.`);
 }
 
-check(mainJs.includes('location.origin'), 'main.js가 location.origin을 쓰지 않습니다.');
-check(mainJs.includes('location.host'), 'main.js의 WebSocket이 location.host를 쓰지 않습니다.');
-check(overlayJs.includes('location.origin'), 'overlay.js가 location.origin을 쓰지 않습니다.');
+check(mainJs.includes('location.origin'), 'main.js가 location.origin을 사용하지 않습니다.');
+check(mainJs.includes('location.host'), 'main.js의 WebSocket이 location.host를 사용하지 않습니다.');
+check(overlayJs.includes('location.origin'), 'overlay.js가 location.origin을 사용하지 않습니다.');
 
 // ── 서버도 실제 포트를 따라가야 한다 ─────────────────────────────────────────
 // 화면만 고치고 여기를 두면, 화면은 뜨는데 모든 POST가 forbidden_origin으로 막힌다.
@@ -57,7 +57,7 @@ check(mainApp.includes('DEFAULT_PORT'),
 check(/DEFAULT_PORT\s*=\s*8000/.test(mainApp),
     '선호 포트가 8000이 아닙니다.');
 check(mainApp.includes('_show_running_instance'),
-    '이미 떠 있는 Ornel의 창을 대신 띄워주는 길이 사라졌습니다.');
+    '이미 열려 있는 Ornel의 창을 대신 띄워주는 길이 사라졌습니다.');
 
 // ── 나중에 켜진 쪽이 어디를 두드릴지 알아야 한다 ────────────────────────────
 // 8000이 막혀 8010으로 물러난 PC에서는, 실제 포트를 남겨두지 않으면 두 번째 실행도
@@ -67,7 +67,7 @@ check(/_write_runtime_port\(APP_PORT\)/.test(mainApp),
 check(/_show_running_instance\(port=_read_runtime_port\(\)/.test(mainApp),
     '두 번째 실행이 선호 포트만 두드리고 있습니다.');
 check(fs.readFileSync('agent_cli.py', 'utf8').includes('runtime'),
-    'AI 다리가 실제 포트를 찾아보지 않습니다 - 8010에 뜬 앱에 붙지 못합니다.');
+    'AI 다리가 실제 포트를 찾아보지 않습니다 - 8010에 표시된 앱에 붙지 못합니다.');
 
 // ── 단일 실행은 자물쇠로 판단한다 ───────────────────────────────────────────
 // 포트를 두드려 "Ornel인가?"를 묻던 시절, 먼저 켜진 쪽이 자리는 잡았지만 아직
@@ -80,7 +80,7 @@ check(/CreateMutexW/.test(mainApp),
 check(/if not _claim_single_instance\(\)( and not _wait_for_running_instance\(\))?:/.test(mainApp),
     '시작 분기가 자물쇠를 보지 않습니다.');
 check(!/_who_owns_port/.test(mainApp),
-    '포트로 단일 실행을 짐작하던 옛 길이 남아 있습니다.');
+    '포트로 단일 실행을 추정하던 옛 길이 남아 있습니다.');
 
 // ── 확인과 자리 잡기 사이에 틈이 없어야 한다 ────────────────────────────────
 // 포트가 비었는지 "확인만" 하고 소켓을 놓으면, uvicorn이 실제로 잡기까지의 틈에
@@ -101,7 +101,7 @@ check(/target=start_server, args=\(_server_socket,\)/.test(mainApp),
 // 여는 곳이 42군데라 호출부마다 고치지 않고 열리는 순간을 한 곳에서 감시한다.
 check(mainJs.includes('autoFocusModals'), '모달 자동 포커스가 없습니다.');
 check(mainJs.includes('MutationObserver'),
-    '모달 열림을 감시하지 않습니다(호출부 42곳을 각각 고치는 방식은 빠뜨리기 쉽습니다).');
+    '모달 열림을 감시하지 않습니다(호출부 42곳을 각각 수정하는 방식은 빠뜨리기 쉽습니다).');
 check(/닫기|×/.test(mainJs.slice(mainJs.indexOf('autoFocusModals'))),
     '닫기 버튼에 포커스가 가면 Enter로 창이 닫힙니다 - 제외 처리가 없습니다.');
 

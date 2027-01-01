@@ -52,14 +52,14 @@ def test_주간_일지는_자주_멈춘_곳과_굳혀도_될_판단을_알려_�
     slots = [{"macro": "보고", "condition": "팝업", "answers": [
         {"at": t + i, "executor": "human", "kind": "boolean", "value": True, "label": "예"} for i in range(6)]}]
     d = build_digest(start=start, end=end, human_runs=human, agent_runs=agent, judgment_slots=slots,
-                     executor_labels={"human": "사람"})
-    assert d["runs"] == {"done": 1, "failed": 2, "stopped": 0, "total": 3, "minutes": 4.0, "done_with_issues": 0, "interrupted": 0,
+                     executor_labels={"human": "사용자"})
+    assert d["runs"] == {"done": 1, "failed": 2, "stopped": 0, "total": 3, "minutes": 4.0, "done_with_issues": 0, "timed_out": 0, "interrupted": 0,
                          "refused": 0, "stopped_by": {}}
     assert d["top_failures"][0] == {"macro": "정리", "why": "창을 찾지 못함", "count": 2}
     assert d["ai_runs"]["total"] == 1                       # 지난달 실행은 빼고
-    assert d["judgments"] == {"total": 6, "by_executor": {"사람": 6},
+    assert d["judgments"] == {"total": 6, "by_executor": {"사용자": 6},
                               "graduation_ready": [{"macro": "보고", "condition": "팝업", "recent": 6}]}
-    assert any("2번 멈췄습니다" in s for s in d["suggestions"]) and any("📌" in s for s in d["suggestions"])
+    assert any("2번 정지했습니다" in s for s in d["suggestions"]) and any("📌" in s for s in d["suggestions"])
     text = digest_text(d)
     assert "실행 3번" in text and "창을 찾지 못함" in text
 
@@ -68,6 +68,16 @@ def test_실행이_없는_주():
     start, end = week_range(_ts(2026, 10, 17))
     d = build_digest(start=start, end=end, human_runs=[])
     assert d["runs"]["total"] == 0 and d["suggestions"] == ["이번 주에는 실행 기록이 없습니다."]
+
+
+def test_대기_시간_초과는_직접_정지로_세지_않는다():
+    start, end = week_range(_ts(2026, 10, 17))
+    runs = [{"macro": "주문", "outcome": "stopped", "stopped_by": who, "started_at": start + i, "ended_at": start + i + 1}
+            for i, who in enumerate(["대기 시간 초과"] * 4 + ["F10"])]
+    d = build_digest(start=start, end=end, human_runs=runs)
+    assert (d["runs"]["stopped"], d["runs"]["timed_out"], d["runs"]["stopped_by"]) == (1, 4, {"F10": 1})
+    assert "직접 정지 1 (F10 1) · 대기 시간 초과로 정지 4" in digest_text(d)
+    assert not any("직접 세운" in s for s in d["suggestions"])
 
 
 def test_서버는_실제_실행의_끝을_일지에_남긴다(monkeypatch, tmp_path):

@@ -1,14 +1,14 @@
 # SPDX-FileCopyrightText: 2026 ORNel
 # SPDX-License-Identifier: GPL-3.0-only
-"""워크플로 실행 입력 계약 (Phase 4.0b).
+"""매크로 실행 입력 계약 (Phase 4.0b).
 
-실행에 필요한 입력은 워크플로 자체(Script v2 `input` 문장)에 속한다. 지키는 것:
+실행에 필요한 입력은 매크로 자체(Script v2 `input` 문장)에 속한다. 지키는 것:
   - 선언 문법: text/number/boolean/secret, required 또는 default 중 하나, secret 기본값 금지, 왕복
   - 빠진 필수 입력은 빈 값·0·false로 대신하지 않고 **시작 전에** 거절 - 사람 실행·AI 실행 같은 규칙
   - 공용 값 조회기: 변수 → 실행 입력. 같은 이름 변수는 입력이 시작값, 그 뒤로는 변수가 앞선다.
     글자 펼치기·변수 조건·수식·목록 반복이 모두 같은 규칙을 쓰고, 형식(숫자·불리언·글자)을 지킨다
   - 비밀 입력은 파일·변수·실행 기록·로그·수식·리허설 설명 어디에도 남지 않는다
-  - 카탈로그 input_schema는 선언의 파생값. 옛 카탈로그 전용 워크플로는 깨지지 않고, 손실 없을 때만 옮긴다
+  - 카탈로그 input_schema는 선언의 파생값. 옛 카탈로그 전용 매크로는 깨지지 않고, 손실 없을 때만 옮긴다
 실제 마우스·키보드는 쓰지 않는다(리허설과 엔진 함수만 쓴다).
 """
 import json
@@ -34,12 +34,12 @@ input "관리자비밀번호" type=secret required
 input "메모" type=text default=""
 variable "결과" text=""
 
-cycle "담기" step_wait=0s:
-    capture "담기" into="결과" from=literal value="${검색어}/${최대개수}/${새창으로열기}/${메모}"
-    paste "비밀 넣기" text "${관리자비밀번호}"
+cycle "저장" step_wait=0s:
+    capture "저장" into="결과" from=literal value="${검색어}/${최대개수}/${새창으로열기}/${메모}"
+    paste "비밀 추가" text "${관리자비밀번호}"
 
 sequence repeat 1:
-    run cycle "담기"
+    run cycle "저장"
 '''
 
 
@@ -84,7 +84,7 @@ def test_잘못된_선언은_줄과_까닭을_알린다():
         'input "x" type=date required': "text/number/boolean/secret",
         'input "x" type=number default=abc': "숫자여야",
         'input "x" type=boolean default=maybe': "on 또는 off",
-        'input "반복횟수" type=number required': "엔진이 실행 중에 넣어 주는 이름",
+        'input "반복횟수" type=number required': "엔진이 실행 중에 추가해 주는 이름",
         'input "x" type=text required\ninput "x" type=text required': "겹칩니다",
     }
     for line, words in cases.items():
@@ -94,14 +94,14 @@ def test_잘못된_선언은_줄과_까닭을_알린다():
 
 
 def test_같은_이름_변수와의_충돌():
-    body = 'cycle "c":\n    capture "담기" into="x" from=literal value="1"\nsequence repeat 1:\n    run cycle "c"\n'
-    assert "스스로 채우는 이름" in _parse_error('version 2\ninput "x" type=text required\n' + body)
+    body = 'cycle "c":\n    capture "저장" into="x" from=literal value="1"\nsequence repeat 1:\n    run cycle "c"\n'
+    assert "자동으로 저장되는 변수 이름" in _parse_error('version 2\ninput "x" type=text required\n' + body)
     # 같은 이름의 variable을 선언하면 '입력 = 시작값' 계약이라 괜찮다
     ok = sf.parse_script('version 2\ninput "x" type=text required\nvariable "x" text=""\n' + body)
     assert ok["inputs"][0]["name"] == "x"
-    assert "글자 변수" in _parse_error('version 2\ninput "n" type=number required\nvariable "n" text=""\n')
+    assert "텍스트 변수" in _parse_error('version 2\ninput "n" type=number required\nvariable "n" text=""\n')
     assert "숫자 변수" in _parse_error('version 2\ninput "t" type=text required\nvariable "t" value=1\n')
-    assert "담을 수 없습니다" in _parse_error('version 2\ninput "s" type=secret required\nvariable "s" text=""\n')
+    assert "저장할 수 없습니다" in _parse_error('version 2\ninput "s" type=secret required\nvariable "s" text=""\n')
 
 
 def test_v1에는_입력_선언이_없다():
@@ -111,7 +111,7 @@ def test_v1에는_입력_선언이_없다():
     except ValueError as exc:
         assert "v1" in str(exc)
     else:
-        raise AssertionError("입력이 있는 상태를 v1로 써 버렸습니다(선언이 사라집니다)")
+        raise AssertionError("입력이 있는 상태를 v1로 사용해 버렸습니다(선언이 사라집니다)")
 
 
 def test_입력이_없는_매크로는_모양과_지문이_그대로다():
@@ -129,7 +129,7 @@ def test_부분_수정은_입력을_바꾸거나_더하고_지우지_않는다()
     by_name = {d["name"]: d for d in patched["inputs"]}
     assert by_name["최대개수"]["default"] == 20.0 and "새것" in by_name
     assert len(patched["inputs"]) == len(base["inputs"]) + 1, "적지 않은 입력이 사라졌습니다"
-    assert [d["name"] for d in patched["inputs"]][:5] == [d["name"] for d in base["inputs"]], "자리가 바뀌었습니다"
+    assert [d["name"] for d in patched["inputs"]][:5] == [d["name"] for d in base["inputs"]], "위치가 변경됐습니다"
 
 
 def test_실행_의미_비교에_입력이_들어간다():
@@ -209,7 +209,7 @@ def test_비밀_입력은_실제_입력_동작에서만_펼친다():
     e = _started(_engine([{"name": "pw", "type": "secret", "required": True}]), {"pw": 비밀값})
     assert e._expand_placeholders("${pw}", secret_inputs=True) == 비밀값
     assert e._expand_placeholders("${pw}", allow_secrets=True) == "${pw}", (
-        "값을 넣는 동작이 아닌 칸(알림·파일·창 찾기 등)에서 펼쳤습니다")
+        "값을 입력하는 동작이 아닌 칸(알림·파일·창 찾기 등)에서 펼쳤습니다")
     assert e._expand_placeholders("${pw}", allow_secrets=False, secret_inputs=True) == "${pw}", (
         "설명·로그 쪽에서 펼쳤습니다")
     assert "pw" not in e._expression_names()
@@ -222,7 +222,7 @@ def test_비밀_입력은_실제_입력_동작에서만_펼친다():
 def _runnable(decls_text):
     return sf.parse_script(
         "version 2\n" + decls_text + 'variable "결과" text=""\n'
-        'cycle "c" step_wait=0s:\n    capture "담기" into="결과" from=literal value="${q}"\n'
+        'cycle "c" step_wait=0s:\n    capture "저장" into="결과" from=literal value="${q}"\n'
         "sequence repeat 1:\n    run cycle \"c\"\n")
 
 
@@ -295,10 +295,10 @@ def test_AI_리허설은_비밀을_치환하지_않고_기록에서_가린다():
     assert 비밀값 not in json.dumps(runtime.get_run(run["run_id"]), ensure_ascii=False)
 
 
-def test_옛_워크플로_실행은_예전과_같다():
+def test_옛_매크로_실행은_예전과_같다():
     """선언이 없는 매크로는 본문 참조로 필요한 입력을 판단하던 옛 동작 그대로."""
     data = sf.parse_script('version 2\nvariable "결과" text=""\ncycle "c" step_wait=0s:\n'
-                           '    capture "담기" into="결과" from=literal value="${q}"\n'
+                           '    capture "저장" into="결과" from=literal value="${q}"\n'
                            'sequence repeat 1:\n    run cycle "c"\n')
     assert "inputs" not in data
     try:
@@ -339,11 +339,11 @@ def test_손실_없이_못_옮기는_옛_규칙은_카탈로그에만_남는다(
     assert store.validate_inputs_for_run(meta, {"파일": "C:/a.txt"}) == {"파일": "C:/a.txt"}
 
 
-def test_카탈로그만_있던_워크플로는_다음_저장에서_선언으로_옮긴다():
+def test_카탈로그만_있던_매크로는_다음_저장에서_선언으로_옮긴다():
     store = _store()
     body = sf.generate_script(sf.parse_script(
         'version 2\nvariable "결과" text=""\ncycle "c" step_wait=0s:\n'
-        '    capture "담기" into="결과" from=literal value="${q}"\nsequence repeat 1:\n    run cycle "c"\n'))
+        '    capture "저장" into="결과" from=literal value="${q}"\nsequence repeat 1:\n    run cycle "c"\n'))
     created = store.create("옛것", body, metadata={"input_schema": {"q": {"type": "string", "required": True}}})
     assert created.get("input_migration") == "migrated"
     text = open(os.path.join(store.saves_dir, created["id"]), encoding="utf-8").read()
@@ -470,7 +470,7 @@ def _secret_case(secret):
             subprocess.Popen = real_popen
             e._browser_failed({"name": "웹", "value": "${pw}", "on_error": "continue"}, "웹", "fill",
                               RuntimeError(f"fill failed: {secret}"))
-            notice = e._expand_placeholders("보낼 문구 ${pw}", label="알림")
+            notice = e._expand_placeholders("전송할 문구 ${pw}", label="알림")
             described = e._describe_action_for_dry_run({"type": "paste", "source": "text", "text": "${pw}"})
     finally:
         subprocess.Popen = real_popen
@@ -479,15 +479,17 @@ def _secret_case(secret):
     return e, said, out.getvalue(), delivered, notice, described
 
 
-def test_짧은_비밀도_필요한_동작에는_전달되고_문구에는_없다():
+def test_짧은_비밀도_필요한_동작에는_전달되고_문구에는_없다(monkeypatch):
+    import window_utils
+    monkeypatch.setattr(window_utils, "foreground_window", lambda: 7)      # 화면이 잠겨 있으면 맨 앞 창이 없다
     for secret in 짧은_비밀들:
         e, said, printed, delivered, notice, described = _secret_case(secret)
         assert delivered.get("paste") == secret, (secret, "붙여넣기에 실제 값이 안 갔습니다")
         assert secret in str(delivered.get("command")), (secret, "명령에 실제 값이 안 갔습니다")
         everything = "\n".join(said) + printed + str(e._last_browser_error) + str(described)
         assert secret not in everything, (secret, [m for m in said if secret in m], printed[-300:])
-        assert notice == "보낼 문구 ${pw}", "값을 넣는 동작이 아닌 칸에서 비밀 입력을 펼쳤습니다"
-        assert any("비밀 입력" in m for m in said), "펼치지 않은 까닭을 알리지 않았습니다"
+        assert notice == "전송할 문구 ${pw}", "값을 입력하는 동작이 아닌 칸에서 비밀 입력을 펼쳤습니다"
+        assert any("비밀 입력" in m for m in said), "펼치지 않은 이유를 알리지 않았습니다"
         assert secret not in json.dumps(e.macro_data_dict(), ensure_ascii=False)
 
 
@@ -526,8 +528,8 @@ def test_짧은_비밀은_AI_실행_기록에도_없다():
 
 def test_AI_실행과_사람_실행이_같은_표기로_값을_쓴다():
     """선언한 입력은 AI 경로도 사본 치환 대신 공용 값 조회기로 푼다(10.0·True가 아니라 10·true).
-    키보드·마우스를 안 쓰는 '값 담기'만 있는 워크플로를 실제로 돌려 담긴 값을 비교한다."""
-    body = DOC.replace('    paste "비밀 넣기" text "${관리자비밀번호}"\n', "").replace(
+    키보드·마우스를 안 쓰는 '변수에 값 저장'만 있는 매크로를 실제로 돌려 담긴 값을 비교한다."""
+    body = DOC.replace('    paste "비밀 추가" text "${관리자비밀번호}"\n', "").replace(
         'input "관리자비밀번호" type=secret required\n', "")
     store = _store()
     created = store.create("표기", body)
@@ -541,13 +543,13 @@ def test_AI_실행과_사람_실행이_같은_표기로_값을_쓴다():
     assert ai_value == human_value == "ab1/10/true/", (ai_value, human_value)
 
 
-# ---------------------------------------------------------------- 4.0b 마무리: 옛 워크플로를 앱에서 열기
+# ---------------------------------------------------------------- 4.0b 마무리: 옛 매크로를 앱에서 열기
 LEGACY_BODY = ('version 2\nvariable "결과" text=""\ncycle "c" step_wait=0s:\n'
-               '    capture "담기" into="결과" from=literal value="${q}/${n}"\nsequence repeat 1:\n    run cycle "c"\n')
+               '    capture "저장" into="결과" from=literal value="${q}/${n}"\nsequence repeat 1:\n    run cycle "c"\n')
 
 
 def _legacy_workflow(schema, name):
-    """본문엔 선언이 없고 카탈로그에만 규칙이 있는 옛 워크플로를 서버의 (시험용) 저장 폴더에 만든다."""
+    """본문엔 선언이 없고 카탈로그에만 규칙이 있는 옛 매크로를 서버의 (시험용) 저장 폴더에 만든다."""
     import backend.server as server
     store = AgentWorkflowStore(server.SAVES_DIR, server.SCRIPT_ASSETS_DIR,
                                catalog_path=os.path.join(tempfile.mkdtemp(), "catalog.json"), script_module=sf)
@@ -560,7 +562,7 @@ def _legacy_workflow(schema, name):
     return store, path
 
 
-def test_옛_워크플로를_앱에서_열면_입력창이_뜨고_파일은_그대로다():
+def test_옛_매크로를_앱에서_열면_입력창이_뜨고_파일은_그대로다():
     import backend.server as server
     real_engine, real_store = server.engine, server.workflow_store
     name = "옛작업_%d.ams" % int(time.time() * 1000)
@@ -574,9 +576,9 @@ def test_옛_워크플로를_앱에서_열면_입력창이_뜨고_파일은_그�
         assert result["status"] == "loaded" and result.get("input_migration") == "pending_save", result
         assert [(d["name"], d["type"]) for d in server.engine.inputs] == [("q", "text"), ("n", "number")]
         assert server.engine.inputs[0]["note"] == "찾을 말"
-        assert open(path, "rb").read() == before, "여는 것만으로 파일이 바뀌었습니다"
+        assert open(path, "rb").read() == before, "여는 것만으로 파일이 변경됐습니다"
         assert not server.engine.is_dirty(), "열기만 했는데 '저장 안 한 변경'이 되었습니다"
-        assert server.get_full_state()["inputs"] == server.engine.inputs, "시작 창이 쓸 선언이 화면 상태에 없습니다"
+        assert server.get_full_state()["inputs"] == server.engine.inputs, "시작 창이 사용할 선언이 화면 상태에 없습니다"
         # 시작 입구(▶·F9·여기부터·재개가 모두 이 입구를 지난다)가 그 선언으로 묻는다
         response = server.start_engine(server.EngineStartRequest(inputs={}))
         assert json.loads(response.body)["reason"] == "inputs_required"
@@ -602,9 +604,9 @@ def test_손실_없이_못_옮기는_옛_규칙은_앱에서도_낮추지_않는
     try:
         result = server.load_macro(server.SaveRequest(filename=name))
         assert result.get("input_migration") == "catalog_only", result
-        assert server.engine.inputs == [], "path를 text 등으로 조용히 낮췄습니다"
+        assert server.engine.inputs == [], "path를 text 등으로 알림 없이 낮췄습니다"
         assert open(path, "rb").read() == before
-        assert store.metadata_for(name)["input_schema"]["q"]["type"] == "path", "카탈로그 규칙이 바뀌었습니다"
+        assert store.metadata_for(name)["input_schema"]["q"]["type"] == "path", "카탈로그 규칙이 변경됐습니다"
     finally:
         server.engine, server.workflow_store = real_engine, real_store
         if os.path.exists(path):

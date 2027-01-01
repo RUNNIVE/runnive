@@ -28,7 +28,7 @@ def _시간판정(설정):
     e = _엔진()
     c = dict(설정, name="시간조건", cond_type="time")
     결과 = e._evaluate_single_condition(c, None, "")
-    return 결과, [m for m in e.말 if "쓸 수 없어" in m]
+    return 결과, [m for m in e.말 if "사용할 수 없어" in m]
 
 
 # ── 시간 조건 ────────────────────────────────────────────────────────────────
@@ -36,16 +36,16 @@ def test_한_번만인데_날짜를_안_적으면_알려준다():
     """가장 흔한 실수다 - '매일'을 고르려다 '한 번만'인 채로 저장하는 경우."""
     결과, 안내 = _시간판정({"time_mode": "once", "scheduled_time": "10:00"})
     assert 결과 is False
-    assert 안내, "조용히 안 걸립니다 - 사용자는 이유를 알 수 없습니다"
+    assert 안내, "알림 없이 안 걸립니다 - 사용자는 이유를 알 수 없습니다"
     assert "날짜가 비어" in 안내[0], 안내[0]
-    assert "매일" in 안내[0], "어떻게 고치면 되는지 안 알려줍니다: %s" % 안내[0]
+    assert "매일" in 안내[0], "어떻게 수정하면 되는지 안 알려줍니다: %s" % 안내[0]
 
 
 def test_날짜_모양이_깨지면_알려준다():
     결과, 안내 = _시간판정({"time_mode": "once", "scheduled_date": "2026/13/45",
                       "scheduled_time": "10:00"})
     assert 결과 is False and 안내, 안내
-    assert "YYYY-MM-DD" in 안내[0], "올바른 모양을 안 보여줍니다: %s" % 안내[0]
+    assert "YYYY-MM-DD" in 안내[0], "올바른 형식을 표시하지 않습니다: %s" % 안내[0]
 
 
 def test_시각_모양이_깨지면_알려준다():
@@ -81,7 +81,7 @@ def test_같은_조건은_한_번만_알린다():
     c = {"name": "c", "cond_type": "time", "time_mode": "once", "scheduled_time": "10:00"}
     for _ in range(6):
         e._evaluate_single_condition(c, None, "")
-    assert len([m for m in e.말 if "쓸 수 없어" in m]) == 1, e.말
+    assert len([m for m in e.말 if "사용할 수 없어" in m]) == 1, e.말
 
 
 # ── 신호 조건 ────────────────────────────────────────────────────────────────
@@ -96,8 +96,8 @@ def test_모르는_기대_상태를_알려준다():
     e.receive_signal("작업끝", "ok")
     e._consume_signal("작업끝", "완료")
     안내 = [m for m in e.말 if "기대 상태" in m]
-    assert 안내, "조용히 안 걸립니다 - 보낸 쪽을 의심하게 됩니다"
-    assert "ok" in 안내[0] and "any" in 안내[0], "쓸 수 있는 값을 안 알려줍니다: %s" % 안내[0]
+    assert 안내, "알림 없이 안 걸립니다 - 전송한 쪽을 의심하게 됩니다"
+    assert "ok" in 안내[0] and "any" in 안내[0], "사용할 수 있는 값을 안 알려줍니다: %s" % 안내[0]
 
 
 def test_모르는_기대_상태는_기본값으로_물러난다():

@@ -28,27 +28,27 @@ const save = /async saveGlobalSettings\(\)\s*\{[\s\S]*?\n    \}/.exec(js);
 check(save !== null, 'saveGlobalSettings를 찾지 못했습니다.');
 
 check(!/loop_count:\s*1\s*,/.test(save[0]),
-    '저장 payload가 loop_count를 무조건 1로 보냅니다 - 횟수 모드가 아닐 때 저장된 횟수가 지워집니다.');
+    '저장 payload가 loop_count를 무조건 1로 전송합니다 - 횟수 모드가 아닐 때 저장된 횟수가 삭제됩니다.');
 check(!/loop_duration:\s*0(\.0)?\s*,/.test(save[0]),
-    '저장 payload가 loop_duration을 무조건 0으로 보냅니다 - 시간 모드가 아닐 때 저장된 시간이 지워집니다.');
+    '저장 payload가 loop_duration을 무조건 0으로 전송합니다 - 시간 모드가 아닐 때 저장된 시간이 삭제됩니다.');
 check(/loop_mode === 'count'\) payload\.loop_count/.test(save[0])
     && /loop_mode === 'duration'\) payload\.loop_duration/.test(save[0]),
-    '지금 고른 모드의 값을 보내지 않습니다.');
+    '지금 선택한 모드의 값을 전송하지 않습니다.');
 
 // 서버는 안 보낸 값을 건드리지 않아야 위 방식이 성립한다.
 check(/if req\.loop_count is not None/.test(py) && /if req\.loop_duration is not None/.test(py),
-    '서버가 안 보낸 값도 덮어씁니다 - 그러면 빼서 보내는 방식이 무너집니다.');
+    '서버가 안 전송한 값도 덮어씁니다 - 그러면 제외해서 전송하는 방식이 무너집니다.');
 
 // 모드를 바꾸면 그 모드가 쓰던 값을 되살려야 한다. 칸이 비면 1로 읽힌다.
 check(/_globalLoopValues/.test(js), '모드별 값을 기억해 두는 곳이 없습니다.');
 const onChange = /onGlobalLoopModeChanged\(save = true\)\s*\{[\s\S]*?\n    \}/.exec(js);
 check(onChange !== null, 'onGlobalLoopModeChanged를 찾지 못했습니다.');
 check(/remembered\.count/.test(onChange[0]) && /remembered\.duration/.test(onChange[0]),
-    '모드를 바꿀 때 그 모드의 값을 입력칸에 되살리지 않습니다.');
+    '모드를 변경할 때 그 모드의 값을 입력란에 복원하지 않습니다.');
 
 // 0이나 음수 시간은 "시작하자마자 끝나는" 매크로가 된다.
 check(/def _loop_duration_or_default/.test(py),
-    '전체 실행 시간이 0·음수여도 그대로 저장됩니다 - 매크로가 시작하자마자 멈춥니다.');
+    '전체 실행 시간이 0·음수여도 그대로 저장됩니다 - 매크로가 시작하자마자 정지합니다.');
 check(/engine\.global_loop_duration = _loop_duration_or_default/.test(py),
     '저장 지점에서 실행 시간을 확인하지 않습니다.');
 
@@ -56,22 +56,22 @@ check(/engine\.global_loop_duration = _loop_duration_or_default/.test(py),
 const stepSave = /async saveCycleStep\(\)\s*\{[\s\S]*?const loopVal/.exec(js);
 check(stepSave !== null, 'saveCycleStep을 찾지 못했습니다.');
 check(!/loop_count:\s*1\s*,/.test(stepSave[0]),
-    '단계 저장이 loop_count를 무조건 1로 보냅니다.');
+    '단계 저장이 loop_count를 무조건 1로 전송합니다.');
 check(!/loop_duration:\s*60(\.0)?\s*,/.test(stepSave[0]),
-    '단계 저장이 loop_duration을 무조건 60으로 보냅니다.');
+    '단계 저장이 loop_duration을 무조건 60으로 전송합니다.');
 check(/_stepLoopValues/.test(js), '단계의 모드별 값을 기억해 두는 곳이 없습니다.');
 
 const stepChange = /onStepLoopModeChange\(\)\s*\{[\s\S]*?\n    \}/.exec(js);
 check(stepChange !== null, 'onStepLoopModeChange를 찾지 못했습니다.');
 check(/remembered\.count/.test(stepChange[0]) && /remembered\.duration/.test(stepChange[0]),
-    '단계 모드를 바꿀 때 그 모드의 값을 되살리지 않습니다.');
+    '단계 모드를 변경할 때 그 모드의 값을 복원하지 않습니다.');
 
 // 화면이 값을 빼고 보내려면 서버가 그 필드를 필수로 두면 안 된다(422가 난다).
 check(/loop_count: Optional\[int\] = None/.test(py)
     && /loop_duration: Optional\[float\] = None/.test(py),
-    'CycleStepEditRequest가 반복 값을 필수로 요구합니다 - 빼고 보내면 요청이 거절됩니다.');
+    'CycleStepEditRequest가 반복 값을 필수로 요구합니다 - 제외하고 전송하면 요청이 거절됩니다.');
 check(/if req\.loop_count is not None:/.test(py) && /if req\.loop_duration is not None:/.test(py),
-    '단계 수정이 안 보낸 값도 덮어씁니다.');
+    '단계 수정이 안 전송한 값도 덮어씁니다.');
 
 console.log('global loop settings tests passed');
 

@@ -100,19 +100,19 @@ def test_확인할_것이_있으면_무엇인지_한_줄에():
     import agent_cli
     line = agent_cli.run_summary_line("정산", {"status": "completed", "issues": {"errors": 2, "skips": 1}},
                                       agent_cli.RUN_NEEDS_CHECK, 75)
-    assert "실패했지만 계속 간 액션 2번" in line and "시간이 지나 넘어간 기다리기 1번" in line and "1분 15초" in line
+    assert "실패했지만 계속 실행한 액션 2번" in line and "시간이 지나 건너뛴 대기 1번" in line and "1분 15초" in line
 
 
 def test_차례_실행_보고는_csv로도(tmp_path):
     import agent_cli
     report = tmp_path / "밤점검.csv"
-    runs = [{"macro": "정리", "exit_code": 0, "line": "✅ 정리: 끝까지 돎(3초)", "seconds": 3.0, "why": ""},
+    runs = [{"macro": "정리", "exit_code": 0, "line": "✅ 정리: 끝까지 실행됨(3초)", "seconds": 3.0, "why": ""},
             {"macro": "보고", "exit_code": 1, "line": "❌ 보고: 실패(9초) - 창 없음", "seconds": 9.0, "why": "창 없음"}]
     agent_cli.write_run_report(str(report), "요약", runs)
     agent_cli.write_run_report(str(report), "요약", runs[:1])
     with open(report, encoding="utf-8-sig", newline="") as handle:
         rows = list(csv.reader(handle))
-    assert rows[0] == ["시각", "매크로", "결과", "걸린 초", "종료 코드", "까닭"]
+    assert rows[0] == ["시각", "매크로", "결과", "걸린 초", "종료 코드", "이유"]
     assert [r[1] for r in rows[1:]] == ["정리", "보고", "정리"] and rows[2][5] == "창 없음"
 
 

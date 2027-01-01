@@ -120,7 +120,7 @@ def engine(monkeypatch):
     return eng
 
 
-@pytest.mark.parametrize("point, word", [((40, 60), "클릭할 자리 (40, 60)"), (None, "키 입력")])
+@pytest.mark.parametrize("point, word", [((40, 60), "클릭할 위치 (40, 60)"), (None, "키 입력")])
 def test_본_창이_가리면_입력하지_않고_멈춘다(engine, point, word):
     engine.own_window_cover_callback = lambda *xy: True
     with pytest.raises(MacroTriggerException):
@@ -179,4 +179,4 @@ def test_AI_실행의_엔진_사본도_같은_확인을_받는다():
 def test_도움말이_답한_뒤_동작을_알린다():
     html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "frontend", "index.html"),
                 encoding="utf-8").read()
-    assert "답하면 실행을 이어 가려고 RUNNIVE 창이 다시 내려갑니다" in html
+    assert "답하면 RUNNIVE 창이 최소화되고 매크로를 계속 실행합니다" in html

@@ -33,7 +33,7 @@ def test_onclick_안에_따옴표로_감싼_값을_넣지_않는다(name):
     """onclick="f('${…}')"는 값에 ' \\ 가 있으면 빠져나간다(esc를 써도 &#39;가 '로 풀린다). jsq(값)를 쓴다."""
     bad = [i + 1 for i, line in enumerate(_frontend(name).splitlines())
            if "onclick=" in line and re.search(r"onclick=\"[^\"]*'\$\{", line)]
-    assert not bad, f"{name}: onclick 안에 '${{…}}' 모양이 남았습니다(jsq를 쓰세요): {bad[:10]}행"
+    assert not bad, f"{name}: onclick 안에 '${{…}}' 모양이 남았습니다(jsq를 사용하세요): {bad[:10]}행"
 
 
 def test_jsq는_JSON_글자를_HTML용으로_바꾼다():
@@ -136,7 +136,7 @@ def test_전부_끊기는_명령줄_열쇠를_잠그고_앱_창에서만_다시_
     server._test_settings["local_key_capture"] = True
     old_token = server._AGENT_TOKEN
     server.disconnect_all_agent_connections(_desktop_req(server))
-    assert server._AGENT_TOKEN != old_token, "전부 끊기는 명령줄 열쇠를 새로 만든다"
+    assert server._AGENT_TOKEN != old_token, "전체 연결 해제는 명령줄 연결 키를 새로 만든다"
     with open(server.AGENT_TOKEN_PATH, encoding="utf-8") as handle:
         assert handle.read().strip() == server._AGENT_TOKEN
     assert server._test_settings.get("local_key_locked") is True and server._test_settings["local_key_capture"] is False

@@ -162,7 +162,7 @@ def test_허락_전에_돌려_보고_허락하면_그_버전이_확인됨(env):
     rid = _ask_patch(server, store)
     pending = server.agent_write_approvals.pending()
     assert pending["trial_available"] is True
-    assert pending["summary"]["verification"]["success_conditions"], "바뀔 버전의 결과 조건이 보여야 한다"
+    assert pending["summary"]["verification"]["success_conditions"], "변경될 버전의 결과 조건이 보여야 한다"
 
     started = _start(server, rid)
     assert started["status"] == "trial_started", started

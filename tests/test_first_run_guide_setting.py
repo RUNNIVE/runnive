@@ -87,12 +87,12 @@ def test_화면이_보내는_설정_이름은_서버가_전부_받아서_저장�
     srv = _server()
     posted = _keys_posted_by_frontend()
     assert "hide_first_run_guide" in posted and "record_countdown_sec" in posted, (
-        f"main.js에서 보내는 설정 이름을 제대로 못 읽었다 - 읽는 규칙이 낡았다: {sorted(posted)}")
+        f"main.js에서 전송하는 설정 이름을 제대로 못 읽었다 - 읽는 규칙이 낡았다: {sorted(posted)}")
     fields = set(srv.AppSettingsRequest.model_fields)
     # 앱 창 전용 경로로만 바꾸는 칸(예: AI 저장 직접 승인/오토)은 일반 설정 요청에 일부러 없다.
     defaults = set(srv._APP_SETTINGS_DEFAULT) - set(srv._DESKTOP_ONLY_APP_SETTINGS)
     assert not (set(srv._DESKTOP_ONLY_APP_SETTINGS) & fields), "앱 창 전용 칸이 일반 설정 요청으로 새면 안 된다"
-    assert posted <= fields, f"서버가 조용히 버리는 설정: {sorted(posted - fields)}"
+    assert posted <= fields, f"서버가 알림 없이 버리는 설정: {sorted(posted - fields)}"
     assert posted <= defaults, f"저장할 때 걸러지는 설정: {sorted(posted - defaults)}"
     assert defaults == fields, (
         f"기본값에만 있음 {sorted(defaults - fields)} / 요청에만 있음 {sorted(fields - defaults)}")

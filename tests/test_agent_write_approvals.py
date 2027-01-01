@@ -26,7 +26,7 @@ def test_허락하면_그_요청_그대로_쓰고_결과를_남긴다():
     calls = []
     entry = store.request(kind="patch", workflow="a.ams", connection="claude",
                           summary={"kind": "patch"}, perform=lambda: calls.append(1) or {"status": "patched"})
-    assert calls == [], "허락 전에 쓰면 안 된다"
+    assert calls == [], "승인 전에 사용하면 안 된다"
     assert store.pending()["request_id"] == entry["request_id"]
     done = store.answer(entry["request_id"], True)
     assert calls == [1]
@@ -47,7 +47,7 @@ def test_거절하면_아무것도_쓰지_않는다():
 def test_쓰다가_실패하면_실패로_남기고_오류를_보여준다():
     class Conflict(Exception):
         code = "workflow_conflict"
-        message = "그사이 바뀜"
+        message = "그사이 변경됨"
 
     store = AgentWriteApprovalStore()
 
@@ -56,7 +56,7 @@ def test_쓰다가_실패하면_실패로_남기고_오류를_보여준다():
     entry = store.request(kind="patch", workflow="a.ams", connection="c", summary={}, perform=boom)
     done = store.answer(entry["request_id"], True)
     assert done["status"] == "failed"
-    assert done["error"] == {"code": "workflow_conflict", "message": "그사이 바뀜"}
+    assert done["error"] == {"code": "workflow_conflict", "message": "그사이 변경됨"}
 
 
 def test_줄이_꽉_차면_새_요청을_거절한다():
@@ -152,10 +152,10 @@ def test_직접_승인이면_AI의_고치기는_허락_전까지_파일을_안_�
     assert getattr(response, "status_code", 200) == 202
     body = _body(response)
     assert body["status"] == "approval_required" and body["write_request_id"]
-    assert store.get_source("t1.ams")["fingerprint"] == before["fingerprint"], "허락 전에 바뀌었다"
+    assert store.get_source("t1.ams")["fingerprint"] == before["fingerprint"], "승인 전에 변경됐다"
 
     pending = server.agent_write_approvals.pending()
-    assert pending["summary"]["new_risks"].get("commands"), "새로 생기는 명령이 허락 창에 보여야 한다"
+    assert pending["summary"]["new_risks"].get("commands"), "새로 생기는 명령이 승인 창에 보여야 한다"
 
     done = server.agent_write_approvals.answer(body["write_request_id"], True)
     assert done["status"] == "applied"

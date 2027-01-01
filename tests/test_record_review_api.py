@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ORNel
 # SPDX-License-Identifier: GPL-3.0-only
-"""녹화 검토 창과 화면녹화 편집기가 서버에 기대는 것들.
+"""녹화 검토 창과 화면 녹화 편집기가 서버에 기대는 것들.
 
 - 검토 창은 원본 이벤트를 행동 단위로 묶고 위치판에 찍는다. 그러려면 이벤트마다 좌표와
   녹화 시작으로부터의 시각이 필요하다. 원본 대기 버퍼는 건드리지 않아야 한다.
@@ -60,7 +60,7 @@ def test_녹화_검토_목록에_위치와_시각이_붙고_원본은_그대로�
     # 예전 요약 칸도 그대로 있다.
     assert events[1]["label"].startswith("좌클릭")
     assert "screen" in res
-    assert engine._pending_record_steps == before, "검토용 값을 만들다가 원본을 바꿨습니다"
+    assert engine._pending_record_steps == before, "검토용 값을 만들다가 원본을 변경했습니다"
     # AI 에이전트의 녹화 미리보기에도 나가는 요약에는 좌표·경로를 싣지 않는다.
     assert set(engine.get_pending_record_events()[0]) == {"index", "type", "label", "duration_ms"}
 
@@ -1141,9 +1141,9 @@ def test_화면_위_표시는_모양대로_그리고_고른_것에만_번호를_
     texts = [k["text"] for kind, _a, k in overlay.canvas.calls if kind == "text"]
     assert "×12" in texts and "↓" in texts
     assert "32" in texts
-    assert not any(t.isdigit() and t != "32" for t in texts), "고르지 않은 표시에 번호가 붙었습니다"
+    assert not any(t.isdigit() and t != "32" for t in texts), "선택하지 않은 표시에 번호가 붙었습니다"
     lines = [a for kind, a, _k in overlay.canvas.calls if kind == "line"]
-    assert lines[0][:2] == (1920.0, 0.0), "화면 좌표를 캔버스 좌표로 옮기지 않았습니다"
+    assert lines[0][:2] == (1920.0, 0.0), "화면 좌표를 캔버스 좌표로 이동하지 않았습니다"
     ovals = [k for kind, _a, k in overlay.canvas.calls if kind == "oval"]
     assert any(o.get("outline") == EditorOverlay.DIM_COLOR for o in ovals)
 
@@ -1229,7 +1229,7 @@ def test_실제_화면에서_확인은_편집창을_내리고_ESC로_되돌린�
 
         res = server.editor_screen_check_endpoint(server.EditorScreenCheckRequest(on=True))
         assert res["status"] == "checking"
-        assert "minimize" in calls, "확인 중에도 편집 창이 떠 있어 표시가 그 위에 그려집니다"
+        assert "minimize" in calls, "확인 중에도 편집 창이 열려 있어 표시가 그 위에 그려집니다"
         assert ("banner", server.EDITOR_SCREEN_CHECK_BANNER) in calls
         assert "ESC" in server.EDITOR_SCREEN_CHECK_BANNER, "돌아가는 방법이 화면에 안 보입니다"
         assert "클릭은 실제 앱에 전달" in server.EDITOR_SCREEN_CHECK_BANNER
@@ -1237,8 +1237,8 @@ def test_실제_화면에서_확인은_편집창을_내리고_ESC로_되돌린�
         calls.clear()
         server._on_esc_pressed_locked()
         assert server.editor_screen_check is False
-        assert ("banner", None) in calls and ("draw", True) in calls, "확인을 끝냈는데 표시가 남습니다"
-        assert "restore" in calls, "ESC로 끝냈는데 편집 창이 안 돌아옵니다"
+        assert ("banner", None) in calls and ("draw", True) in calls, "확인을 종료했는데 표시가 남습니다"
+        assert "restore" in calls, "ESC로 종료했는데 편집 창이 안 돌아옵니다"
         assert ("ui", "editor_screen_check_ended") in calls
         assert server.editor_interactive == set(), "끝난 뒤에도 보이지 않는 표시가 클릭을 가로챕니다"
 

@@ -43,7 +43,7 @@ def test_폴더를_읽으려_하면_폴더라고_말한다():
         assert "폴더" in 합, "폴더라고 안 알려줍니다: %s" % 말
         assert "파일이 없습니다" not in 합, (
             "멀쩡히 있는 폴더를 '없다'고 합니다 - 경로를 의심하게 됩니다: %s" % 말)
-        assert "목록" in 합, "대신 쓸 작업을 안 알려줍니다: %s" % 말
+        assert "목록" in 합, "대신 사용할 작업을 안 알려줍니다: %s" % 말
     finally:
         shutil.rmtree(바탕, ignore_errors=True)
 
@@ -73,12 +73,12 @@ def test_담을_결과가_없는_작업에_변수를_달면_알려준다():
         e = _엔진()
         e.variables["결과"] = "옛값"
         말 = _돌린다(e, "mkdir", path=os.path.join(바탕, "새폴더"), var_name="결과")
-        안내 = [m for m in 말 if "담을 결과가 없어" in m]
-        assert 안내, "조용히 지나갔습니다 - 변수는 영영 안 바뀝니다: %s" % 말
-        assert e.variables["결과"] == "옛값", "값을 건드렸습니다"
+        안내 = [m for m in 말 if "저장할 결과가 없어" in m]
+        assert 안내, "알림 없이 지나갔습니다 - 변수는 영영 변경되지 않습니다: %s" % 말
+        assert e.variables["결과"] == "옛값", "값을 변경했습니다"
         assert "있는지 확인" in 안내[0], "어떤 작업이 결과를 내는지 안 알려줍니다: %s" % 안내[0]
         assert "exists" not in 안내[0].rsplit(":", 1)[0], (
-            "영어 op 이름을 그대로 보여줍니다 - 화면 어디에도 안 나오는 말입니다: %s" % 안내[0])
+            "영어 op 이름을 그대로 표시합니다 - 화면 어디에도 안 나오는 말입니다: %s" % 안내[0])
     finally:
         shutil.rmtree(바탕, ignore_errors=True)
 
@@ -92,7 +92,7 @@ def test_결과가_나오는_작업은_예전처럼_담는다():
         e = _엔진()
         말 = _돌린다(e, "read", path=길, var_name="담김")
         assert e.variables["담김"] == "가나다", e.variables
-        assert not [m for m in 말 if "담을 결과가 없어" in m], 말
+        assert not [m for m in 말 if "저장할 결과가 없어" in m], 말
 
         e2 = _엔진()
         _돌린다(e2, "exists", path=길, var_name="있나")
@@ -144,8 +144,8 @@ def test_브라우저도_담을_결과가_없으면_알려준다():
     e._run_browser_op = lambda c, op, sel, val, act: (True, None)
     e._browser_control({"type": "browser", "name": "브라우저시험", "op": "click",
                         "selector": "#btn", "var_name": "결과"})
-    안내 = [m for m in 말 if "담을 결과가" in m]
-    assert 안내, "조용히 지나갔습니다: %s" % 말
+    안내 = [m for m in 말 if "저장할 결과가" in m]
+    assert 안내, "알림 없이 지나갔습니다: %s" % 말
     assert e.variables["결과"] == "옛값"
     사람이_읽는_부분 = 안내[0].rsplit(":", 1)[0]
     assert "클릭" in 사람이_읽는_부분 and "click" not in 사람이_읽는_부분, 안내[0]

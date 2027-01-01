@@ -15,7 +15,7 @@ GLOSSARY = os.path.join(ROOT, "용어표.md")
 
 # 쓰지 않을 말 → 지금 남은 수(2026-12-05 화면 글을 바꾼 뒤)(주석으로 시작하는 줄은 뺐다). 수가 줄면 여기도 낮춘다.
 BASELINE = {
-    "스텝": 53,
+    "스텝": 52,
     "실행 흐름": 22,
     "실행 시퀀스": 3,
     "자격증명": 33,
@@ -65,7 +65,7 @@ def test_쓰지_않을_말이_늘지_않는다():
 
 def test_줄었으면_기준선도_낮춘다():
     stale = [f"'{w}': 기준 {b}, 지금 {_count(w)}" for w, b in BASELINE.items() if _count(w) < b]
-    assert not stale, ("고쳐서 수가 줄었습니다. tests/test_glossary.py BASELINE과 용어표.md '남은 수'를 낮춰 주세요:\n"
+    assert not stale, ("수정해서 수가 줄었습니다. tests/test_glossary.py BASELINE과 용어표.md '남은 수'를 낮춰 주세요:\n"
                        + "\n".join(stale))
 
 

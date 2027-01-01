@@ -33,7 +33,7 @@ def _srv(monkeypatch, conds, detected=True):
     def capture(needs_shot, needs_ocr):
         calls["capture"] += 1
         calls["ocr"] = needs_ocr
-        return object(), "화면 글자", (0, 0)
+        return object(), "화면 텍스트", (0, 0)
 
     monkeypatch.setattr(srv.engine, "_capture_for_conditions", capture)
     monkeypatch.setattr(srv.engine, "_evaluate_single_condition", lambda cond, shot, text, origin: detected)
@@ -43,9 +43,9 @@ def _srv(monkeypatch, conds, detected=True):
 
 
 def test_그림_조건을_지금_화면에서_찾아본다(monkeypatch):
-    srv, calls = _srv(monkeypatch, [{"cond_type": "image", "name": "확인 단추"}])
+    srv, calls = _srv(monkeypatch, [{"cond_type": "image", "name": "확인 버튼"}])
     status, data = _body(srv.try_condition_now(srv.ConditionTryRequest(condition_index=0), _Req()))
-    assert status == 200 and data["detected"] is True and data["name"] == "확인 단추"
+    assert status == 200 and data["detected"] is True and data["name"] == "확인 버튼"
     assert calls["capture"] == 1 and calls["ocr"] is False
 
 
@@ -57,7 +57,7 @@ def test_못_찾으면_못_찾았다고_한다(monkeypatch):
 
 
 def test_할_수_없는_경우는_이유를_말한다(monkeypatch):
-    srv, _ = _srv(monkeypatch, [{"cond_type": "signal", "name": "끝"}, {"cond_type": "image", "name": "그림"}])
+    srv, _ = _srv(monkeypatch, [{"cond_type": "signal", "name": "끝"}, {"cond_type": "image", "name": "이미지"}])
     assert _body(srv.try_condition_now(srv.ConditionTryRequest(condition_index=0), _Req()))[1]["code"] == "condition_not_tryable"
     assert _body(srv.try_condition_now(srv.ConditionTryRequest(condition_index=5), _Req()))[0] == 404
     srv.engine.is_running = True
@@ -71,7 +71,7 @@ def test_할_수_없는_경우는_이유를_말한다(monkeypatch):
 
 
 def test_앱_화면이_아니면_받지_않는다(monkeypatch):
-    srv, calls = _srv(monkeypatch, [{"cond_type": "image", "name": "그림"}])
+    srv, calls = _srv(monkeypatch, [{"cond_type": "image", "name": "이미지"}])
     status, data = _body(srv.try_condition_now(srv.ConditionTryRequest(condition_index=0), _Req(origin=None)))
     assert status == 403 and calls["capture"] == 0
 

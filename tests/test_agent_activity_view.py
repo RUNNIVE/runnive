@@ -29,7 +29,7 @@ def _store(prefix):
 
 
 def _seed(store):
-    """워크플로 하나를 만들고, 직접 하던 비용과 재실행 비용을 함께 남긴다."""
+    """매크로 하나를 만들고, 직접 하던 비용과 재실행 비용을 함께 남긴다."""
     common = {"workflow_id": "주간보고.ams", "workflow_fingerprint": "fp-1"}
     store.record_usage({**common, "phase": "creation",
                         "input_tokens": 8000, "output_tokens": 2000})
@@ -82,7 +82,7 @@ def test_최근_실행에_화면이_읽는_필드가_전부_있다():
     assert 성공["failure_category"] is None
 
 
-def test_워크플로별_절감률과_손익분기가_집계된다():
+def test_매크로별_절감률과_손익분기가_집계된다():
     """'AI가 한 번 배우면 그 다음은 AI 없이 반복한다'를 숫자로 보여주는 부분이다."""
     store, _path = _store("ornel_test_act3_")
     _seed(store)
@@ -104,16 +104,16 @@ def test_워크플로별_절감률과_손익분기가_집계된다():
     assert e["break_even_additional_runs"] == 6, e
 
 
-def test_한_번도_안_돌린_워크플로도_만든_값은_보인다():
+def test_한_번도_안_돌린_매크로도_만든_값은_보인다():
     """만들기만 하고 아직 실행 안 한 것도 '얼마 썼는지'는 보여줘야 한다 -
     안 그러면 만드는 데 든 비용이 어디에도 안 나타난다."""
     store, _path = _store("ornel_test_act4_")
-    store.record_usage({"workflow_id": "새워크플로.ams", "workflow_fingerprint": "fp-x",
+    store.record_usage({"workflow_id": "새매크로.ams", "workflow_fingerprint": "fp-x",
                         "phase": "creation", "input_tokens": 500, "output_tokens": 100})
 
     overview = store.overview()
 
-    assert [w["workflow_id"] for w in overview["workflows"]] == ["새워크플로.ams"]
+    assert [w["workflow_id"] for w in overview["workflows"]] == ["새매크로.ams"]
     assert overview["workflows"][0]["runs"] == 0
     assert overview["runs"] == []
 

@@ -83,7 +83,7 @@ def test_터미널_예약은_매크로가_돌아도_보내고_결과를_남긴�
     saved = store.list()[0]
     assert saved["last_result"] == "sent" and saved["last_detail"] == "다 했습니다"
     assert windows == [], "터미널 예약이 창으로 나갔다"
-    assert scheduler.awake == [True, False], "도는 동안 PC가 잠들면 안 된다"
+    assert scheduler.awake == [True, False], "실행되는 동안 PC가 잠들면 안 된다"
 
 
 def test_창_예약은_바쁘면_여전히_건너뛴다():
@@ -163,21 +163,21 @@ def _judge(monkeypatch, enabled=True):
 
 def test_켜_두지_않은_AI에게는_보내지_않는다(monkeypatch, tmp_path):
     judge = _judge(monkeypatch, enabled=False)
-    monkeypatch.setattr(hj, "_run", lambda *a: pytest.fail("보냈다"))
+    monkeypatch.setattr(hj, "_run", lambda *a: pytest.fail("전송했다"))
     with pytest.raises(hj.JudgeError):
         judge.continue_work("codex_cli", str(tmp_path), "글")
 
 
 def test_폴더가_사라졌으면_보내지_않는다(monkeypatch, tmp_path):
     judge = _judge(monkeypatch)
-    monkeypatch.setattr(hj, "_run", lambda *a: pytest.fail("보냈다"))
+    monkeypatch.setattr(hj, "_run", lambda *a: pytest.fail("전송했다"))
     with pytest.raises(hj.JudgeError):
         judge.continue_work("codex_cli", str(tmp_path / "없음"), "글")
 
 
 @pytest.mark.parametrize("provider, out, want", [
-    ("claude_cli", json.dumps({"type": "result", "result": "끝냈습니다", "is_error": False}), "끝냈습니다"),
-    ("codex_cli", "끝냈습니다\n", "끝냈습니다"),
+    ("claude_cli", json.dumps({"type": "result", "result": "종료했습니다", "is_error": False}), "종료했습니다"),
+    ("codex_cli", "종료했습니다\n", "종료했습니다"),
 ])
 def test_그_폴더에서_글을_입력으로_넘기고_기록을_남긴다(monkeypatch, tmp_path, provider, out, want):
     from backend import outbound_log
@@ -242,7 +242,7 @@ def test_앞_AI가_실패하면_다음_AI가_답한다():
         return publish
     engine.cli_judgment_callbacks = {"claude_cli": ai("claude_cli", None), "codex_cli": ai("codex_cli", True)}
     engine.cli_judgment_available = lambda name: True
-    engine.human_judgment_callback = lambda p: pytest.fail("사람에게 물었다") if p else None
+    engine.human_judgment_callback = lambda p: pytest.fail("사용자에게 질문했다") if p else None
     result = engine._request_judgment(cond)
     assert result["value"] is True and result["executor"] == "codex_cli" and asked == ["claude_cli", "codex_cli"]
 
@@ -259,9 +259,9 @@ def server_conditions(monkeypatch):
     conds = [
         {"name": "기본", "cond_type": "agent"},
         {"name": "AI만", "cond_type": "agent", "agent_executors": ["connected_agent"]},
-        {"name": "사람만", "cond_type": "agent", "agent_executors": ["human"]},
+        {"name": "사용자만", "cond_type": "agent", "agent_executors": ["human"]},
         {"name": "이미", "cond_type": "agent", "agent_executors": ["codex_cli", "human"]},
-        {"name": "그림", "cond_type": "image"},
+        {"name": "이미지", "cond_type": "image"},
     ]
     snaps = []
     monkeypatch.setattr(server, "engine", types.SimpleNamespace(conditions=conds))
@@ -413,7 +413,7 @@ def test_한도에_걸리면_기다렸다_다시_보낸다(monkeypatch):
     monkeypatch.setattr(ps, "QUOTA_RETRY_EVERY", 0.01)
     notes = []
     real_note = store.note_result
-    store.note_result = lambda *a: notes.append(a[1]) or real_note(*a)
+    store.note_result = lambda *a, **k: notes.append(a[1]) or real_note(*a, **k)
     scheduler.fire(schedule)
     _wait(scheduler)
     assert len(calls) == 3 and notes.count("waiting") == 2 and store.list()[0]["last_result"] == "sent"
@@ -467,8 +467,8 @@ def test_기다리는_중에_멈추면_멈췄다고_남긴다(monkeypatch):
     scheduler.cancel(schedule["id"])
     _wait(scheduler)
     assert store.list()[0]["last_result"] == "cancelled"
-    assert store.list()[0]["last_detail"] == "한도를 기다리다 멈췄습니다."
-    assert calls == [1], "멈춘 뒤에 AI에게 다시 보냈다"
+    assert store.list()[0]["last_detail"] == "한도를 기다리다 정지했습니다."
+    assert calls == [1], "정지한 뒤에 AI에게 다시 전송했다"
 
 
 def test_닫을_때_도는_AI_일을_알린다(monkeypatch):
@@ -478,7 +478,7 @@ def test_닫을_때_도는_AI_일을_알린다(monkeypatch):
     monkeypatch.setattr(server, "_any_macro_running", lambda: False)
     monkeypatch.setattr(server.prompt_scheduler, "running_ids", lambda: ["a"])
     title, body = server.closing_notice()
-    assert "AI 일" in title and "멈춥니다" in body
+    assert "AI 작업" in title and "정지합니다" in body
     assert server.closing_state()["ai_running"] == 1
     monkeypatch.setattr(server.prompt_scheduler, "running_ids", lambda: [])
     assert server.closing_notice() is None
@@ -525,8 +525,8 @@ def test_결과를_적은_뒤에야_도는_중에서_뺀다():
     scheduler, store, schedule, _ = _scheduler(lambda s, job: "끝")
     order = []
     real_note = store.note_result
-    store.note_result = lambda sid, state, detail="": (order.append((state, sid in scheduler.running_ids())),
-                                                       real_note(sid, state, detail))
+    store.note_result = lambda sid, state, detail="", **k: (order.append((state, sid in scheduler.running_ids())),
+                                                            real_note(sid, state, detail, **k))
     scheduler.fire(schedule)
     _wait(scheduler)
     assert order[-1] == ("sent", True), "옛 결과가 새로 시작한 차례를 덮을 수 있다"
@@ -545,7 +545,7 @@ def test_배경_입력_시험도_더블클릭은_더블클릭이다():
 
 def test_목록에_더블클릭이라고_보인다():
     src = open(os.path.join(ROOT, "frontend", "main.js"), encoding="utf-8").read()
-    assert "typeLabel = action.double === true ? '더블클릭' : '단일 좌클릭';" in src
+    assert "typeLabel = action.double === true ? '더블클릭' : '좌클릭';" in src
 
 
 def test_그_프로그램이_띄운_대화_상자가_있으면_창만_찍지_않는다(monkeypatch):
@@ -553,7 +553,7 @@ def test_그_프로그램이_띄운_대화_상자가_있으면_창만_찍지_않
     from backend import notifier
     monkeypatch.setattr(window_utils, "process_name_of_window", lambda h: "app.exe")
     monkeypatch.setattr(window_utils, "program_popups_over", lambda h: [(0, 0, 10, 10)])
-    monkeypatch.setattr(window_utils, "grab_window_image", lambda h: pytest.fail("대화 상자를 빼고 창만 찍었다"))
+    monkeypatch.setattr(window_utils, "grab_window_image", lambda h: pytest.fail("대화 상자를 제외하고 창만 캡처했다"))
     assert notifier._window_only_image({}, 7) is None
 
 

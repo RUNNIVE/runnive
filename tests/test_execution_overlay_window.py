@@ -106,7 +106,7 @@ def test_창을_못_만들어도_다음에_다시_시도할_수_있다():
         except RuntimeError:
             pass
         assert overlay_window._overlay_window is None, \
-            "만들다 실패했는데 떠 있는 것으로 기억합니다 - 그 뒤로 영영 안 뜹니다"
+            "만들다 실패했는데 열려 있는 것으로 기억합니다 - 그 뒤로 영영 표시되지 않습니다"
     finally:
         restore()
 

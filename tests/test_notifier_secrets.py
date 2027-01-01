@@ -36,7 +36,7 @@ def test_알림_문구의_자격증명이_밖으로_나가지_않는다():
     server.credentials.set("시험용토큰", SECRET)
     try:
         server._send_notify_alert(f"백업 끝났습니다. 토큰: {SECRET}")
-        assert sent, "아무것도 안 보냈습니다 - 시험이 헛돕니다"
+        assert sent, "아무것도 전송하지 않았습니다 - 시험이 헛돕니다"
         assert SECRET not in sent[0], f"평문이 밖으로 나갔습니다: {sent[0]}"
 
         sent.clear()
@@ -62,8 +62,8 @@ def test_알림_액션이_비밀을_실제_값으로_바꿔_보낸다는_전제(
             "message": "토큰: ${비밀:회사토큰}",
         })
         assert outgoing and SECRET in outgoing[0], (
-            "알림 액션이 ${비밀:...}을 실제 값으로 바꾸지 않습니다 - 그렇다면 "
-            "_send_notify_alert의 가리기는 다른 경로를 막아야 합니다.")
+            "알림 액션이 ${비밀:...}을 실제 값으로 변경하지 않습니다 - 그렇다면 "
+            "_send_notify_alert의 가리기는 다른 경로를 차단해야 합니다.")
 
 
 # ── ② 전송 실패 문구에 웹훅 URL이 남던 것 ────────────────────────────────────
@@ -98,7 +98,7 @@ def test_텔레그램_토큰도_계속_가린다():
 
 
 def test_비밀이_없거나_짧으면_멀쩡한_문구를_망가뜨리지_않는다():
-    assert notifier._scrub("그냥 오류입니다", None, "") == "그냥 오류입니다"
+    assert notifier._scrub("오류입니다", None, "") == "오류입니다"
     # 짧은 경로 조각까지 가리면 오류 문구가 통째로 ***가 된다
     assert notifier._scrub("에러: /api/v1 호출 실패", "https://x.io/api") == "에러: /api/v1 호출 실패"
 

@@ -27,7 +27,7 @@ def _human_choice_run(folder, answer, records):
     eng = _recording_engine(seen)
     eng.judgment_record_callback = records.append
     desk = HumanJudgmentDesk()
-    eng.human_judgment_callback = desk.publisher(eng, source="사람 실행")
+    eng.human_judgment_callback = desk.publisher(eng, source="사용자 실행")
     assert eng.load_from_file(path)
     eng.macro_name = "주문 처리.ams"
     eng.start_macro()
@@ -43,7 +43,7 @@ def test_사람_실행에서_정해진_판단이_기록된다():
         _human_choice_run(folder, "#1043", records)
     (rec,) = records
     assert rec["macro"] == "주문 처리" and rec["kind"] == "choice" and rec["label"] == "#1043"   # 확장자는 뗀다
-    assert rec["prompt_sha"] == prompt_hash("처리할 주문을 골라라") and "hash" not in rec
+    assert rec["prompt_sha"] == prompt_hash("처리할 주문을 선택해라") and "hash" not in rec
 
 
 def test_AI가_시작한_실행의_판단도_기록된다():
@@ -70,14 +70,14 @@ def test_리허설과_실행_중_만든_후보·글자_답은_값을_남기지_�
     eng = MacroEngine()
     eng.macro_name = "주문 처리"
     eng.judgment_record_callback = records.append
-    cond = {"name": "주문 고르기", "agent_prompt": "q"}
+    cond = {"name": "주문 선택", "agent_prompt": "q"}
     choice = {"type": "choice", "into": "v", "options": ["${후보1}", "고정후보"]}
     eng._record_judgment(cond, choice, ["실행중값표식", "고정후보"], [], "실행중값표식", "connected_agent")
     eng._record_judgment(cond, choice, ["실행중값표식", "고정후보"], [], "고정후보", "connected_agent")
-    eng._record_judgment(cond, {"type": "text", "into": "t"}, None, [], "글자값표식", "human")
+    eng._record_judgment(cond, {"type": "text", "into": "t"}, None, [], "텍스트값표식", "human")
     assert [r.get("label") for r in records] == [None, "고정후보", None]
-    assert records[0]["hash"] == value_hash("실행중값표식") and records[2]["hash"] == value_hash("글자값표식")
-    assert "실행중값표식" not in repr(records) and "글자값표식" not in repr(records)
+    assert records[0]["hash"] == value_hash("실행중값표식") and records[2]["hash"] == value_hash("텍스트값표식")
+    assert "실행중값표식" not in repr(records) and "텍스트값표식" not in repr(records)
     eng.dry_run = True                                                  # 리허설 답은 가정이다
     eng._record_judgment(cond, {"type": "boolean"}, None, ["예", "아니오"], True, "human")
     assert len(records) == 3
@@ -118,10 +118,10 @@ def test_늘_같은_후보·같은_글자_답도_고정값으로_바꾸라고_�
     for _ in range(5):
         hist.record(_rec(prompt="q", kind="choice", label="#1043"))
     s = hist.summaries("보고.ams", cond)[0]
-    assert "'#1043'을(를) 골랐습니다" in s["suggestion"] and "변수 주문" in s["suggestion"]
+    assert "'#1043'을(를) 선택했습니다" in s["suggestion"] and "변수 주문" in s["suggestion"]
     hist2 = JudgmentHistory(tempfile.mkdtemp(prefix="ornel_jh_"))
     for _ in range(5):
-        hist2.record(_rec(prompt="q", kind="text", hash=value_hash("같은 글자")))
+        hist2.record(_rec(prompt="q", kind="text", hash=value_hash("같은 텍스트")))
     s2 = hist2.summaries("보고.ams", cond)[0]
     assert s2["same"] and "같은 답" in s2["suggestion"] and s2["tally"] == {}
 

@@ -82,7 +82,7 @@ def test_대상을_안_적으면_아무_창도_닫지_않는다():
     """빈 조건이 '아무 창이나'가 되면 사용자의 작업 창이 닫힌다."""
     fake, engine = _run({"type": "close_window", "target": "match"})
     assert fake.closed == [], fake.closed
-    assert engine.is_running is True, "멈출 일은 아니다"
+    assert engine.is_running is True, "정지할 일은 아니다"
 
 
 def test_닫을_창이_없으면_실패로_보지_않는다():
@@ -118,7 +118,7 @@ def test_프로세스를_죽이지_않는다():
 
     assert "WM_CLOSE" in code, code
     for forbidden in ("TerminateProcess", "taskkill", "TerminateThread", "ExitProcess"):
-        assert forbidden not in code, f"창 닫기가 {forbidden}을 쓴다"
+        assert forbidden not in code, f"창 닫기가 {forbidden}을 사용한다"
 
 
 # ── 저장 형식 ────────────────────────────────────────────────────────────────
@@ -196,7 +196,7 @@ def test_안_닫혔으면_닫았다고_말하지_않는다():
     said = " ".join(notices)
     assert "닫았습니다" not in said, f"안 닫혔는데 닫았다고 말했다: {said}"
     assert "아직 열려 있습니다" in said, said
-    assert "저장" in said, "왜 그대로인지 짐작할 실마리가 없다: " + said
+    assert "저장" in said, "왜 그대로인지 추정할 실마리가 없다: " + said
 
 
 def test_정말_닫혔으면_닫았다고_말한다():

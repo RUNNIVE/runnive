@@ -79,7 +79,7 @@ class _FakeRuntimeEngine:
             return
         self.is_running = True
         if self.update_status:
-            self.update_status("실행 중...")
+            self.update_status("실행 중")
 
         def work():
             if self.execution_status_callback:
@@ -148,7 +148,7 @@ class _UserTakeoverRuntimeEngine(_FakeRuntimeEngine):
 
         def work():
             self.update_status(
-                "마우스를 움직이셔서 자동화를 멈췄습니다. "
+                "마우스를 움직이셔서 자동화를 정지했습니다. "
                 "(설정 → 실행에서 이 동작을 끌 수 있습니다)")
             self.is_running = False
 
@@ -168,7 +168,7 @@ class _StructuredFailureRuntimeEngine(_FakeRuntimeEngine):
         def work():
             failure = {
                 "kind": "target_not_found",
-                "why": "저장된 대상을 지금 화면에서 찾지 못했습니다.",
+                "why": "저장된 대상을 현재 화면에서 찾지 못했습니다.",
                 "outcome": self.failure_outcome,
                 "action_name": "다운로드 클릭",
             }
@@ -335,7 +335,7 @@ def test_agent_저장목록은_매크로만_보여준다():
 
 def test_agent_저장중_사라진_파일하나가_정상매크로_전체를_숨기지_않는다():
     """원자적 저장·임시파일 정리와 listdir/getmtime이 겹칠 수 있다. 한 파일의
-    FileNotFoundError를 목록 전체 오류로 처리하면 AI는 저장된 워크플로가 없다고 믿는다."""
+    FileNotFoundError를 목록 전체 오류로 처리하면 AI는 저장된 매크로가 없다고 믿는다."""
     import backend.agent_runtime as runtime_module
 
     with tempfile.TemporaryDirectory() as folder:
@@ -384,7 +384,7 @@ def test_agent_손상된_매크로하나가_정상매크로_목록전체를_깨�
         assert "error" in by_id["손상.json"]
 
 
-def test_agent_사이클안의_인라인단계도_실행가능한_워크플로로_보여준다():
+def test_agent_사이클안의_인라인단계도_실행가능한_매크로로_보여준다():
     """set_variable 같은 단계는 actions 사전에 별도 액션을 만들지 않고 사이클에
     직접 들어간다. 목록이 이를 runnable=false로 보고하면 AI가 실행을 시도하지 않는다."""
     data = _macro_data()
@@ -456,7 +456,7 @@ def test_agent_중지요청이_실패하면_자연종료를_중지성공으로_�
         "run_id": run_id, "macro": "업무.ams", "mode": "live",
         "status": "running", "created_at": time.time(), "started_at": time.time(),
         "success_conditions": [], "output_schema": {}, "logs": [],
-        "last_message": "실행 중...", "failure_message": None, "failure": None,
+        "last_message": "실행 중", "failure_message": None, "failure": None,
         "metrics": {}, "stop_requested": False,
     }
     runtime._active_run_id = run_id
@@ -495,7 +495,7 @@ def test_agent_사용자가_중지한_뒤에는_성공조건으로_화면을_다
         "run_id": run_id, "macro": "업무.ams", "mode": "live",
         "status": "running", "created_at": time.time(), "started_at": time.time(),
         "success_conditions": ["완료 화면"], "output_schema": {}, "logs": [],
-        "last_message": "실행 중...", "failure_message": None, "failure": None,
+        "last_message": "실행 중", "failure_message": None, "failure": None,
         "metrics": {}, "stop_requested": True,
     }
     runtime._active_run_id = run_id
@@ -766,7 +766,7 @@ def test_agent_사용자가_마우스를_잡아_중단한_실행을_완료로_�
 
 
 def test_agent_엔진이_구조화된_실패로_정지하면_완료로_보고하지_않는다():
-    """찾아 클릭·명령·파일 액션은 예외 대신 failure_callback으로 실패를 알리고
+    """화면 인식 클릭·명령·파일 액션은 예외 대신 failure_callback으로 실패를 알리고
     스스로 멈춘다. 상태 문구 몇 개만 검사하면 실제 작업이 중단돼도 completed가 된다."""
     reported = []
     with tempfile.TemporaryDirectory() as folder:
@@ -1002,7 +1002,7 @@ def test_agent_플레이스홀더_안쪽공백은_입력변수이름에_포함�
     try:
         AgentRuntime._inject_inputs(
             data, {"거래처": "첫째", " 거래처 ": "둘째"})
-        raise AssertionError("공백만 다른 두 입력 중 하나를 조용히 덮어씀")
+        raise AssertionError("공백만 다른 두 입력 중 하나를 알림 없이 덮어씀")
     except AgentRuntimeError as exc:
         assert exc.code == "ambiguous_inputs"
 
@@ -1014,7 +1014,7 @@ def _macro_filling_its_own_variable():
     data["actions"] = {
         "a1": {"id": "a1", "name": "주문번호 읽기", "type": "capture_value",
                "source": "screen_text", "var_name": "주문번호"},
-        "a2": {"id": "a2", "name": "적기", "type": "paste", "source": "text",
+        "a2": {"id": "a2", "name": "입력", "type": "paste", "source": "text",
                "text": "주문 ${주문번호} 처리 완료"},
     }
     data["action_order"] = ["a1", "a2"]
@@ -1055,7 +1055,7 @@ def test_agent_목록마다_반복의_항목변수도_입력으로_요구하지_
     기본값을 안 세면 가장 흔한 모양이 그대로 막힌다."""
     for 필드, 이름 in ((None, "항목"), ("for_each_item_var", "줄")):
         data = _macro_data()
-        data["actions"]["a1"] = {"id": "a1", "name": "적기", "type": "paste",
+        data["actions"]["a1"] = {"id": "a1", "name": "입력", "type": "paste",
                                  "source": "text", "text": "${%s}" % 이름}
         data["cycles"][0].update({"loop_mode": "for_each", "for_each_var": "목록"})
         if 필드:
@@ -1066,7 +1066,7 @@ def test_agent_목록마다_반복의_항목변수도_입력으로_요구하지_
 
     # 번호 변수도 마찬가지다.
     data = _macro_data()
-    data["actions"]["a1"] = {"id": "a1", "name": "적기", "type": "paste",
+    data["actions"]["a1"] = {"id": "a1", "name": "입력", "type": "paste",
                              "source": "text", "text": "${번호}번째"}
     data["cycles"][0].update({"loop_mode": "for_each", "for_each_var": "목록",
                               "for_each_index_var": "번호"})
@@ -1081,16 +1081,16 @@ def test_agent_변수를_채우는_액션은_종류마다_빠짐없이_세어진
     여기 있는 것들은 모두 **액션이 실행 중에 만들어 내는** 값이다 - 호출자가 미리
     넘길 수 있는 것이 아니므로 입력으로 요구하면 그 매크로는 영영 못 돈다."""
     채우는것들 = [
-        ("화면 읽어 담기", {"type": "capture_value", "source": "screen_text",
+        ("화면 읽어 저장", {"type": "capture_value", "source": "screen_text",
                        "var_name": "읽은값"}, "읽은값"),
-        ("글자 손질", {"type": "text_edit", "op": "trim", "source_text": " a ",
+        ("텍스트 가공", {"type": "text_edit", "op": "trim", "source_text": " a ",
                     "var_name": "손질됨"}, "손질됨"),
         ("파일 작업", {"type": "file_op", "op": "exists", "path": "C:/x",
                     "var_name": "있나"}, "있나"),
         ("화면 저장", {"type": "screenshot", "path": "C:/a.png",
                     "var_name": "저장경로"}, "저장경로"),
         ("프로그램 확인·종료", {"type": "process_ctl", "op": "exists",
-                       "process_name": "x.exe", "var_name": "돌고있나"}, "돌고있나"),
+                       "process_name": "x.exe", "var_name": "실행되고있나"}, "실행되고있나"),
         ("웹페이지 조작", {"type": "browser", "op": "text", "selector": "#a",
                        "var_name": "웹글자"}, "웹글자"),
         ("명령 결과", {"type": "run_command", "command": "echo hi",
@@ -1102,7 +1102,7 @@ def test_agent_변수를_채우는_액션은_종류마다_빠짐없이_세어진
         data = _macro_data()
         data["actions"] = {
             "a1": dict(액션, id="a1", name="채우기"),
-            "a2": {"id": "a2", "name": "쓰기", "type": "paste", "source": "text",
+            "a2": {"id": "a2", "name": "사용", "type": "paste", "source": "text",
                    "text": "${%s}" % 변수},
         }
         data["action_order"] = ["a1", "a2"]
@@ -1119,7 +1119,7 @@ def test_agent_변수_조작_액션이_만든_변수도_입력으로_요구하�
     """블록 모드의 "변수 설정/증감"은 액션이 아니라 사이클 스텝으로도 들어간다.
     스텝 쪽을 빠뜨리면 블록으로 만든 매크로만 조용히 막힌다."""
     data = _macro_data()
-    data["actions"]["a1"] = {"id": "a1", "name": "쓰기", "type": "paste",
+    data["actions"]["a1"] = {"id": "a1", "name": "사용", "type": "paste",
                              "source": "text", "text": "${센값}"}
     data["cycles"][0]["actions"] = [
         {"type": "variable_edit", "var_edit_name": "센값", "var_edit_op": "set",
@@ -1135,12 +1135,12 @@ def test_agent_진짜로_없는_입력은_그대로_막는다():
     """느슨하게 고치다가 진짜 빠진 입력까지 통과시키면, 매크로가 `${...}`를 글자 그대로
     타이핑하며 조용히 엉뚱한 일을 한다 - 이 검사가 있는 이유가 그것이다."""
     data = _macro_data()
-    data["actions"]["a1"] = {"id": "a1", "name": "적기", "type": "paste",
+    data["actions"]["a1"] = {"id": "a1", "name": "입력", "type": "paste",
                              "source": "text", "text": "${아무도_안_채우는것}"}
     data["variables"] = {}
     try:
         AgentRuntime._inject_inputs(data, {})
-        raise AssertionError("아무도 안 채우는 변수를 그냥 통과시켰다")
+        raise AssertionError("아무도 안 채우는 변수를 통과시켰다")
     except AgentRuntimeError as exc:
         assert exc.code == "missing_inputs", exc.code
         assert "아무도_안_채우는것" in exc.message
@@ -1159,7 +1159,7 @@ def test_agent_채우는_변수_목록은_script_format과_같은_곳에서_온�
 
 def test_agent_비밀값_플레이스홀더를_일반입력으로_요구하지_않는다():
     """비밀값은 실행 엔진의 resolver가 푼다. AI 실행기가 이를 누락 입력으로
-    막으면 자격증명을 쓴 워크플로는 앱에서는 되지만 AI에서는 한 번도 못 돈다."""
+    막으면 자격증명을 쓴 매크로는 앱에서는 되지만 AI에서는 한 번도 못 돈다."""
     with tempfile.TemporaryDirectory() as folder:
         data = _macro_data()
         data["actions"]["a1"]["name"] = "${거래처}-${비밀:API키}"
@@ -1175,9 +1175,9 @@ def test_agent_비밀값_플레이스홀더를_일반입력으로_요구하지_�
         assert done["inputs"] == {"거래처": "오픈AI"}
 
 
-def test_agent_문자열형_워크플로_변수는_숫자로_강제변환하지_않는다():
+def test_agent_문자열형_매크로_변수는_숫자로_강제변환하지_않는다():
     """입력 스키마가 string/path/date를 허용하는데 실행 직전에 float로 바꾸면
-    정상 문자열 입력도 start_failed가 되어 저장한 워크플로를 한 번도 못 돌린다."""
+    정상 문자열 입력도 start_failed가 되어 저장한 매크로를 한 번도 못 돌린다."""
     with tempfile.TemporaryDirectory() as folder:
         data = _macro_data()
         data["variables"]["지역"] = ""
@@ -1193,7 +1193,7 @@ def test_agent_문자열형_워크플로_변수는_숫자로_강제변환하지_
 
 
 def test_agent_입력으로_초기화한_내부변수_참조는_실행중_현재값을_계속본다():
-    """워크플로 입력으로 내부 변수의 시작값을 바꿀 수 있지만, `${변수}` 참조까지
+    """매크로 입력으로 내부 변수의 시작값을 바꿀 수 있지만, `${변수}` 참조까지
     그 시작값 문자열로 치환하면 뒤 단계가 변수를 갱신해도 액션은 옛 값만 사용한다."""
     data = _macro_data()
     data["actions"]["a1"]["name"] = "현재 횟수 ${횟수}"
@@ -1243,7 +1243,7 @@ def test_agent_종료후_성공조건을_검증해_실행종료와_업무성공�
 
 def test_agent_사라짐_성공조건은_종료시_대상이_없어야_통과한다():
     """실행 중 '사라짐'을 기다려 정상 통과했는데 종료 검증이 현재 감지값 False를
-    그대로 실패로 쓰면 성공한 워크플로가 verification_failed로 뒤집힌다."""
+    그대로 실패로 쓰면 성공한 매크로가 verification_failed로 뒤집힌다."""
     class DisappearVerificationEngine(_FakeRuntimeEngine):
         def verify_conditions(self, names):
             return {
@@ -1331,7 +1331,7 @@ def test_agent_입력엔진이_부분시작후_예외를내면_실패기록만�
             assert exc.code == "start_failed"
 
         assert len(engines) == 1
-        assert engines[0].stop_calls == 1, "실패한 입력 엔진에 정지 요청을 보내지 않음"
+        assert engines[0].stop_calls == 1, "실패한 입력 엔진에 정지 요청을 전송하지 않음"
         assert engines[0].is_running is False, "실패 응답 뒤에도 입력 엔진이 계속 실행 중임"
         assert runtime.has_active_run() is False
 
@@ -1350,7 +1350,7 @@ def test_agent_실행시간은_시스템시계가_뒤로가도_음수가_되지_
             "_duration_started_monotonic": time.monotonic() - 0.03,
             "success_conditions": [], "output_schema": {},
             "failure_message": None, "stop_requested": False,
-            "last_message": "실행 중...", "logs": [], "metrics": {},
+            "last_message": "실행 중", "logs": [], "metrics": {},
         }
         original_time = runtime_module.time.time
         runtime_module.time.time = lambda: 100.0

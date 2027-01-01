@@ -32,6 +32,15 @@ def server(monkeypatch):
     return server
 
 
+def test_record_draft_checked_even_if_macro_clean(server, monkeypatch):
+    monkeypatch.setattr(server, "engine", _Engine())
+    monkeypatch.setattr(server, "editor_active", True)
+    monkeypatch.setattr(server, "editor_last_action_type", "record")
+    assert "녹화 편집" in server.closing_notice()[1]
+    monkeypatch.setattr(server, "editor_last_action_type", "click")
+    assert server.closing_notice() is None
+
+
 def test_쉬는_중이면_묻지_않는다(server, monkeypatch):
     monkeypatch.setattr(server, "engine", _Engine())
     assert server.closing_notice() is None
@@ -40,13 +49,13 @@ def test_쉬는_중이면_묻지_않는다(server, monkeypatch):
 
 
 @pytest.mark.parametrize("state,key,title,word", [
-    ({"running": True}, "running", "매크로가 실행 중입니다", "실행을 멈추고"),
+    ({"running": True}, "running", "매크로가 실행 중입니다", "실행을 정지하고"),
     ({"recording": True}, "recording", "녹화 중입니다", "버립니다"),
-    ({"pending": 4}, "pending_record", "녹화한 동작을 아직 넣지 않았습니다", "4개"),
+    ({"pending": 4}, "pending_record", "녹화한 동작을 아직 추가하지 않았습니다", "4개"),
 ])
 def test_화면_대화상자와_기본_확인창이_같은_것을_묻는다(server, monkeypatch, state, key, title, word):
     monkeypatch.setattr(server, "engine", _Engine(**state))
-    assert server.closing_state()[key], "화면 안 대화상자가 읽는 판단에 없다 - 묻지 않고 닫힌다"
+    assert server.closing_state()[key], "화면 안 대화상자가 읽는 판단에 없다 - 확인하지 않고 닫힌다"
     notice = server.closing_notice()
     assert notice is not None and notice[0] == title and word in notice[1], notice
 
@@ -66,3 +75,12 @@ def test_여럿이면_한_창에_같이_적는다(server, monkeypatch):
     title, message = server.closing_notice()
     assert title == "닫기 전에 확인하세요"
     assert "실행 중" in message and "2개" in message
+
+
+# Claude Code (2026-12-22): 녹화 편집을 연 채 실행이 막히면 '좌표 편집기'가 아니라 '녹화 편집'이라고 알린다.
+def test_blocked_start_names_the_recording_editor(monkeypatch):
+    from backend import server
+    monkeypatch.setattr(server, "editor_active", True)
+    for kind, name in (("record", "녹화 편집"), ("click", "좌표 편집기")):
+        monkeypatch.setattr(server, "editor_last_action_type", kind)
+        assert name in server._input_owner_conflict()[1] and name in server._auxiliary_input_conflict()[1]

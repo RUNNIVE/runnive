@@ -25,6 +25,8 @@
 import copy
 import json
 import threading
+from collections import Counter
+from difflib import SequenceMatcher
 
 SCOPES = ("action", "cycle", "condition", "global", "simple")
 
@@ -206,6 +208,123 @@ def _merge_list_revert(restore, expected, current):
     return merged
 
 
+# 녹화·다중 클릭의 나란한 목록(macro_core.RECORD_PARALLEL_FIELDS와 같다). 같은 번호의 칸들이 입력 하나다.
+_ROW_FIELDS = ("coords", "buttons", "intervals", "interval_units", "keys", "durations", "paths", "click_snap_slots")
+_MAX_ROW_COMPARES = 4_000_000
+
+
+def _input_rows(action):
+    """녹화 액션 → 입력마다 한 줄(칸은 _ROW_FIELDS 순서). 목록이 없거나 짧으면 그 칸은 MISSING. 녹화가 아니면 None."""
+    if not isinstance(action, dict) or action.get("type") not in ("record", "multi"):
+        return None
+    lists = [action.get(f) if action.get(f) is not None else () for f in _ROW_FIELDS]
+    if not all(isinstance(v, (list, tuple)) for v in lists):
+        return None
+    return [tuple(v[i] if i < len(v) else MISSING for v in lists) for i in range(max(map(len, lists)))]
+
+
+def _changed_regions(old, new):
+    """old → new에서 달라진 곳 [(old 시작, 끝, new 시작, 끝)]. 견줄 것이 너무 많으면 None."""
+    n, m, head, tail = len(old), len(new), 0, 0
+    while head < min(n, m) and old[head] == new[head]:
+        head += 1
+    while tail < min(n, m) - head and old[n - 1 - tail] == new[m - 1 - tail]:
+        tail += 1
+    a, b = old[head:n - tail], new[head:m - tail]
+    count = Counter(b)
+    if sum(count[key] for key in a) > _MAX_ROW_COMPARES:
+        return None
+    pairs = [(i + k, j + k) for i, j, size in SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks()
+             for k in range(size)]
+    if len(a) == len(b):
+        same_place = [(i, i) for i in range(len(a)) if a[i] == b[i]]
+        if len(same_place) >= len(pairs):
+            pairs = same_place
+    out, i, j = [], 0, 0
+    for x, y in [*pairs, (len(a), len(b))]:
+        if x > i or y > j:
+            out.append((head + i, head + x, head + j, head + y))
+        i, j = x + 1, y + 1
+    return out
+
+
+def _merge_rows(restore, expected, current):
+    """입력 줄 단위의 세 갈래 합치기: current에서 restore → expected 편집만 거꾸로. 확실하지 않으면 _CONFLICT."""
+    keys = [[_key(row) for row in rows] for rows in (restore, expected, current)]
+    todo = [_changed_regions(keys[1], keys[0]), _changed_regions(keys[1], keys[2])]
+    if None in todo:
+        return _CONFLICT
+
+    def grows(region):
+        return region[1] - region[0] != region[3] - region[2]
+
+    merged, a, b, c = [], 0, 0, 0
+    while todo[0] or todo[1]:
+        first = min(side[0][:2] for side in todo if side)
+        merged += current[c:c + first[0] - a]
+        a, b, c = first[0], b + first[0] - a, c + first[0] - a
+        used, end = ([], []), a
+        growing = True
+        while growing:
+            growing = False
+            for side, taken, other in ((todo[0], used[0], used[1]), (todo[1], used[1], used[0])):
+                if not side:
+                    continue
+                region = side[0]
+                # 맞닿기만 했으면 따로 본다. 단, 끼워 넣은 줄과 줄 수가 바뀐 곳이 맞닿으면 어느 쪽이 먼저인지 모른다.
+                touches = (region[0] == end and other and other[-1][1] == end
+                           and any(p[0] == p[1] and grows(q) for p, q in ((region, other[-1]), (other[-1], region))))
+                if region[0] < end or touches or (not used[0] and not used[1] and region[:2] == first):
+                    taken.append(side.pop(0))
+                    end = max(end, region[1])
+                    growing = True
+        b_end, c_end = (at + end - a + sum(r[3] - r[2] - r[1] + r[0] for r in taken)
+                        for at, taken in ((b, used[0]), (c, used[1])))
+        if not used[0]:
+            merged += current[c:c_end]
+        elif not used[1]:
+            merged += restore[b:b_end]
+        elif end - a == b_end - b == c_end - c:
+            for k in range(end - a):
+                row = []
+                for was, edited, now in zip(restore[b + k], expected[a + k], current[c + k]):
+                    if _jsonish_equal(was, edited):
+                        row.append(now)
+                    elif _jsonish_equal(now, edited):
+                        row.append(was)
+                    else:
+                        return _CONFLICT
+                merged.append(tuple(row))
+        else:
+            return _CONFLICT
+        a, b, c = end, b_end, c_end
+    return merged + current[c:]
+
+
+def _merge_recording(restore, expected, current):
+    """같은 녹화를 그 뒤 다른 탭에서 또 고쳤을 때: 나란한 목록을 입력 줄로 묶어 합친 {칸: 새 목록} 또는 _CONFLICT.
+
+    목록마다 따로 합치면 '왼쪽·왼쪽·왼쪽'처럼 같은 값이 이어질 때 지운 자리를 목록마다 다르게 골라, 오른쪽 클릭이나
+    누름 시간이 말없이 다른 입력으로 옮겨 갔다. 그대로면(합칠 것이 없으면) None."""
+    rows = [_input_rows(action) for action in (restore, expected, current)]
+    if None in rows or _jsonish_equal(rows[1], rows[2]):
+        return None
+    merged = _merge_rows(*rows)
+    # 똑같은 입력이 이어지면 어느 것이 지워졌는지 앞에서 볼 때와 뒤에서 볼 때 답이 다르다 - 그때는 묻는다.
+    if merged is _CONFLICT or not _jsonish_equal(merged[::-1], _merge_rows(*(r[::-1] for r in rows))):
+        return _CONFLICT
+    out = {}
+    for n, field in enumerate(_ROW_FIELDS):
+        column = [row[n] for row in merged]
+        while column and column[-1] is MISSING:
+            column.pop()
+        if any(value is MISSING for value in column):
+            return _CONFLICT
+        if column or current.get(field):
+            out[field] = column if column or field in restore else MISSING
+    return out
+
+
 def _referenced_missing(state):
     """이 상태에서 **없는 액션을 가리키는** 스텝들의 액션 id."""
     if not isinstance(state, dict):
@@ -311,6 +430,10 @@ def _new_condition_orphans(before, after):
     return _dangling_condition_refs(after) - _dangling_condition_refs(before)
 
 
+def _is_row_path(path):
+    return len(path) > 2 and path[0] == "actions" and path[2] in _ROW_FIELDS
+
+
 def _presence_only(path):
     """변수 값은 실행하면 바뀐다 - 있다/없다만 본다."""
     return len(path) == 2 and path[0] == "variables"
@@ -342,7 +465,7 @@ def _unpack_fields(blob):
 
 
 class Entry:
-    __slots__ = ("scope", "changes", "_before_blob", "_after_blob", "_fields", "seq", "size")
+    __slots__ = ("scope", "changes", "_before_blob", "_after_blob", "_fields", "seq", "moved", "size")
 
     def __init__(self, scope, changes, before, after, seq):
         self.scope = scope
@@ -352,6 +475,7 @@ class Entry:
         self._before_blob = _pack_fields(before, fields)
         self._after_blob = _pack_fields(after, fields)
         self.seq = seq
+        self.moved = seq        # 마지막으로 편집·취소·다시 실행한 차례 - 범위 없이 부를 때 이 순서로 고른다
         # 이 기록이 차지하는 대략의 크기(바이트) - 기록 전체에 상한을 둔다(UndoHistory.max_bytes).
         self.size = len(self._before_blob) + len(self._after_blob) + _changes_size(changes)
 
@@ -374,6 +498,12 @@ def _changes_size(changes):
                               ensure_ascii=False, default=str))
     except Exception:
         return 0
+
+
+def _opens(stack):
+    """맨 위 것을 되돌리면 다른 매크로가 열리는가(server._restore_snapshot이 연 번호를 올리는 때와 같다). 모르면 그렇다고 본다."""
+    return bool(stack) and any(not path or tuple(path[:2]) in (("opened_file",), ("opened_file", "name"))
+                               for path, _before, _after in stack[-1].changes)
 
 
 def _only_soft(changes):
@@ -470,16 +600,19 @@ class UndoHistory:
 
     def summary(self):
         return {scope: {"can_undo": self.can_undo(scope), "can_redo": self.can_redo(scope),
-                        "undo_count": len(self._undo[scope]), "redo_count": len(self._redo[scope])}
+                        "undo_count": len(self._undo[scope]), "redo_count": len(self._redo[scope]),
+                        "undo_opens": _opens(self._undo[scope]), "redo_opens": _opens(self._redo[scope])}
                 for scope in SCOPES}
 
     def entries(self, scope, which="undo"):
         return list((self._undo if which == "undo" else self._redo).get(scope, []))
 
     def latest_scope(self, which="undo"):
-        """범위를 말하지 않은 호출(예전 API)을 위한 것: 가장 최근 편집의 범위."""
+        """범위를 말하지 않은 호출(홈 등): 취소는 마지막에 한 편집(다시 실행한 것 포함), 다시 실행은 마지막에 취소한 편집의 범위.
+
+        편집 번호(seq)로 고르면 여러 범위를 취소한 뒤 다시 실행할 때 나중 편집부터 되살려, 충돌하거나 항목이 두 번 들어갔다."""
         stacks = self._undo if which == "undo" else self._redo
-        tops = [(stack[-1].seq, scope) for scope, stack in stacks.items() if stack]
+        tops = [(stack[-1].moved, scope) for scope, stack in stacks.items() if stack]
         return max(tops)[1] if tops else None
 
     # ── 되돌리기 ──────────────────────────────────────────────────────
@@ -505,9 +638,27 @@ class UndoHistory:
             conflicts = set()
             plan = []
             merged_lists = False    # 목록을 통째가 아니라 합쳐서 되돌렸는가(아래 반대쪽 기록 참고)
+            recordings = {change[0][1] for change in entry.changes if _is_row_path(change[0])}
+            merged_recordings = set()
+            if recordings:
+                expected_actions = (entry.after_fields if backwards else entry.before_fields)["actions"]
+                for aid in recordings:
+                    versions = [(actions or {}).get(aid) for actions in
+                                (restore_fields["actions"], expected_actions, current.get("actions"))]
+                    merged = _merge_recording(*versions)
+                    if merged is None:
+                        continue
+                    merged_recordings.add(aid)
+                    if merged is _CONFLICT:
+                        conflicts.add("actions")
+                        continue
+                    plan += [(("actions", aid, field), column) for field, column in merged.items()]
+                    merged_lists = True
             for change in reversed(entry.changes) if backwards else entry.changes:
                 path, expected, value = change[0], change[expected_index], change[restore_index]
                 field = path[0]
+                if _is_row_path(path) and path[1] in merged_recordings:
+                    continue
                 try:
                     now = _get(current, path)
                 except _NoPath:
@@ -589,6 +740,8 @@ class UndoHistory:
                 exact = diff(pre, post)
                 entry = Entry(entry.scope, exact, pre, post, entry.seq) if exact else None
             if entry is not None:
+                self._seq += 1
+                entry.moved = self._seq
                 target.append(entry)
             if len(target) > self.max_entries:
                 del target[0]

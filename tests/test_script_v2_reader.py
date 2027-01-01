@@ -159,11 +159,11 @@ cycle "로그인":
 
 cycle "상품 검색" repeat 3 order="2-1" pause=2s window="쇼핑몰" process="chrome.exe":
     click "검색창 클릭" at (300, 80) relative
-    click "담기 클릭" at (900, 700)
+    click "저장 클릭" at (900, 700)
     wait 2.5ms
 
 cycle "오류 처리":
-    click "담기 클릭" at (900, 700)
+    click "저장 클릭" at (900, 700)
 
 condition "로그인 완료" variable 로그인됨 == 1 trigger_mode=appear
 condition "오류 표시" variable 오류 == 1
@@ -203,10 +203,10 @@ def test_meta를_지워도_실행이_같고_달라지는_것은_meta_칸뿐이�
 
 
 @pytest.mark.parametrize("line, message", [
-    ('meta cycle "상품 검색" {"loop_count": 5}', "실행에 쓰이는 값"),            # repeat 3이라 횟수는 실행값
+    ('meta cycle "상품 검색" {"loop_count": 5}', "실행에 사용되는 값"),            # repeat 3이라 횟수는 실행값
     ('meta cycle "로그인" {"action_order_str": "1"}', "본문 문법으로"),
     ('meta cycle "로그인" {"zz_new_field": 1}', "keep에"),
-    ('meta sequence 1 {"var_edit_value": 9}', "실행에 쓰이는 값"),           # 변수 조작이 있는 항목
+    ('meta sequence 1 {"var_edit_value": 9}', "실행에 사용되는 값"),           # 변수 조작이 있는 항목
     ('meta cycle "로그인" {"window_binding": {"enabled": true, "title_pattern": "x"}}', "window="),
 ])
 def test_meta는_실행에_쓰이는_칸을_받지_않는다(line, message):
@@ -294,7 +294,7 @@ def test_version_2_없는_문서의_v2_옵션은_v1처럼_경고만_하고_무�
                            assets_dir=ASSETS, warnings=w)
     assert "action_order_str" not in data["cycles"][0]
     assert data["cycles"][0]["actions"][0]["interval"] == 1.0
-    assert any("쓰이지 않은 옵션" in x for x in w)
+    assert any("사용되지 않은 옵션" in x for x in w)
 
 
 def test_version_1을_적어도_v1과_같다():
@@ -418,7 +418,7 @@ def test_v2로_읽은_상태를_다시_쓰면_v2_정식_모양이다():
     assert not _gen(data).startswith("version")
 
 
-# ---------------------------------------------------------------- 9. AI 워크플로 저장소
+# ---------------------------------------------------------------- 9. AI 매크로 저장소
 def test_AI가_최소_v2_스크립트로_검사_생성_조회할_수_있다():
     from backend.agent_workflows import AgentWorkflowStore
     store = AgentWorkflowStore(tempfile.mkdtemp(prefix="ornel_v2_wf_"), ASSETS)
@@ -445,7 +445,7 @@ def test_엔진이_읽는_칸은_모두_아는_칸_목록에_있다():
     read = set(re.findall(r'(?:step|cycle|cyc|cond|item|gc|action|act|cfg|trigger_act|wb)\.get\(\s*"([a-z_][a-z0-9_]*)"',
                           source))
     missing = sorted(read - KNOWN_FIELDS)
-    assert not missing, f"엔진이 새로 읽는 칸이 아는 칸 목록에 없습니다(script_known_fields.py에 추가): {missing}"
+    assert not missing, f"엔진이 새로 읽는 칸이 아는 항목 목록에 없습니다(script_known_fields.py에 추가): {missing}"
 
 
 # ---------------------------------------------------------------- 11. 읽기는 v1+v2, 쓰기는 v2 (F-3)
@@ -470,7 +470,7 @@ def test_저장용_글은_v2이고_keep_meta와_실행_의미가_그대로다():
     assert _runtime(_load(_v2(converted))) == _runtime(_load(sf.parse_script(v1_own, assets_dir=ASSETS)))
 
 
-def test_AI_워크플로_저장소는_무엇을_받아도_v2로_쓴다():
+def test_AI_매크로_저장소는_무엇을_받아도_v2로_쓴다():
     from backend.agent_workflows import AgentWorkflowStore
     saves = tempfile.mkdtemp(prefix="ornel_v2_store_")
     store = AgentWorkflowStore(saves, ASSETS)
@@ -480,7 +480,7 @@ def test_AI_워크플로_저장소는_무엇을_받아도_v2로_쓴다():
     assert _no_ids(_load(sf.parse_script(on_disk, assets_dir=ASSETS))) == _no_ids(_load(_v2(KEEP_DOC)))
     src = store.get_source("둘.ams")
     assert src["script"] == on_disk                                    # 저장된 v2 그대로
-    patched = store.patch("둘.ams", 'version 2\ncycle "오류 처리":\n    click "담기 클릭" at (901, 700)\n',
+    patched = store.patch("둘.ams", 'version 2\ncycle "오류 처리":\n    click "저장 클릭" at (901, 700)\n',
                           expected_fingerprint=src["fingerprint"])
     after = open(os.path.join(saves, "둘.ams"), encoding="utf-8").read()
     assert patched["status"] == "patched" and sf.document_version(after) == 2
@@ -521,13 +521,13 @@ def test_앱_편집기에서_v2를_적용한_뒤_파일로_저장하면_v2다(mo
 
 def test_앱_편집기의_v1_원문을_저장하면_v2가_되고_주석은_남는다(monkeypatch):
     srv, folder = _isolated_server(monkeypatch)
-    v1 = "# 내가 쓴 메모\n" + _gen(srv._engine_state_for_script())
+    v1 = "# 내가 사용한 메모\n" + _gen(srv._engine_state_for_script())
     exp = srv.export_script()
     srv.import_script(srv.ScriptImportRequest(script=v1, expected_fingerprint=exp["fingerprint"]))
     assert srv.export_script()["script"] == v1                         # 열기만 해서는 바뀌지 않는다
     srv.export_script_to_file(srv.ScriptExportToFileRequest(filename="원문"))
     on_disk = open(os.path.join(folder, "원문.ams"), encoding="utf-8").read()
-    assert on_disk.startswith("# 내가 쓴 메모\nversion 2") and "preserve=" not in on_disk
+    assert on_disk.startswith("# 내가 사용한 메모\nversion 2") and "preserve=" not in on_disk
 
 
 def test_되돌리기도_v2로_쓴다(monkeypatch):

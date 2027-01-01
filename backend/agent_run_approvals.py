@@ -13,7 +13,7 @@
     (매크로, 지문) 조합을 사람이 허락한 적이 있어야 연결된 AI가 그것을 실행할 수 있다.
 
 지문이 열쇠인 이유: 내용이 한 글자라도 바뀌면 지문이 바뀌므로 허락이 저절로 풀린다.
-"이름은 그대로 두고 내용만 바꿔치기"가 통하지 않는다. 워크플로 수정에 최신 지문을
+"이름은 그대로 두고 내용만 바꿔치기"가 통하지 않는다. 매크로 수정에 최신 지문을
 요구하는 기존 규칙과 같은 장치다.
 
 허락은 파일에 남긴다. 앱을 켤 때마다 다시 물으면 사용자는 내용을 안 보고 누르는 데
@@ -54,7 +54,7 @@ class RunApprovalError(Exception):
 _SECRET_REF = re.compile(r"\$\{\s*비밀:([^{}]+?)\s*\}")
 _BROWSER_OP_LABELS = {"goto": "이동", "click": "클릭", "fill": "입력", "read": "읽기",
                       "exists": "있나 확인", "wait_for": "나타날 때까지 대기", "eval": "스크립트 실행",
-                      "wait_download": "파일 받기 기다리기"}
+                      "wait_download": "파일 받기 대기"}
 
 
 def inputs_digest(values: Optional[Dict[str, Any]]) -> str:
@@ -67,13 +67,13 @@ def inputs_digest(values: Optional[Dict[str, Any]]) -> str:
 # 예전엔 셸을 cmd·powershell·pwsh **이름 셋**으로만 알아봤고, 그 밖의 매크로는 한 번 허락하면 **입력값이
 # 달라져도** 다시 묻지 않았다. 그래서 `${프로그램}`·`${경로}`를 받는 매크로를 무해한 값으로 한 번 허락받은 뒤
 # 다른 값으로 아무 프로그램을 열거나 아무 곳(시작프로그램 폴더 포함)에 파일을 쓸 수 있었다.
-_PLACEHOLDER = re.compile(r"\$\{[^{}]{1,200}\}")
+_PLACEHOLDER = re.compile(r"\$\{[^{}]+\}")      # 길이 한도를 두지 않는다 - AI 입력을 넣는 쪽(_INPUT_REF_RE)에도 없다
 # 읽기만 하는 📁 파일 작업. 나머지(쓰기·이어 쓰기·표에 한 줄·복사·이동·삭제·폴더 만들기)는 PC를 바꾼다.
 _READ_ONLY_FILE_OPS = frozenset({"exists", "read", "list", "size"})
 _INPUT_BOUND_FIELDS = {
     "launch": (("path", "프로그램 경로"), ("args", "실행 인자")),
-    "file_op": (("path", "파일 경로"), ("dest", "목적지"), ("content", "쓸 내용")),
-    "notify": (("message", "밖으로 보내는 알림 내용"),),
+    "file_op": (("path", "파일 경로"), ("dest", "목적지"), ("content", "저장할 내용"), ("find", "찾을 텍스트")),
+    "notify": (("message", "외부로 전송하는 알림 내용"),),
 }
 
 
@@ -154,7 +154,10 @@ def summarize_macro(data: Dict[str, Any]) -> Dict[str, Any]:
     """사람이 "이게 뭘 하는 매크로인지" 판단할 최소한의 정보.
 
     이름만 보여주면 승인 창이 형식적인 절차가 된다. 실제로 어떤 종류의 입력을 내는지
-    (클릭인지 키보드인지 프로그램 실행인지)까지 보여야 판단이 가능하다."""
+    (클릭인지 키보드인지 프로그램 실행인지)까지 보여야 판단이 가능하다.
+
+    **위험한 단계는 개수도 글자도 자르지 않는다.** 앞의 몇 개만 보내면 그 뒤에 둔 단계를 모르는 채 허락하고,
+    저장 승인 창의 '새로 생기는 위험 단계'(new_risks)도 이 목록끼리 비교하므로 잘린 단계는 거기서도 사라진다."""
     actions = data.get("actions") or {}
     cycles = data.get("cycles") or []
     종류 = {}
@@ -168,7 +171,8 @@ def summarize_macro(data: Dict[str, Any]) -> Dict[str, Any]:
     자격증명 = []
     키보드 = False
     # 되돌릴 수 없거나 남의 파일을 건드리는 작업. 나머지(exists·read·목록)는 읽기만 한다.
-    위험한_파일작업 = {"delete": "삭제", "move": "이동", "write": "덮어쓰기", "append": "이어쓰기"}
+    위험한_파일작업 = {"delete": "삭제", "move": "이동", "write": "덮어쓰기", "append": "이어쓰기",
+                  "append_row": "표에 한 줄 추가", "replace": "내용 변경"}
     for act in actions.values():
         if not isinstance(act, dict):
             continue
@@ -185,21 +189,21 @@ def summarize_macro(data: Dict[str, Any]) -> Dict[str, Any]:
             op = str(act.get("op") or "click")
             if op == "eval":
                 script = " ".join(str(act.get("script") or "").split())
-                스크립트.append((script[:200] + "…") if len(script) > 200 else (script or "(빈 스크립트)"))
+                스크립트.append(script or "(빈 스크립트)")
             else:
                 where = act.get("url") if op == "goto" else (act.get("target_value") or act.get("selector"))
                 line = f"{_BROWSER_OP_LABELS.get(op, op)}: {str(where or '').strip() or '(대상 없음)'}"
                 if op == "fill" and act.get("value"):
                     line += f" ← {act['value']}"
-                웹동작.append(line[:200])
+                웹동작.append(line)
         if atype == "notify" and act.get("remote", True):
             # 원격 알림은 이 PC 밖(디스코드·텔레그램)으로 나간다. 화면 사진을 붙이면 화면 전체가 나간다.
             message = " ".join(str(act.get("message") or "").split())
-            알림.append(((message[:120] + "…") if len(message) > 120 else (message or "(내용 없음)"))
-                        + (" · 화면 사진 포함" if act.get("screenshot") else ""))
+            알림.append((message or "(내용 없음)")
+                        + (" · 스크린샷 포함" if act.get("screenshot") else ""))
         if atype == "process_ctl" and str(act.get("op") or "") == "kill":
             # 강제 종료는 저장하지 않은 내용을 날린다.
-            강제종료.append(str(act.get("process_name") or "(이름 없음)")[:120])
+            강제종료.append(str(act.get("process_name") or "(이름 없음)"))
         # ⌨️ 키보드 입력은 액션 종류만 봐서는 안 보인다. 녹화로 만든 매크로는 종류가
         # record/multi이고 키는 그 안의 buttons 목록에 들어 있다 - AI가 녹화로 매크로를
         # 만드는 것이 기본 경로이므로, 종류만 보면 **거의 모든 키보드 매크로를 놓친다**.
@@ -217,15 +221,19 @@ def summarize_macro(data: Dict[str, Any]) -> Dict[str, Any]:
                 대상 = str(act.get("path") or "").strip() or "(경로 없음)"
                 if act.get("dest"):
                     대상 += f" → {act['dest']}"
-                파일작업.append(f"{이름}: {대상}"[:200])
+                파일작업.append(f"{이름}: {대상}")
         if atype == "launch" and act.get("path"):
-            실행경로.append(str(act["path"]))
+            # 인자까지 보인다 - 같은 프로그램이라도 인자에 따라 전혀 다른 일을 한다.
+            실행경로.append(f"{act['path']} {act.get('args') or ''}".strip())
         if atype == "run_command" and act.get("command"):
             # 승인 창에서 **명령문 자체**를 보여준다. "명령 실행 1개"라고만 하면
             # 사람은 무엇에 허락하는지 모르는 채 누르게 된다 - 그게 승인 창을
             # 형식적인 절차로 만드는 가장 빠른 길이다.
-            command = str(act["command"])
-            명령들.append(command if len(command) <= 200 else command[:200] + "…")
+            명령들.append(str(act["command"]))
+        if atype == "ai_task" and act.get("prompt"):
+            # 🤖 AI에게 일 시키기 - 글을 보내기 직전에 엔진이 실행마다 따로 묻는다(_run_ai_task). 허락 창에도 보인다.
+            prompt = " ".join(str(act["prompt"]).split())
+            명령들.append("🤖 AI에게: " + prompt)
     return {
         "cycles": [str(c.get("name") or f"사이클 {i + 1}") for i, c in enumerate(cycles)][:12],
         "cycle_count": len(cycles),
@@ -233,19 +241,18 @@ def summarize_macro(data: Dict[str, Any]) -> Dict[str, Any]:
         "action_types": 종류,
         "condition_count": len(data.get("conditions") or []),
         # ▶️ 프로그램 실행은 클릭보다 결과가 크다 - 있으면 반드시 눈에 띄어야 한다.
-        "launch_paths": 실행경로[:5],
+        "launch_paths": 실행경로,
         # 🖥 명령 실행은 그중에서도 가장 크다. 파일을 지우고 메일을 보낼 수 있다.
-        "commands": 명령들[:5],
+        "commands": 명령들,
         # 📁 지우기·옮기기·덮어쓰기는 되돌릴 수 없다. "file_op 1개"라고만 보여주면
         # 무엇을 지우는 매크로인지 모르는 채 허락하게 된다 - 명령문을 그대로 보여주는
         # 것과 같은 이유다.
-        "file_ops": 파일작업[:5],
-        "browser_steps": 웹동작[:8],
-        "browser_step_count": len(웹동작),
-        "scripts": 스크립트[:3],
-        "notifications": 알림[:3],
-        "kills": 강제종료[:5],
-        "credentials": 자격증명[:10],
+        "file_ops": 파일작업,
+        "browser_steps": 웹동작,
+        "scripts": 스크립트,
+        "notifications": 알림,
+        "kills": 강제종료,
+        "credentials": 자격증명,
         "has_keyboard": 키보드,
     }
 
@@ -270,6 +277,8 @@ class AgentRunApprovalStore:
         # 열쇠 -> 아직 안 쓴 허락들의 발급 시각 목록. 개수만 세면 언제 받은 것인지
         # 알 수 없어 시간 제한을 걸 수 없다.
         self._one_time_approvals: "Dict[str, List[float]]" = {}
+        # 쓴 일회용 허락의 발급 시각 - 시작 못 해서 돌려줄 때 처음 시각으로 되돌린다.
+        self._used_one_time: "Dict[str, float]" = {}
         self._cache: Optional[Dict[str, Dict[str, Any]]] = None
 
     # ---- 파일에 남는 허락 ----
@@ -341,14 +350,19 @@ class AgentRunApprovalStore:
                 self._one_time_approvals[key] = 살아있는것
             else:
                 self._one_time_approvals.pop(key, None)
+        for key in [k for k, t in self._used_one_time.items() if t <= cutoff]:
+            self._used_one_time.pop(key, None)
 
     def give_back_one_time_approval(self, macro_id: str, fingerprint: str,
                                     inputs_digest: Optional[str] = None) -> None:
-        """실행이 시작도 못 했다 - 방금 쓴 허락을 돌려준다. 사람이 같은 내용을 또 눌러야 하면 안 보고 누르게 된다(6차 디버깅 D7)."""
+        """실행이 시작도 못 했다 - 방금 쓴 허락을 돌려준다. 사람이 같은 내용을 또 눌러야 하면 안 보고 누르게 된다(6차 디버깅 D7).
+        허락한 시각은 그대로 둔다 - 지금 시각으로 다시 넣으면 AI가 계속 재시도하는 동안 10분 제한이 끝나지 않는다."""
         key = self._key(macro_id, fingerprint, inputs_digest)
         with self._lock:
             self._expire_one_time_unlocked()
-            self._one_time_approvals.setdefault(key, []).append(time.time())
+            issued = self._used_one_time.pop(key, None)
+            if issued is not None:
+                self._one_time_approvals.setdefault(key, []).insert(0, issued)
 
     def consume_one_time_approval(self, macro_id: str, fingerprint: str,
                                   inputs_digest: Optional[str] = None) -> bool:
@@ -362,7 +376,7 @@ class AgentRunApprovalStore:
             발급시각들 = self._one_time_approvals.get(key)
             if not 발급시각들:
                 return False
-            발급시각들.pop(0)          # 먼저 받은 것부터 쓴다
+            self._used_one_time[key] = 발급시각들.pop(0)          # 먼저 받은 것부터 쓴다
             if not 발급시각들:
                 self._one_time_approvals.pop(key, None)
             return True
@@ -431,7 +445,7 @@ class AgentRunApprovalStore:
                 # 요청이 아니라 **새로 온 요청**이어야 한다.
                 raise RunApprovalError(
                     "approval_queue_full",
-                    f"사용자 승인을 기다리는 실행 요청이 이미 {self.MAX_PENDING}개입니다. "
+                    f"사용자 승인 대기 중인 실행 요청이 이미 {self.MAX_PENDING}개입니다. "
                     f"사용자가 먼저 처리한 뒤에 다시 요청하세요.", 429)
             request_id = str(uuid.uuid4())
             req = {
@@ -462,6 +476,11 @@ class AgentRunApprovalStore:
             self._trim_unlocked()
             return len(self._pending)
 
+    @staticmethod
+    def _kept_summary(req: Dict[str, Any]) -> Dict[str, Any]:
+        """파일에 남길 요약. 이번 실행의 입력값은 뺀다 - 자르지 않은 긴 글이 허락마다 쌓인다(어느 값인지는 inputs_digest가 안다)."""
+        return {key: value for key, value in (req.get("summary") or {}).items() if key != "inputs"}
+
     def answer(self, request_id: str, approved: bool) -> Dict[str, Any]:
         """사람의 답을 반영한다. **이 함수는 오직 사용자 화면에서만 불러야 한다** -
         연결된 AI가 자기 요청을 스스로 승인할 수 있으면 이 장치 전체가 의미를 잃는다.
@@ -470,7 +489,7 @@ class AgentRunApprovalStore:
             req = self._pending.pop(request_id, None)
             if not req:
                 raise RunApprovalError(
-                    "approval_request_not_found", "승인을 기다리는 실행 요청이 없습니다.", 404)
+                    "approval_request_not_found", "승인 대기 중인 실행 요청이 없습니다.", 404)
             if not approved:
                 return {"status": "denied", "macro": req["macro"]}
             if req.get("confirmation_required") and req.get("remember"):
@@ -481,7 +500,7 @@ class AgentRunApprovalStore:
                     "inputs_digest": req.get("inputs_digest"),
                     "approved_at": time.time(),
                     "connection": req.get("connection"),
-                    "summary": req.get("summary") or {},
+                    "summary": self._kept_summary(req),
                 }
                 self._save_unlocked(entries)
                 return {"status": "approved", "macro": req["macro"],
@@ -500,7 +519,7 @@ class AgentRunApprovalStore:
                 "fingerprint": req["fingerprint"],
                 "approved_at": time.time(),
                 "connection": req.get("connection"),
-                "summary": req.get("summary") or {},
+                "summary": self._kept_summary(req),
             }
             self._save_unlocked(entries)
             return {"status": "approved", "macro": req["macro"],

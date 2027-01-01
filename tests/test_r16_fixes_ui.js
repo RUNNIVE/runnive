@@ -32,7 +32,7 @@ const c = Object.create(context.ApiClient.prototype);
     // a3: 정한 정지 키가 홈의 ■ 말풍선·단축키 가이드에 보인다. F9를 꺼 두었으면 그렇게 적는다.
     c.appSettings = {};
     c.renderHotkeyHints();
-    assert.strictEqual(els['btn-stop'].title, '실행 멈추기 (F10 - 어느 프로그램에서 눌러도 됩니다)');
+    assert.strictEqual(els['btn-stop'].title, '실행 정지 (F10 - 어느 프로그램에서 눌러도 됩니다)');
     assert.strictEqual(els['hk-guide-stop'].innerHTML, '<kbd>F10</kbd>정지');
     c.appSettings = { extra_stop_hotkey: 'ctrl+alt+q', f9_starts: false };
     c.renderHotkeyHints();
@@ -42,7 +42,7 @@ const c = Object.create(context.ApiClient.prototype);
     assert(els['hk-guide-start'].innerHTML.includes('꺼 둠'));
     c.appSettings = { extra_stop_hotkey: '<b>' };
     c.renderHotkeyHints();
-    assert(!els['hk-guide-stop'].innerHTML.includes('<b>'), '키 이름을 그대로 HTML로 넣었다');
+    assert(!els['hk-guide-stop'].innerHTML.includes('<b>'), '키 이름을 그대로 HTML로 추가했다');
 
     // b1·b2·b5: 단축키 창 - 켜 둬야 먹는다는 것, 멈추는 키, '예:' 자리표시, 정한 키가 있으면 🗑 지우기 단추.
     const asked = [];
@@ -55,13 +55,13 @@ const c = Object.create(context.ApiClient.prototype);
     c.appSettings = { extra_stop_hotkey: 'ctrl+alt+q' };
     await c.editMacroHotkey('퇴근알림.json', 'ctrl+alt+1');
     const opts = asked[0];
-    assert(opts.message.includes('RUNNIVE가 켜져 있어야 먹습니다') && opts.message.includes('X로 닫으면'));
+    assert(opts.message.includes('RUNNIVE가 켜져 있을 때만 작동합니다') && opts.message.includes('창을 닫으면 작동하지 않습니다'));
     assert(opts.message.includes('F10 또는 ctrl+alt+q'));
     assert.strictEqual(opts.placeholder, '예: ctrl+alt+1');
-    assert.strictEqual(opts.extraText, '🗑 단축키 지우기');
+    assert.strictEqual(opts.extraText, '🗑 단축키 삭제');
     assert.strictEqual(opts.extraValue, '');
-    assert.strictEqual(opts.okText, '바꾸기');
-    assert(!opts.message.includes('비우고 확인하면 지웁니다'));
+    assert.strictEqual(opts.okText, '변경');
+    assert(!opts.message.includes('비우고 확인하면 삭제합니다'));
     assert.strictEqual(c._posted, undefined, '취소했는데 저장했다');
     answer = '';   // 🗑 지우기를 누르면 빈 값으로 답한다 → 지운다
     await c.editMacroHotkey('퇴근알림.json', 'ctrl+alt+1');
@@ -69,7 +69,7 @@ const c = Object.create(context.ApiClient.prototype);
     asked.length = 0;
     answer = null;
     await c.editMacroHotkey('출근기록.json', '');
-    assert.strictEqual(asked[0].extraText, '', '정한 키가 없는데 지우기 단추를 보였다');
+    assert.strictEqual(asked[0].extraText, '', '정한 키가 없는데 삭제 버튼을 보였다');
     assert.strictEqual(asked[0].okText, '정하기');
 
     // 공용 창의 세 번째 단추: 주면만 보이고, 누르면 extraValue로 답한다.
@@ -90,14 +90,14 @@ const c = Object.create(context.ApiClient.prototype);
     // a1·a2: 정지 키 칸 - '예:' 자리표시, 바뀌면 '✓ 저장됨'.
     assert(html.includes('id="set-extra-stop-hotkey" class="input-field" placeholder="예: ctrl+alt+q"'));
     // 2026-12-05: 시작·일시정지 키 하나 더와 한 줄로 알린다('✓ 저장됨 — 이제 멈추는 키: F10 또는 ctrl+alt+q').
-    assert(source.includes("stop: ['멈추는 키', 'F10', '정지 키 하나 더']") && source.includes('✓ 저장됨 — 이제 ${what}: ${base} 또는 ${key}'));
+    assert(source.includes("stop: ['정지 키', 'F10', '정지 키 하나 더']") && source.includes('✓ 저장됨 — 이제 ${what}: ${base} 또는 ${key}'));
     // a: 플로팅 바의 ⏹ 단추에도 정한 키.
     assert(overlay.includes("`⏹ 정지 (F10 · ${extra})`") && overlay.includes('refreshStopKeys();'));
     // a4: 설정에 바꿀 수 없는 키 목록 + 도움말 표로 가는 단추, 도움말 표에 정할 수 있는 두 키.
-    assert(html.includes('<b>그 밖의 단축키 (바꿀 수 없음)</b>'));
+    assert(html.includes('<b>기타 단축키 (변경할 수 없음)</b>'));
     assert(html.includes("api.openHelpTopic('help-tips', 'help-topic-hotkeys')"));
-    assert(html.includes('<h4 class="edit-section-title mt-3" id="help-topic-hotkeys">단축키</h4>\n                        <p>F9 시작·F10 정지·Pause 일시정지가 기본이고')
-        || html.includes('<h4 class="edit-section-title mt-3" id="help-topic-hotkeys">단축키</h4>\r\n                        <p>F9 시작·F10 정지·Pause 일시정지가 기본이고'),
+    assert(html.includes('<h4 class="edit-section-title mt-3" id="help-topic-hotkeys">단축키</h4>\n                        <p>F9 시작·F10 정지·Pause 일시정지가 기본 단축키입니다')
+        || html.includes('<h4 class="edit-section-title mt-3" id="help-topic-hotkeys">단축키</h4>\r\n                        <p>F9 시작·F10 정지·Pause 일시정지가 기본 단축키입니다'),
         '단축키 주제의 첫 문장이 요약이 아니다');
     assert(html.includes('<td style="padding:4px 8px; font-weight:600;">정지 키 하나 더</td>'));
     assert(html.includes('<li><kbd>Ctrl+Z</kbd>실행 취소 · <kbd>Ctrl+Y</kbd>다시 실행'));

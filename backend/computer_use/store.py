@@ -25,7 +25,7 @@ import time
 from typing import Any, Dict, Optional
 
 SCHEMA = 1
-DEFAULT_SETTINGS = {"schema": SCHEMA, "enabled": False, "providers": {"claude_code": True, "codex": True},
+DEFAULT_SETTINGS = {"schema": SCHEMA, "enabled": False, "providers": {"claude_code": True, "codex": True, "antigravity": True},
                     "range_days": 30}
 _RECORD_ID = re.compile(r"^[0-9a-f]{16}$")
 
@@ -123,6 +123,9 @@ class CUStore:
         merged = json.loads(json.dumps(DEFAULT_SETTINGS))
         merged.update({k: v for k, v in data.items() if k in merged})
         merged["providers"] = dict(DEFAULT_SETTINGS["providers"], **(data.get("providers") or {}))
+        if data.get("enabled") and "antigravity" not in (data.get("providers") or {}):
+            # 찾기를 켤 때 본 안내에는 Antigravity가 없었다 - 묻지 않고 새 폴더를 읽지 않는다(설정에서 켤 수 있다).
+            merged["providers"]["antigravity"] = False
         return merged
 
     def save_settings(self, data: Dict[str, Any]):

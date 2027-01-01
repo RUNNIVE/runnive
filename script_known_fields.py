@@ -17,7 +17,7 @@ action_id action_ids action_index action_name action_order action_order_str acti
 action_types actions active active_run actual_backend actual_browser after after_seq check_once
 after_sequence after_trigger agent agent_authoring agent_checkpoint_id agent_checkpoints
 agent_choices agent_decision agent_decisions agent_executors agent_fixed agent_output agent_photo_window photo_window photo_process must_exist check_file agent_prompt agent_run agent_run_stopped remote_exclude
-ai_intervention_recommended alert aliases align align_enabled align_height align_width align_x
+ai_intervention_recommended ai_task allow_edits alert aliases align align_enabled align_height align_width align_x
 align_y all already_delivered altgraph amount any app app_browser_keep_cookies
 app_browser_links_here app_browser_mode app_browser_prewarm append apply approvals approved_at
 apps area args arithmetic arrowdown arrowleft arrowright arrowup as asset_id at attached_to
@@ -47,7 +47,7 @@ engine_ready entries entry enum error errors esc escape eval event_count events 
 exception execution_position execution_status exists exit_code_var expect expected_fingerprint
 expr expression extract extract_all failed failure failure_id failure_message failures fallback
 file file_op file_ops filename fill filter find find_click fingerprint finished finished_at
-fixed fixed_coordinate_steps focus folder format_revision ime_hangul capture_scale capture_look ocr_layout csv_header per_pc_variables click_snaps verify_clicks verify_on_error snap_scale snap app_versions for_each for_each_index_var for_each_item_var
+fixed fixed_coordinate_steps focus folder format_revision ime_hangul caps_lock capture_scale capture_look ocr_layout csv_header per_pc_variables click_snaps verify_clicks verify_on_error snap_scale snap app_versions for_each for_each_index_var for_each_item_var
 for_each_var forced_fields foreground format found from full full_path gap_after geometric
 global global_cycle_order global_cycles global_loop_count global_loop_duration
 global_loop_duration_unit global_loop_mode global_monitors global_run_count global_sequence
@@ -77,7 +77,7 @@ radius random raw raw_action read read_only reason reasons recent_count recent_f
 recipe_count recipe_id recipes record record_capture_key_up record_capture_mouse_move
 record_countdown_sec record_group_end record_group_start record_starting recorded_event_count
 recording recording_elapsed_sec recording_paused recording_start_cancelled recoverable recovery
-recovery_recipe_id recursive ref region rehearsal rehearsal_browser rehearsal_browser_mode
+recovery_recipe_id recursive replace_all ref region rehearsal rehearsal_browser rehearsal_browser_mode
 rehearsal_condition rehearsal_web_in_app rehearse relative relays reloaded remote
 remote_alert_on_trigger removed removed_from_pool removed_triggers repeat repeat_duration
 repeat_duration_unit repeat_interval repeat_interval_max repeat_interval_max_unit

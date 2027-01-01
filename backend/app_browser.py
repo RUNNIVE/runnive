@@ -151,7 +151,7 @@ class ProcessLauncher:
             data = {}
         if not data.get("hwnd"):
             proc.kill()
-            detail = data.get("error") or "창이 제시간에 뜨지 않았습니다"
+            detail = data.get("error") or "창이 제시간에 표시되지 않았습니다"
             raise AppBrowserError("start_failed", f"RUNNIVE 앱 브라우저를 켜지 못했습니다: {detail}")
         # 첫 줄 뒤에 나오는 출력도 계속 비워 준다 - 아무도 안 읽는 통로가 차면 창 프로세스가 멈춘다.
         # 그중 명령의 답(JSON)은 command()가 받아 가도록 모아 둔다.
@@ -470,11 +470,11 @@ class AppBrowser:
             if on:
                 os.makedirs(self._storage, exist_ok=True)
                 with open(path, "w", encoding="utf-8") as f:
-                    f.write("RUNNIVE 끌 때까지: 다음에 켤 때 사이트 세션 데이터를 먼저 지운다\n")
+                    f.write("RUNNIVE 끌 때까지: 다음에 켤 때 사이트 세션 데이터를 먼저 삭제한다\n")
             elif os.path.exists(path):
                 os.remove(path)
         except OSError as exc:
-            self._log(f"로그인 유지 표시 파일을 고치지 못했습니다: {exc}")
+            self._log(f"로그인 유지 표시 파일을 수정하지 못했습니다: {exc}")
 
     def _log(self, message):
         text = f"🌐 RUNNIVE 브라우저: {message}"
@@ -496,10 +496,10 @@ class AppBrowser:
             reply = self._launcher.command(proc, "clear-browsing-data", kinds="site-session",
                                            timeout=SESSION_CLEAR_TIMEOUT_SECONDS)
         except Exception as exc:
-            self._log(f"로그인·사이트 세션 정보를 지우지 못했습니다(다음에 켤 때 다시 지웁니다): {exc}")
+            self._log(f"로그인·사이트 세션 정보를 삭제하지 못했습니다(다음에 켤 때 다시 삭제합니다): {exc}")
             return False
         if not reply.get("ok"):
-            self._log(f"로그인·사이트 세션 정보를 지우지 못했습니다(다음에 켤 때 다시 지웁니다): "
+            self._log(f"로그인·사이트 세션 정보를 삭제하지 못했습니다(다음에 켤 때 다시 삭제합니다): "
                       f"{reply.get('error') or '알 수 없는 오류'}")
             return False
         self._set_session_marker(False)
@@ -608,7 +608,7 @@ class AppBrowser:
             if action == "goto":
                 target = str(url or "").strip()
                 if not target:
-                    raise AppBrowserError("empty_url", "이동할 주소를 적어 주세요.")
+                    raise AppBrowserError("empty_url", "이동할 주소를 입력해 주세요.")
                 if "://" not in target and not target.startswith(("about:", "data:")):
                     target = "https://" + target
                 page.goto(target, wait_until="domcontentloaded", timeout=15000)
@@ -714,7 +714,7 @@ class AppBrowser:
             proc = self._proc
         reply = self._launcher.command(proc, "clear-browsing-data")
         if not reply.get("ok"):
-            raise AppBrowserError("clear_failed", f"브라우저 데이터를 지우지 못했습니다: {reply.get('error') or '알 수 없는 오류'}")
+            raise AppBrowserError("clear_failed", f"브라우저 데이터를 삭제하지 못했습니다: {reply.get('error') or '알 수 없는 오류'}")
         if not was_open:
             return self.close(clear_session=False)   # 방금 전부 지웠다
 

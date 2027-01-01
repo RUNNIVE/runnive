@@ -17,7 +17,7 @@ const ROOT = path.resolve(__dirname, '..');
 const source = fs.readFileSync(path.join(ROOT, 'frontend', 'main.js'), 'utf8');
 const classStart = source.indexOf('class ApiClient');
 const classEnd = source.indexOf('\nconst api = new ApiClient();');
-assert(classStart >= 0 && classEnd > classStart, 'ApiClient 클래스를 못 찾았습니다');
+assert(classStart >= 0 && classEnd > classStart, 'ApiClient 클래스를 찾지 못했습니다');
 
 const context = vm.createContext({
     console: { log() {}, error() {} }, setTimeout, clearTimeout, URL, Math, Date,
@@ -31,7 +31,7 @@ client.appState = { conditions: [], variables: {} };
 const engineSrc = fs.readFileSync(path.join(ROOT, 'macro_core.py'), 'utf8');
 const dStart = engineSrc.indexOf('def _execute_single_action');
 const dEnd = engineSrc.indexOf('def _dry_run_simulate_action');
-assert(dStart > 0 && dEnd > dStart, '엔진의 액션 실행 분기를 못 찾았습니다');
+assert(dStart > 0 && dEnd > dStart, '엔진의 액션 실행 분기를 찾지 못했습니다');
 const dispatch = engineSrc.slice(dStart, dEnd);
 const 엔진종류 = new Set();
 for (const m of dispatch.matchAll(/atype\s*==\s*"([a-z_]+)"/g)) 엔진종류.add(m[1]);
@@ -54,13 +54,14 @@ const 표본 = {
     capture_value: { source: 'clipboard', var_name: 'v' },
     text_edit: { op: 'upper', var_name: 'v', source_text: 'x' },
     run_command: { command: 'echo a', shell: 'cmd' },
+    ai_task: { provider: 'codex_cli', prompt: '정리해 줘', working_dir: 'C:/a', allow_edits: true, output_var: '답' },
     file_op: { op: 'delete', path: 'C:/a.txt' },
     screenshot: { path: 'C:/s.png', area: 'screen' },
     notify: { message: '끝' },
     window_ctl: { op: 'focus', target: 'match', title_pattern: '메모장' },
     process_ctl: { op: 'kill', process_name: 'a.exe' },
     browser: { op: 'goto', url: 'https://a.b' },
-    ui_element: { op: 'set_value', element_role: '입력칸', element_name: '받는 사람', value: 'a@b.c' },
+    ui_element: { op: 'set_value', element_role: '입력란', element_name: '받는 사람', value: 'a@b.c' },
 };
 
 const 영어그대로 = [];
@@ -83,7 +84,7 @@ assert(표본없음.length === 0,
     `엔진에 새 액션이 생겼는데 이 시험이 모릅니다: ${표본없음.join(', ')} `
     + '— 이 파일의 표본에 최소 액션 하나를 추가하세요.');
 assert(영어그대로.length === 0,
-    `화면이 사람 말로 설명하지 못하는 액션: ${영어그대로.join(', ')} `
+    `화면이 사용자 말로 설명하지 못하는 액션: ${영어그대로.join(', ')} `
     + '— 목록에 영어 내부 이름이 그대로 찍힙니다.');
 
 
@@ -95,13 +96,13 @@ assert(영어그대로.length === 0,
     const flow = fs.readFileSync(path.join(ROOT, 'frontend', 'flowchart.js'), 'utf8');
     const sfSrc = fs.readFileSync(path.join(ROOT, 'script_format.py'), 'utf8');
     assert(!/const (ACTION_LABELS|DIRECTIVE_LABELS|CONDITION_LABELS) = \{/.test(flow),
-        '실행 지도가 이름표를 따로 들고 있습니다 - 관리 화면과 같은 함수를 쓰세요.');
+        '실행 지도가 이름표를 따로 들고 있습니다 - 관리 화면과 같은 함수를 사용하세요.');
     assert(flow.includes('d.describeAction(action)') && flow.includes('d.triggerBehaviorText('),
-        '실행 지도가 관리 화면의 설명 함수를 쓰지 않습니다.');
+        '실행 지도가 관리 화면의 설명 함수를 사용하지 않습니다.');
 
     // 트리거 지시. .ams 파서가 아는 목록이 곧 엔진이 하는 일의 목록이다.
     const dm = sfSrc.match(/_TRIGGER_DIRECTIVES\s*=\s*\{([^}]*)\}/);
-    assert(dm, 'script_format에서 _TRIGGER_DIRECTIVES를 못 찾았습니다');
+    assert(dm, 'script_format에서 _TRIGGER_DIRECTIVES를 찾지 못했습니다');
     const 지시 = [...dm[1].matchAll(/"([a-z_]+)"/g)].map(m => m[1]);
     지시.push('skip');           // "못 찾았을 때"의 아무것도 안 하기
     const 지시빠짐 = [];

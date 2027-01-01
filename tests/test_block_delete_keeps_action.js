@@ -14,12 +14,12 @@ const blocks = fs.readFileSync(path.join(ROOT, 'frontend', 'blocks.js'), 'utf8')
 const html = fs.readFileSync(path.join(ROOT, 'frontend', 'index.html'), 'utf8');
 
 assert(!/syncPost\(\s*['"]action\/delete['"]/.test(blocks),
-    '블록 모드 동기화가 라이브러리 액션을 지우면 다른 사이클의 스텝까지 사라집니다');
+    '블록 모드 동기화가 라이브러리 액션을 삭제하면 다른 사이클의 스텝까지 사라집니다');
 // 연결(블록 → 액션)은 끊어야 한다 - 안 끊으면 지운 블록이 계속 액션을 붙잡는다.
-assert(/if \(!workspace\.getBlockById\(blockId\)\) blockActionMap\.delete\(blockId\);/.test(blocks));
+assert(/if \(!workspace\.getBlockById\(blockId\) && !known\[actionId\]\) blockActionMap\.delete\(blockId\);/.test(blocks));
 // 사이클의 스텝은 캔버스대로 다시 쓴다(여기서 블록이 빠진 스텝이 사이클에서 빠진다).
 assert(blocks.includes("syncPost('cycle/steps/replace'"));
 // 도움말도 같은 규칙을 말한다.
-assert(html.includes('액션 블록을 지워도 액션은 라이브러리에 남습니다.'));
+assert(html.includes('액션 블록을 삭제해도 액션은 액션 라이브러리에서 삭제되지 않습니다.'));
 
 console.log('block delete keeps action tests passed');

@@ -28,7 +28,7 @@ def _engine_with_stop_point():
 def test_실행_설정만_바꾸면_멈춘_자리가_남는다(field, value):
     engine = _engine_with_stop_point()
     setattr(engine, field, value)
-    assert engine.valid_stop_point() is not None, f"{field}만 바꿨는데 멈춘 자리가 버려졌다"
+    assert engine.valid_stop_point() is not None, f"{field}만 변경했는데 정지한 위치가 버려졌다"
 
 
 def test_변수_값만_바꿔도_남는다():

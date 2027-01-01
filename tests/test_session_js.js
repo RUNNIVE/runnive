@@ -36,11 +36,11 @@ function load(hash) {
     check(headers.get('X-Ornel-App') === '1', '원래 헤더를 잃었습니다.');
 
     await window.fetch('http://127.0.0.1:8123/api/engine/stop', { method: 'POST' });
-    check(calls[1].init.headers.get('X-Ornel-Session') === secret, '전체 주소로 쓴 같은 출처 요청에 싣지 않았습니다.');
+    check(calls[1].init.headers.get('X-Ornel-Session') === secret, '전체 주소로 사용한 같은 출처 요청에 싣지 않았습니다.');
     check(calls[1].init.method === 'POST', '요청 방식을 잃었습니다.');
 
     await window.fetch('https://discord.com/api/webhooks/1', { method: 'POST' });
-    check(calls[2].init && calls[2].init.method === 'POST' && !(calls[2].init.headers), '외부 요청을 건드렸습니다.');
+    check(calls[2].init && calls[2].init.method === 'POST' && !(calls[2].init.headers), '외부 요청을 변경했습니다.');
     await window.fetch('http://127.0.0.1:9999/x');
     check(!calls[3].init, '다른 포트(다른 출처)로 가는 요청에 비밀값을 실었습니다.');
 
@@ -49,7 +49,7 @@ function load(hash) {
 
     const plain = load('');
     await plain.window.fetch('/api/state');
-    check(plain.calls[0].init === undefined, '비밀값이 없는데 요청을 바꿨습니다.');
+    check(plain.calls[0].init === undefined, '비밀값이 없는데 요청을 변경했습니다.');
     check(plain.window.ornelSessionProtocols().length === 0, '비밀값이 없는데 소켓 프로토콜을 내밀었습니다.');
 
     for (const [page, before] of [['frontend/index.html', '/static/vendor/Sortable.min.js'],
@@ -62,7 +62,7 @@ function load(hash) {
     }
     for (const file of ['frontend/main.js', 'frontend/overlay.js']) {
         const js = fs.readFileSync(file, 'utf8');
-        check(js.includes('ornelSessionProtocols'), `${file}이(가) 세션 프로토콜을 쓰지 않습니다.`);
+        check(js.includes('ornelSessionProtocols'), `${file}이(가) 세션 프로토콜을 사용하지 않습니다.`);
         for (const m of js.matchAll(/new WebSocket\(([^;]*)\);/g)) {
             // 주소 뒤에 두 번째 인자(하위 프로토콜)가 있어야 한다
             check(/`\s*,\s*\S/.test(m[1]), `${file}의 소켓이 하위 프로토콜을 내밀지 않습니다: ${m[0]}`);

@@ -33,11 +33,11 @@ const c = Object.create(context.ApiClient.prototype);
 (async () => {
     // ── 상태 한 줄 ──
     c.appSettings = { schedule_resume: '아침.json' };
-    assert(c._scheduleStatusText({ opened_file: '아침.json', is_running: false }).includes('아직 꺼져 있음'));
-    assert(c._scheduleStatusText({ opened_file: '아침.json', is_running: false }).includes('재부팅 뒤에도 저절로 다시 켬'));
-    assert(c._scheduleStatusText({ opened_file: '아침.json', agent_run: { macro: '아침.json' } }).includes('켜져 있음'),
+    assert(c._scheduleStatusText({ opened_file: '아침.json', is_running: false }).includes('⏰ OFF'));
+    assert(c._scheduleStatusText({ opened_file: '아침.json', is_running: false }).includes('재부팅 후 자동으로 ON'));
+    assert(c._scheduleStatusText({ opened_file: '아침.json', agent_run: { macro: '아침.json' } }).includes('⏰ ON'),
         '로그인 뒤 다시 켜 둔 사본 실행도 켜져 있음으로');
-    assert(c._scheduleStatusText({ opened_file: '저녁.json', is_running: true }).includes('재부팅되면 꺼진 채'));
+    assert(c._scheduleStatusText({ opened_file: '저녁.json', is_running: true }).includes('재부팅 후 OFF'));
 
     // ── ⏰ 창: 다시 열면 상태 줄 ──
     c.appState = { opened_file: '아침.json', is_running: false,
@@ -48,7 +48,7 @@ const c = Object.create(context.ApiClient.prototype);
     c.get = async url => (url === 'settings/start-at-signin' ? { enabled: signinOn } : {});
     await c.openQuickScheduleModal();
     assert.strictEqual(get('qs-status').hidden, false);
-    assert(get('qs-status').textContent.startsWith('지금: ⏰ 아직 꺼져 있음'), get('qs-status').textContent);
+    assert(get('qs-status').textContent.startsWith('지금: ⏰ OFF'), get('qs-status').textContent);
     assert.strictEqual(get('qs-resume').checked, true);
 
     // ── 켜 둔 것을 풀면 바로 끄고, 로그인하면 켜기도 같이 끌지 묻는다 ──
@@ -66,7 +66,7 @@ const c = Object.create(context.ApiClient.prototype);
     assert.deepStrictEqual(posts[1][1], { enabled: false });
     assert(asked[1].okText === '같이 끄기' && asked[1].cancelText === '그대로 두기');
     assert.strictEqual(get('qs-resume').dataset.was, '0');
-    assert(get('qs-status').textContent.includes('재부팅되면 꺼진 채'));
+    assert(get('qs-status').textContent.includes('재부팅 후 OFF'));
     // 로그인하면 켜기가 이미 꺼져 있으면 묻지 않는다
     posts.length = 0; asked = null; signinOn = false;
     c.appSettings.schedule_resume = '아침.json';
@@ -90,7 +90,7 @@ const c = Object.create(context.ApiClient.prototype);
     c._syncHomeAdd = () => {};
     c._openedFromHome = () => false;
     c.renderHomeOrder(sched);
-    assert(get('home-order-list').innerHTML.includes('ol-schedule-status') && get('home-order-list').innerHTML.includes('재부팅 뒤에도'));
+    assert(get('home-order-list').innerHTML.includes('ol-schedule-status') && get('home-order-list').innerHTML.includes('재부팅 후 자동으로 ON'));
     c.renderHomeOrder(Object.assign({}, base, { global_sequence: [{ type: 'cycle', cycle_index: 0 }] }));
     assert(!get('home-order-list').innerHTML.includes('ol-schedule-status'), '예약이 아니면 상태 줄이 없다');
 
@@ -112,7 +112,7 @@ const c = Object.create(context.ApiClient.prototype);
     await c._homeSoloWindow(0);
     assert.deepStrictEqual(posts, [['cycle/split', { cycle_index: 0, step_index: 1 }]]);
     assert.deepStrictEqual(opened, [1]);
-    assert.strictEqual(quick[0], '메모장', '기다릴 창 이름을 미리 넣는다');
+    assert.strictEqual(quick[0], '메모장', '기다릴 창 이름을 미리 추가한다');
     // 취소면 아무것도 하지 않는다, 맨 앞이 프로그램 실행이 아니면 바로 연다
     posts.length = 0; opened.length = 0;
     c.confirmDialog = async () => false;
@@ -131,17 +131,17 @@ const c = Object.create(context.ApiClient.prototype);
     c.postSave = async () => ({ status: 'saved', filename: '아침.json' });
     c.appSettings.schedule_resume = '아침.json';
     await c.saveMacro();
-    assert(toast.includes('재부팅 뒤 다시 켜는 예약도 고친 내용으로'), toast);
+    assert(toast.includes('재부팅 뒤 다시 켜는 예약도 수정한 내용으로'), toast);
     c.appSettings.schedule_resume = '';
     await c.saveMacro();
     assert(!toast.includes('재부팅'), toast);
 
     // ── 창·도움말 글 ──
-    assert(html.includes('>이 시각으로 맞추기</button>') && !html.includes('이 시각마다 실행하기'));
+    assert(html.includes('>이 시각으로 설정</button>') && !html.includes('이 시각마다 실행하기'));
     assert(html.includes('id="qs-status"') && html.includes('이미 켜 둔 것을 풀면 바로 꺼집니다'));
-    assert(!html.includes('모양이 바뀌었으면'), "창 안내와 도움말의 말이 달랐다 - '맨 앞 기다리기가 없어졌으면'");
-    assert(html.includes('<b>그 창에만 들어가야 하면</b>'), '붙여넣기 창의 창 안에서 안내');
-    assert(/\.settings-row-item > \.btn \{[^}]*white-space: nowrap/.test(css), "설정 오른쪽 단추가 '끄/기'로 꺾이지 않게");
+    assert(!html.includes('모양이 변경됐으면'), "창 안내와 도움말의 말이 달랐다 - '맨 앞 대기가 없어졌으면'");
+    assert(html.includes('<b>지정한 창에만 입력하려면</b>'), '붙여넣기 창의 창 안에서 안내');
+    assert(/\.settings-row-item > \.btn \{[^}]*white-space: nowrap/.test(css), "설정 오른쪽 버튼이 '끄/기'로 꺾이지 않게");
 
     console.log('r12 fixes ui tests passed');
 })().catch(e => { console.error(e); process.exit(1); });

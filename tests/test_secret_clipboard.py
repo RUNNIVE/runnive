@@ -3,10 +3,10 @@
 """비밀값 붙여넣기를 클립보드에 남기지 않는다 (3차 점검 F2).
 
 비밀값 붙여넣기가 클립보드에 평문으로 남아 Win+V 기록·클라우드 클립보드·휴대폰 동기화로 퍼졌고, 뒤이은
-'값 담기(클립보드)'가 그 비밀을 변수에 담는 우회로였다. 지키는 것:
+'변수에 값 저장(클립보드)'이 그 비밀을 변수에 담는 우회로였다. 지키는 것:
   - 비밀값이 든 붙여넣기만 '기록·동기화하지 말 것' 형식을 달아 넣는다(보통 붙여넣기는 예전 그대로)
   - 붙여넣은 뒤 잠시 지나 그사이 아무도 안 바꿨으면 비운다 - 사용자가 그 틈에 복사한 것은 지우지 않는다
-  - 그때까지 '값 담기(클립보드)'는 담지 않고 알린다
+  - 그때까지 '변수에 값 저장(클립보드)'은 담지 않고 알린다
 (실제 클립보드는 건드리지 않는다 - Windows 함수를 가짜로 바꿔 본다.)
 """
 import pytest
@@ -101,9 +101,9 @@ def test_비밀값이_남아_있으면_값_담기가_담지_않는다(monkeypatc
     monkeypatch.setattr(MacroEngine, "_get_clipboard_text", staticmethod(lambda: "S3cret-pw!"))
     engine.variables = {}
     with pytest.raises(MacroTriggerException):     # 거절하면 그 액션에서 멈춘다(4차 점검 A5)
-        engine._capture_value({"type": "capture_value", "source": "clipboard", "var_name": "v", "name": "담기"})
+        engine._capture_value({"type": "capture_value", "source": "clipboard", "var_name": "v", "name": "저장"})
     assert "v" not in engine.variables or engine.variables.get("v") != "S3cret-pw!"
-    assert any("비밀값이 있어" in str(n) for n in notes), notes
+    assert any("보안 키가 있어" in str(n) for n in notes), notes
 
 
 def test_기록하지_말라는_형식_세_개를_단다():

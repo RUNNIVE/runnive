@@ -114,7 +114,7 @@ def test_두_번_나누면_이름이_화면_순서대로_읽히고_겹치면_번
     e = srv.engine
     order = [e.cycles[i["cycle_index"]]["name"] for i in e.global_sequence if i.get("type") == "cycle"]
     assert order == ["사이클 1", "b부터 2", "b부터"]
-    assert e.current_cycle_idx == 1, "지금 사이클(맨 끝 사이클)이 아닌 사이클을 나누면 새 액션 자리는 그대로"
+    assert e.current_cycle_idx == 1, "현재 사이클(맨 끝 사이클)이 아닌 사이클을 분리하면 새 액션 위치는 그대로"
 
 
 def test_트리거_짝_사이에서_나눠도_짝이_맞는다():
@@ -139,7 +139,7 @@ def test_나눈_새_사이클은_같은_창_안에서를_따라가고_되풀이�
     srv = _server([{"actions": [step("a"), step("b")], "window_binding": wb}], [run(0, loop_mode="count", loop_count=3)])
     snapshot = copy.deepcopy((srv.engine.cycles, srv.engine.global_sequence))
     res = srv.split_cycle(srv.CycleSplitRequest(cycle_index=0, step_index=1))
-    assert res["status"] == "error" and "되풀이하는 사이클" in res["message"]
+    assert res["status"] == "error" and "반복하는 사이클" in res["message"]
     assert (srv.engine.cycles, srv.engine.global_sequence) == snapshot
 
 
@@ -147,10 +147,10 @@ def test_나눌_수_없는_경우는_아무것도_바꾸지_않고_까닭을_말
     cases = [
         (lambda: _basic(), 0, 0, "둘째 줄부터"),                                              # 첫 줄
         (lambda: _basic(), 0, 2, "둘째 줄부터"),                                              # 구조 표시(trigger_end)
-        (lambda: _server([{"actions": [step("a"), step("b")]}], [run(0), run(0)]), 0, 1, "두 군데"),
+        (lambda: _server([{"actions": [step("a"), step("b")]}], [run(0), run(0)]), 0, 1, "두 곳 이상"),
         (lambda: _server([{"actions": [step("a"), step("b")], "action_order_str": "2-1"}], [run(0)]), 0, 1, "사용자 지정 순서"),
         (lambda: _server([{"actions": [step("a"), step("b")]}, {"actions": [step("c")]}],
-                 [run(0), dict(WAIT, target_type="cycle", target_index=0), run(1)]), 0, 1, "두 군데"),
+                 [run(0), dict(WAIT, target_type="cycle", target_index=0), run(1)]), 0, 1, "두 곳 이상"),
     ]
     for make, ci, si, word in cases:
         srv = make()                                  # 서버 모듈은 하나라 그때그때 만든다
@@ -163,7 +163,7 @@ def test_나눌_수_없는_경우는_아무것도_바꾸지_않고_까닭을_말
 def test_실행_흐름에_없는_사이클을_나누면_새_것도_넣지_않는다():
     srv = _server([{"actions": [step("a")]}, {"actions": [step("b"), step("c")]}], [run(0)])
     res = srv.split_cycle(srv.CycleSplitRequest(cycle_index=1, step_index=1))
-    assert res["status"] == "split" and "실행 순서에 넣지 않았습니다" in res["note"]
+    assert res["status"] == "split" and "실행 순서에 추가하지 않았습니다" in res["note"]
     assert len(srv.engine.global_sequence) == 1
 
 
@@ -238,7 +238,7 @@ def test_줄을_옆_사이클의_맨_앞이나_맨_끝으로_옮긴다():
     srv = _basic()
     res = srv.transfer_cycle_step(srv.CycleStepTransferRequest(cycle_index=0, step_index=4, to_cycle_index=1, to_end=False))
     assert res["status"] == "moved"
-    assert _trace(srv) == ["wait", "a", "trig", "b", "c", "d", "e"], "마지막 줄을 다음 사이클 맨 앞으로 - 도는 순서는 같다"
+    assert _trace(srv) == ["wait", "a", "trig", "b", "c", "d", "e"], "마지막 줄을 다음 사이클 맨 앞으로 - 실행되는 순서는 같다"
     assert [s["action_id"] for s in srv.engine.cycles[1]["actions"]] == ["c", "d", "e"]
     srv.transfer_cycle_step(srv.CycleStepTransferRequest(cycle_index=1, step_index=0, to_cycle_index=0, to_end=True))
     assert [s.get("action_id") for s in srv.engine.cycles[0]["actions"] if s.get("action_id")] == ["a", "b", "c"]
@@ -290,7 +290,7 @@ def test_맨_위_맨_아래_혼자_있는_줄():
     srv = _server([{"actions": [step("a")]}], [run(0)])
     alone = srv.isolate_cycle_step(srv.CycleIsolateRequest(cycle_index=0, step_index=0))
     assert alone == {"status": "isolated", "cycle_index": 0, "sequence_index": 0, "changed": False, "count": 1}
-    assert len(srv.engine.cycles) == 1, "이미 혼자인 줄은 나누지 않는다"
+    assert len(srv.engine.cycles) == 1, "이미 혼자인 줄은 분리하지 않는다"
 
 
 def test_고른_여러_줄만_따로_사이클이_되고_도는_순서는_그대로다():
@@ -325,7 +325,7 @@ def test_고른_여러_줄만_따로_사이클이_되고_도는_순서는_그대
 
 def test_이_줄만_되풀이를_못_하는_경우():
     srv = _server([{"actions": [step("a"), step("b")]}], [run(0), run(0)])
-    assert "두 군데" in srv.isolate_cycle_step(srv.CycleIsolateRequest(cycle_index=0, step_index=1))["message"]
+    assert "두 곳 이상" in srv.isolate_cycle_step(srv.CycleIsolateRequest(cycle_index=0, step_index=1))["message"]
     srv = _server([{"actions": [step("a")]}, {"actions": [step("b"), step("c")]}], [run(0)])
     res = srv.isolate_cycle_step(srv.CycleIsolateRequest(cycle_index=1, step_index=1))
     assert res["status"] == "error" and "실행 순서에 없어" in res["message"] and len(srv.engine.cycles) == 2
@@ -421,8 +421,8 @@ def test_묶음의_마지막_줄을_옆_사이클로_옮기면_빈_묶음을_남
 def test_짝_맞추기는_빈_묶음만_빼고_트리거_짝은_그대로_둔다():
     srv = _server([{"actions": [step("a")]}], [run(0)])
     r = srv._rebalance_step_markers
-    assert _kinds(r([step("a"), GS, GS, GE, GE])) == ["a"], "겹친 빈 묶음도 뺀다"
-    assert _kinds(r([GE, step("c")])) == ["c"], "시작 없는 끝은 뺀다"
+    assert _kinds(r([step("a"), GS, GS, GE, GE])) == ["a"], "겹친 빈 묶음도 제외한다"
+    assert _kinds(r([GE, step("c")])) == ["c"], "시작 없는 끝은 제외한다"
     assert _kinds(r([step("a"), GS])) == ["a"]
     assert _kinds(r([step("a"), TRIG])) == ["a", "trigger", "trigger_end"], "트리거는 보이는 줄 - 빈 짝도 남는다"
     assert _kinds(r([GS, TRIG, END, GE])) == ["record_group_start", "trigger", "trigger_end", "record_group_end"]
@@ -448,8 +448,8 @@ def test_틀린_횟수는_아무것도_바꾸지_않고_까닭을_말한다():
         before = _shape(srv)
         res = srv.isolate_cycle_step(srv.CycleIsolateRequest(cycle_index=0, step_index=1, end_step_index=3, loop_count=bad))
         assert res["status"] == "error" and "2부터 9999" in res["message"], (bad, res)
-        assert _shape(srv) == before, f"{bad!r}: 거절했는데 무언가 바뀌었다"
-        assert _undo_entries(srv) == 0, f"{bad!r}: 거절했는데 되돌리기 기록이 생겼다"
+        assert _shape(srv) == before, f"{bad!r}: 거절했는데 무언가 변경됐다"
+        assert _undo_entries(srv) == 0, f"{bad!r}: 거절했는데 실행 취소 기록이 생겼다"
     # 다른 까닭의 거절(되풀이하는 사이클)도 횟수와 상관없이 아무것도 바꾸지 않는다
     srv = _server([{"actions": [step("a"), step("b"), step("c")]}], [run(0, loop_mode="count", loop_count=2)])
     before = _shape(srv)
@@ -460,7 +460,7 @@ def test_틀린_횟수는_아무것도_바꾸지_않고_까닭을_말한다():
     srv.engine.cycles[0].update(loop_mode="for_each", for_each_var="목록")
     before = _shape(srv)
     res = srv.isolate_cycle_step(srv.CycleIsolateRequest(cycle_index=0, step_index=1, loop_count=3))
-    assert res["status"] == "error" and "되풀이하는 사이클" in res["message"]
+    assert res["status"] == "error" and "반복하는 사이클" in res["message"]
     assert _shape(srv) == before
 
 
@@ -475,7 +475,7 @@ def test_나누기와_되풀이가_한_기록이고_고른_줄만_N번_돈다():
     assert item["cycle_index"] == res["cycle_index"] and item["loop_mode"] == "count" and item["loop_count"] == 3
     # 순서는 그대로, 고른 줄(기다리기+b)만 세 번
     assert _trace(srv) == ["wait", "a", "trig", "b", "trig", "b", "trig", "b", "c", "d", "e"]
-    assert _undo_entries(srv) == 1, "나누기와 횟수는 되돌리기 한 번으로 돌아가야 한다"
+    assert _undo_entries(srv) == 1, "분리와 횟수는 실행 취소 한 번으로 돌아가야 한다"
     assert srv.undo_action()["status"] == "undone"
     assert _shape(srv) == before_shape, "↩ 한 번에 원래대로 돌아가지 않았다"
     assert _trace(srv) == before_trace
@@ -487,7 +487,7 @@ def test_이미_사이클_전체면_나누지_않고_되풀이만_한_기록으�
     before = _shape(srv)
     res = srv.isolate_cycle_step(srv.CycleIsolateRequest(cycle_index=0, step_index=0, end_step_index=1, loop_count=2))
     assert res["status"] == "isolated" and res["cycle_index"] == 0 and len(srv.engine.cycles) == 2
-    assert srv.engine.cycles[0]["name"] == "사이클 1", "나누지 않았으면 이름도 그대로"
+    assert srv.engine.cycles[0]["name"] == "사이클 1", "분리하지 않았으면 이름도 그대로"
     assert _trace(srv) == ["a", "b", "a", "b", "c"]
     assert _undo_entries(srv) == 1
     srv.undo_action()
@@ -499,23 +499,23 @@ def test_되풀이로_묶은_사이클과_남은_사이클의_이름():
     srv = _server([{"actions": [step("a"), step("b"), step("c"), step("d")]}], [run(0)])
     res = srv.isolate_cycle_step(srv.CycleIsolateRequest(cycle_index=0, step_index=1, end_step_index=2, loop_count=4))
     e = srv.engine
-    assert [e.cycles[i["cycle_index"]]["name"] for i in e.global_sequence] == ["사이클 1", "되풀이: b", "사이클 1 이어서"]
-    assert res["name"] == "되풀이: b" and res["rest_name"] == "사이클 1 이어서"
+    assert [e.cycles[i["cycle_index"]]["name"] for i in e.global_sequence] == ["사이클 1", "반복: b", "사이클 1 이어서"]
+    assert res["name"] == "반복: b" and res["rest_name"] == "사이클 1 이어서"
     assert _trace(srv) == ["a", "b", "c", "b", "c", "b", "c", "b", "c", "d"]
     # 맨 위부터: 묶은 사이클이 원래 사이클이라도 이름은 같은 규칙, 아래는 "이어서"
     srv = _server([{"actions": [step("a"), step("b"), step("c")]}], [run(0)])
     srv.engine.cycles[0]["name"] = "아침"
     srv.isolate_cycle_step(srv.CycleIsolateRequest(cycle_index=0, step_index=0, end_step_index=1, loop_count=2))
     e = srv.engine
-    assert [e.cycles[i["cycle_index"]]["name"] for i in e.global_sequence] == ["되풀이: a", "아침 이어서"]
+    assert [e.cycles[i["cycle_index"]]["name"] for i in e.global_sequence] == ["반복: a", "아침 이어서"]
     # 겹치면 번호, 이름을 주면 그 이름(겹치면 그 이름에 번호)
     srv = _server([{"actions": [step("a"), step("b"), step("c")]}, {"actions": [step("d")]}, {"actions": [step("e")]}],
                   [run(0), run(1), run(2)])
-    srv.engine.cycles[1]["name"], srv.engine.cycles[2]["name"] = "되풀이: b", "사이클 1 이어서"
+    srv.engine.cycles[1]["name"], srv.engine.cycles[2]["name"] = "반복: b", "사이클 1 이어서"
     srv.isolate_cycle_step(srv.CycleIsolateRequest(cycle_index=0, step_index=1, loop_count=2))
     e = srv.engine
     assert [e.cycles[i["cycle_index"]]["name"] for i in e.global_sequence] == \
-        ["사이클 1", "되풀이: b 2", "사이클 1 이어서 2", "되풀이: b", "사이클 1 이어서"]
+        ["사이클 1", "반복: b 2", "사이클 1 이어서 2", "반복: b", "사이클 1 이어서"]
     srv = _server([{"actions": [step("a"), step("b"), step("c")]}, {"actions": [step("d")]}], [run(0), run(1)])
     srv.engine.cycles[1]["name"] = "메일 세 번"
     res = srv.isolate_cycle_step(srv.CycleIsolateRequest(cycle_index=0, step_index=1, loop_count=3, name="  메일 세 번 "))

@@ -89,7 +89,7 @@ def test_창_없이_묻기의_기록에_창_사진이라고_적는다(monkeypatc
 def test_연결된_AI의_판단_사진은_그_창만_찍는다(monkeypatch):
     monkeypatch.setattr(notifier, "_window_only_image", lambda config, hwnd: Image.new("RGB", (30, 20), "white"))
     monkeypatch.setattr(window_utils, "window_rect", lambda hwnd: (100, 200, 130, 220))
-    monkeypatch.setattr(notifier, "masked_grab_screen", lambda *a: pytest.fail("창을 찍을 수 있는데 화면을 찍었다"))
+    monkeypatch.setattr(notifier, "masked_grab_screen", lambda *a: pytest.fail("창을 캡처할 수 있는데 화면을 캡처했다"))
     image, origin = notifier.masked_grab_judgment({}, [100, 200, 130, 220], 7)
     assert image.size == (30, 20) and origin == (100, 200)
 
@@ -98,7 +98,7 @@ def test_연결된_AI의_판단_사진은_그_창만_찍는다(monkeypatch):
 def test_창을_못_찍으면_영역을_가려서_찍는다(monkeypatch, image):
     def window_only(config, hwnd):
         if image == "boom":
-            raise OSError("안 찍힘")
+            raise OSError("안 캡처됨")
         return None
     monkeypatch.setattr(notifier, "_window_only_image", window_only)
     monkeypatch.setattr(window_utils, "window_rect", lambda hwnd: (0, 0, 9, 9))
@@ -220,7 +220,7 @@ def test_붙여넣기_직전에_창이_바뀌면_치지_않는다(monkeypatch):
 def test_붙여넣은_뒤_창이_바뀌면_Enter를_치지_않는다(monkeypatch):
     """사람이 그 사이 다른 창을 누르면 Enter가 엉뚱한 창으로 간다 - 터미널이면 명령이 실행된다."""
     result, typed, _ = _send(monkeypatch, _Win([7, 7, 99]), _Engine())
-    assert result["sent"] is False and typed == ["ctrl+v"] and "Enter를 치지 않았" in result["detail"]
+    assert result["sent"] is False and typed == ["ctrl+v"] and "Enter를 누르지 않았" in result["detail"]
 
 
 def test_보낸_뒤_사용자의_클립보드를_되돌린다(monkeypatch):
@@ -267,4 +267,4 @@ def test_연결된_AI가_답이_없으면_창_없이_묻기를_안내한다(monk
             engine.receive_agent_decision(p["checkpoint_id"], True, "", executor="human")
     engine.human_judgment_callback = person
     assert engine._request_judgment(cond)["executor"] == "human"
-    assert any("창 없이 묻기" in line for line in said)
+    assert any("창 없이 질문" in line for line in said)

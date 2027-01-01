@@ -172,6 +172,7 @@ def test_drag_across_pause_discards_path_and_suppresses_the_tail(monkeypatch):
         return f"synthetic-{x}"
 
     monkeypatch.setattr(engine, "_grab_click_snap", snap)
+    monkeypatch.setattr(engine, "CLICK_SNAP_MAX_DELAY", float("inf"))      # 여기 시각은 지어낸 것이다
     mouse_event = engine._on_mouse_recorded_event
     mouse_event(mouse.ButtonEvent("down", "left", 1.0))
     mouse_event(mouse.ButtonEvent("up", "left", 1.1))

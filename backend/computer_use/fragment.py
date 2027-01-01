@@ -5,7 +5,7 @@
 엔진을 모르는 순수 함수다(서버가 `_capture_snapshot()` 모양의 상태를 넘기고 결과를 엔진에 싣는다).
 - 액션 ID는 새로 매기고, 액션·사이클·조건 이름이 겹치면 "(2)"를 붙인다.
 - 같은 이름 변수·입력 선언은 같은 형식일 때만 함께 쓴다. 다르면 합치지 않고 멈춘다(몰래 바꾸지 않는다).
-- 전체 실행 순서는 add_to_sequence일 때만 끝에 붙인다. 사이클이 여럿이거나 판단·대기(트리거)가 있으면
+- 전체 실행 순서는 add_to_sequence일 때만 끝에 붙인다. 사이클이 여러 개거나 판단·대기(트리거)가 있으면
   순서 없이는 뜻이 없어서 반드시 붙인다(`needs_sequence`).
 - 액션으로만 넣기(as_actions): 창 바인딩·트리거가 없는 조각의 액션만 액션 라이브러리에 넣는다.
 """
@@ -37,10 +37,10 @@ def action_problems(fragment: Dict[str, Any]) -> List[str]:
     for cycle in fragment.get("cycles") or []:
         for step in cycle.get("actions") or []:
             if "action_id" not in step:
-                problems.append("사이클 안의 조건 단계는 액션으로 옮길 수 없습니다 - 사이클로 만드세요.")
+                problems.append("사이클 안의 조건 단계는 액션으로 변환할 수 없습니다 - 사이클로 만드세요.")
                 return problems
             if float(step.get("interval") or 0) > 0:
-                problems.append("단계 뒤 기다리는 시간은 사이클 액션 설정입니다 - 사이클로 만드세요.")
+                problems.append("단계 뒤 대기하는 시간은 사이클 액션 설정입니다 - 사이클로 만드세요.")
                 return problems
     return problems
 
@@ -77,7 +77,7 @@ def merge(state: Dict[str, Any], fragment: Dict[str, Any], *, add_to_sequence: b
         if problems:
             raise FragmentError("not_actions", problems[0])
     elif needs_sequence(frag) and not add_to_sequence:
-        raise FragmentError("needs_sequence", "사이클이 여럿이거나 판단·대기 단계가 있어 전체 실행 순서에 넣어야 뜻이 있습니다.")
+        raise FragmentError("needs_sequence", "사이클이 여러 개거나 판단·대기 단계가 있어 전체 실행 순서에 추가해야 뜻이 있습니다.")
 
     # 변수·입력 선언: 같은 이름은 같은 형식일 때만 함께 쓴다.
     variables = out.setdefault("variables", {})

@@ -70,4 +70,4 @@ def test_성적을_올리는_자리와_적용하는_자리는_정해진_것뿐�
             applies.append(fn.name)
     nested = {"perform"}                    # agent_apply_recovery_recipe 안의 perform은 바깥 함수와 함께 본다
     assert set(marks) <= {"_settle_recipe_trial"}, "적용 여부를 안 보고 성적을 올리는 곳: " + ", ".join(marks)
-    assert not [name for name in applies if name not in nested], "적용한 지문을 안 남기는 적용 자리: " + ", ".join(applies)
+    assert not [name for name in applies if name not in nested], "적용한 지문을 안 남기는 적용 위치: " + ", ".join(applies)

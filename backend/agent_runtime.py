@@ -41,7 +41,7 @@ _TYPED_KEY_LINE = re.compile(r"(키보드 입력: (?:(?:left |right )?shift\+)*)
 
 
 def _hide_typed_key(match):
-    return "".join((match.group(1), "(글자 - 가림)"))
+    return "".join((match.group(1), "(텍스트 - 가림)"))
 
 
 def _strings_in(value):
@@ -82,6 +82,7 @@ class AgentRuntime:
     # 단축키·로그인 뒤 예약·▶ 시작은 저마다 보던 것을 AI·허락 전 시험 실행은 안 봐서, 같은 Edge 저장소와
     # 화면을 두 쪽이 함께 썼다. 엔진 사본 실행은 모두 여기를 지나므로 마지막 관문에서 한 번 막는다.
     browser_session_gate = None
+    preview_gate = None  # 감시를 양보시키기 전에 확인
 
     def __init__(
         self,
@@ -110,6 +111,7 @@ class AgentRuntime:
         # 자격증명을 풀 수 있는데 가릴 수 없는 상태를 만들지 않는다(라운드 5).
         self.scrub = None
         self.desktop_notify = None      # 💻 PC 화면 알림 - 서버가 넣는다(_show_desktop_notification, 띄우기 전에 가린다)
+        self.action_time_note = None    # 액션이 실제로 걸린 시간 - 서버가 넣는다(action_times.note, 화면의 '소요 시간')
         self.remote_alert = None        # 📱 휴대폰 알림 - 서버가 넣는다(_send_notify_alert: 가리기·밖으로 보낸 기록 포함)
         self.notify_config = None       # 알림 설정 읽기(_load_notify_config) - 변수 멈춤 감시가 쓴다
         # 🤖 AI 판단의 '사람' 판단 실행기(backend.judgment_desk). 서버가 채운다. 비어 있으면 AI 실행의
@@ -124,7 +126,7 @@ class AgentRuntime:
         # 기록은 self._runs에 함께 두어 get_run·observe_checkpoint·submit_decision이 같은 길로 다룬다.
         # AI 실행 슬롯(_active_run_id)과는 섞지 않는다 - 사람 ▶ 시작을 막는 판정이 이것을 보면 안 된다.
         self._external: Dict[str, Any] = {}
-        # 저장된 워크플로의 실행 입력 이름(카탈로그 input_schema)을 알려 주는 함수. 서버가 채운다.
+        # 저장된 매크로의 실행 입력 이름(카탈로그 input_schema)을 알려 주는 함수. 서버가 채운다.
         # 구성 점검이 그 `${입력}`을 "아무도 안 채우는 변수"로 잘못 알리지 않게 하는 데만 쓴다.
         self.workflow_input_names = None
         # 🔐 자격증명에 등록된 이름 목록을 돌려주는 함수(값은 안 준다). 서버가 채운다.
@@ -232,7 +234,9 @@ class AgentRuntime:
     def _canonical_macro(self, macro_id):
         """디스크의 진짜 이름으로('T.AMS' → 't.ams', 뒤 공백 없이). 허락·확인 기록이 이름 표기마다 갈라지지 않게(6차 디버깅 D1)."""
         name = macro_id.strip() if isinstance(macro_id, str) else macro_id
-        if not name or name == "current" or not isinstance(name, str) or os.path.basename(name) != name:
+        if name == "current":
+            return name             # 뒤 공백이 붙은 'current '도 편집기에 열린 매크로다(_load_requested_target)
+        if not name or not isinstance(name, str) or os.path.basename(name) != name:
             return macro_id
         if not os.path.isfile(os.path.join(self.saves_dir, name)):
             return macro_id
@@ -287,7 +291,7 @@ class AgentRuntime:
                 return False
             for step in cycles[index].get("actions") or []:
                 # 끈 스텝인지는 엔진과 **같은 잣대**로 본다. 여기만 `is False`로 보면
-                # `"enabled": "false"`인 워크플로를 두고 한쪽은 "실행할 것이 있다",
+                # `"enabled": "false"`인 매크로를 두고 한쪽은 "실행할 것이 있다",
                 # 다른 쪽은 "없다"로 갈린다(macro_core.step_is_enabled 주석 참고).
                 if not isinstance(step, dict) or not _step_is_enabled(step):
                     continue
@@ -363,7 +367,7 @@ class AgentRuntime:
             return copy.deepcopy(current_engine.macro_data_dict())
 
     def _runtime_input_names(self, macro_id: str):
-        """저장된 워크플로의 실행 입력 이름. 알려 줄 함수가 없거나 실패하면 없는 것으로 본다
+        """저장된 매크로의 실행 입력 이름. 알려 줄 함수가 없거나 실패하면 없는 것으로 본다
         (그러면 점검은 예전과 같다 - 입력을 몰라서 경고가 남는 쪽이 조용히 빠지는 쪽보다 낫다)."""
         if self.workflow_input_names is None:
             return None
@@ -502,6 +506,8 @@ class AgentRuntime:
             # 글자로 끼워 넣는 옛 길은 시작할 때와 같은 검사(자격증명 참조 만들기·빠진 입력)를 먼저 한다 -
             # 시작할 수 없는 실행에 사람의 허락을 받을 필요가 없다.
             self._inject_inputs(data, all_inputs, passthrough=secret_names)
+            # 시작할 때처럼 이름의 앞뒤 공백을 뗀다 - 안 떼면 " 명령 "으로 보낸 값이 승인 창과 셸 판정에서 빠진 채 실행됐다.
+            all_inputs = self._trimmed_inputs(all_inputs)
         return (run_inputs if declared else all_inputs), list(secret_names)
 
     def check_run_inputs(self, macro_id: str, current_engine, inputs: Optional[Dict[str, Any]],
@@ -512,8 +518,8 @@ class AgentRuntime:
         self._declared_run_inputs(data, dict(inputs or {}), str(mode or "live").strip().lower())
 
     @staticmethod
-    def _inject_inputs(data: Dict[str, Any], inputs: Dict[str, Any], passthrough=()):
-        passthrough_names = {str(name).strip() for name in (passthrough or ())}
+    def _trimmed_inputs(inputs: Dict[str, Any]) -> Dict[str, Any]:
+        """입력 이름의 앞뒤 공백을 뗀 것. 떼면 같은 이름이 둘이 되는 입력은 거절한다."""
         normalized_inputs = {}
         original_input_names = {}
         for raw_name, value in inputs.items():
@@ -525,7 +531,12 @@ class AgentRuntime:
                 )
             normalized_inputs[name] = value
             original_input_names[name] = raw_name
-        inputs = normalized_inputs
+        return normalized_inputs
+
+    @staticmethod
+    def _inject_inputs(data: Dict[str, Any], inputs: Dict[str, Any], passthrough=()):
+        passthrough_names = {str(name).strip() for name in (passthrough or ())}
+        inputs = AgentRuntime._trimmed_inputs(inputs)
         referenced = set()
         # **매크로가 스스로 채우는 변수는 호출자가 넘길 입력이 아니다.**
         # 화면을 읽어 담고(capture) 그 값을 다음 액션이 `${변수}`로 꺼내 쓰는 것은
@@ -540,7 +551,7 @@ class AgentRuntime:
         # 빠뜨리면 `${반복횟수} * 0.5`로 대기를 늘리는 평범한 매크로가 "필요한 입력값이
         # 없습니다: 반복횟수"로 막힌다. 더 나쁜 것은 그 오류가 시키는 대로 값을 넘기면
         # `${반복횟수}`가 **넘긴 숫자로 굳어져** 회차마다 늘어나는 대기가 사라진다는
-        # 점이다 - 위 값 담기와 똑같이, 오류를 따르면 조용히 틀리게 되는 길이다.
+        # 점이다 - 위 변수에 값 저장과 똑같이, 오류를 따르면 조용히 틀리게 되는 길이다.
         try:
             from macro_core import ENGINE_PROVIDED_VARIABLES
             variable_names |= set(ENGINE_PROVIDED_VARIABLES)
@@ -567,8 +578,8 @@ class AgentRuntime:
             if new:
                 raise AgentRuntimeError(
                     "input_secret_reference",
-                    "입력값으로 🔐 비밀 값 참조(" + ", ".join(sorted(f"${{{n}}}" for n in new))
-                    + ")를 만들 수 없습니다. 비밀 값은 매크로에 직접 적힌 것만 씁니다.")
+                    "입력값으로 🔐 보안 키 보관함 참조(" + ", ".join(sorted(f"${{{n}}}" for n in new))
+                    + ")를 만들 수 없습니다. 보안 키 보관함은 매크로에 직접 적힌 ${비밀:이름}으로만 사용할 수 있습니다.")
             return result
 
         def visit(value):
@@ -582,7 +593,7 @@ class AgentRuntime:
 
         def substitute(value):
             matches = list(_INPUT_REF_RE.finditer(value))
-            # 비밀값은 호출자가 매번 넘기는 워크플로 입력이 아니다. 플레이스홀더를
+            # 비밀값은 호출자가 매번 넘기는 매크로 입력이 아니다. 플레이스홀더를
             # 그대로 둬야 MacroEngine.secret_resolver가 실행 순간에 안전하게 푼다.
             # 비밀 입력(passthrough)도 같다 - 사본에 값을 치환하지 않고 엔진이 실행 순간에 푼다.
             input_matches = [
@@ -631,7 +642,13 @@ class AgentRuntime:
             print(f"[Ornel] 에이전트 실행 알림 실패: {exc}")
 
     @staticmethod
-    def _failure_details(message: Any, *, category: Optional[str] = None) -> Dict[str, Any]:
+    def _failure_details(message: Any, *, category: Optional[str] = None,
+                         failure: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """실패 하나의 분류와 지문. 지문은 복구 방법을 찾는 열쇠다.
+
+        failure(엔진의 실패 기록)가 있으면 지문을 **안내 문구와 상관없이** 실패 종류(kind)와 대상(mark - 없으면 액션
+        종류·이름)으로 만든다. 문구로 만들면 안내 글을 다듬을 때마다 저장해 둔 복구 방법이 안 나왔다(2026-12-31).
+        예전 방식으로 만든 지문은 legacy_signature로 함께 준다 - 전에 저장한 복구 방법도 계속 찾는다."""
         text = str(message or "실행이 완료되지 않았습니다.").strip()
         lower = text.casefold()
         if category:
@@ -653,12 +670,28 @@ class AgentRuntime:
         normalized = re.sub(r"\s+", " ", normalized)[:500]
         signature = hashlib.sha256(
             f"{resolved}:{normalized}".encode("utf-8", "replace")).hexdigest()[:24]
-        return {
+        details = {
             "category": resolved,
             "signature": signature,
             "recoverable": recoverable,
             "message": text,
         }
+        kind = str((failure or {}).get("kind") or "")
+        if kind:
+            mark = failure.get("mark")
+            if mark is None:
+                mark = [failure.get("action_type"), failure.get("action_name")]
+            basis = "\x1f".join([kind, *(str(part or "").strip().casefold() for part in mark)])
+            details["signature"] = hashlib.sha256(basis.encode("utf-8", "replace")).hexdigest()[:24]
+            details["legacy_signature"] = signature
+        return details
+
+    def legacy_signatures(self, signature: str) -> list:
+        """이 지문의 실패가 예전 방식으로는 어떤 지문이었나(최근 실행 기록에서). AI가 지문만 들고 복구 방법을 찾을 때 쓴다."""
+        with self._lock:
+            failures = [run.get("failure") or {} for run in self._runs.values()]
+        return sorted({f["legacy_signature"] for f in failures
+                       if f.get("signature") == signature and f.get("legacy_signature")})
 
     def _handle_engine_failure(self, run_id: str, failure: Any, runtime_engine):
         """Keep terminal engine failures attached to the agent run, then forward them.
@@ -672,7 +705,7 @@ class AgentRuntime:
         terminal = outcome in {"매크로 정지", "매크로를 정지합니다"}
         if terminal:
             message = str(payload.get("why") or "매크로 실행이 중단되었습니다.").strip()
-            structured = self._failure_details(message)
+            structured = self._failure_details(message, failure=payload)
             structured.update(payload)
             structured.setdefault("message", message)
             with self._lock:
@@ -741,6 +774,10 @@ class AgentRuntime:
         print(f"[Ornel] {message}")
         self._notify("finished", snapshot)
 
+    def active_secret_values(self) -> list:
+        """지금 도는 실행의 비밀 입력 값들 - 밖으로 나가는 글을 가리는 쪽(server.scrub_secrets)이 쓴다."""
+        return list((self._runs.get(self._active_run_id) or {}).get("_secret_values") or [])
+
     def _append_status(self, run_id: str, message: Any):
         text = str(message or "")
         if not text:
@@ -767,11 +804,12 @@ class AgentRuntime:
             if "오류가 발생해 정지했습니다" in text or "긴급 정지됨" in text:
                 record["failure_message"] = text
                 record["failure"] = self._failure_details(text)
-            if "마우스를 움직이셔서 자동화를 멈췄습니다" in text:
+            if "마우스를 움직이셔서 자동화를 정지했습니다" in text:
                 # 사용자 개입 정지는 엔진 예외가 아니라 정상적인 stop_macro 경로라서
                 # 별도로 기억하지 않으면 감시 스레드가 중간 종료를 completed로 기록한다.
                 record["stop_requested"] = True
                 record["_stop_reason"] = text
+                record["stopped_by"] = "마우스 잡음"       # 사람 실행의 실행 일지와 같은 말(MacroEngine.stop_cause)
             self._changed.notify_all()
 
     def _set_progress(self, run_id: str, progress: Dict[str, Any]):
@@ -818,7 +856,7 @@ class AgentRuntime:
             if payload:
                 record["waiting_for"] = {"executor": "human", "since": time.time(),
                                          "question": str(payload.get("prompt") or "")[:300]}
-                record["last_message"] = "앱 질문 창에서 사람의 답을 기다립니다: " + record["waiting_for"]["question"]
+                record["last_message"] = "앱 질문 창에서 사용자의 답을 기다립니다: " + record["waiting_for"]["question"]
             else:
                 record.pop("waiting_for", None)
             self._changed.notify_all()
@@ -845,8 +883,8 @@ class AgentRuntime:
                     "unchanged": True,
                     "already_delivered": True,
                     "views_left": max(0, self.CHECKPOINT_VIEW_MAX - views),
-                    "hint": ("화면이 바뀌는 중이었다면 refresh=true로 새 화면을 다시 받을 수 있습니다."
-                             if views < self.CHECKPOINT_VIEW_MAX else "이 판단 지점의 화면 다시 보기를 다 썼습니다."),
+                    "hint": ("화면이 변경되는 중이었다면 refresh=true로 새 화면을 다시 받을 수 있습니다."
+                             if views < self.CHECKPOINT_VIEW_MAX else "이 판단 지점의 화면 다시 보기를 다 사용했습니다."),
                 }
             checkpoint["_view_delivered"] = True
             checkpoint["_view_count"] = views + 1
@@ -940,6 +978,7 @@ class AgentRuntime:
         if self.remote_alert is not None:
             runtime_engine.notify_alert_callback = self.remote_alert
             runtime_engine.notify_config_callback = self.notify_config
+        runtime_engine.action_time_callback = self.action_time_note
         runtime_engine.metric_callback = (
             lambda name, amount=1: self._record_metric(run_id, name, amount))
         if mode == "rehearsal" and hasattr(runtime_engine, "_retain_dry_run_variable_outputs"):
@@ -974,7 +1013,7 @@ class AgentRuntime:
         started_by = (self._runs.get(run_id) or {}).get("initiator")
         # ⌨ 매크로 단축키로 사람이 시작한 것은 AI 실행이 아니다 - 상태 바에 'AI 조작 중'을 붙이지 않는다(4차 점검 D4).
         runtime_engine.run_initiator = {"hotkey": "사용자(단축키)",
-                                        "write_trial": "사용자(허락 전 시험)",
+                                        "write_trial": "사용자(승인 전 시험)",
                                         "schedule_resume": "사용자(로그인 뒤 예약 다시 켜기)"}.get(started_by, "AI 에이전트")
 
         os.makedirs(self.saves_dir, exist_ok=True)
@@ -1044,8 +1083,10 @@ class AgentRuntime:
         initiator: Optional[str] = None,
         owner: Optional[str] = None,
         human_trial: bool = False,
+        secret_input_names=(),
     ) -> Dict[str, Any]:
-        """inline_target: 아직 파일이 없는 매크로 데이터(4.3 AI 기록 승격 검토). **리허설에서만** 받는다 -
+        """secret_input_names: 본문이 아니라 매크로 목록(카탈로그)에 비밀로 적힌 입력 이름들 - 실행 기록에서 가린다.
+        inline_target: 아직 파일이 없는 매크로 데이터(4.3 AI 기록 승격 검토). **리허설에서만** 받는다 -
         저장 전·승인 전 내용을 실제로 실행하는 길을 만들지 않는다.
         rehearsal_origin: 리허설을 누가 시작했나. "human"은 앱 창에서 사람이 누른 리허설뿐이다(서버가 확인한다) -
         그때만 웹 단계를 Ornel 브라우저에서 설정한 만큼 해 본다(macro_core._rehearsal_web_plan). 기본은 AI.
@@ -1061,9 +1102,9 @@ class AgentRuntime:
             raise AgentRuntimeError("invalid_run_mode", "실행 모드는 live 또는 rehearsal이어야 합니다.")
         macro_id = self._canonical_macro(macro_id)
         if inline_target is not None and mode != "rehearsal" and not human_trial:
-            raise AgentRuntimeError("inline_live", "저장하지 않은 매크로는 리허설로만 돌릴 수 있습니다.")
+            raise AgentRuntimeError("inline_live", "저장하지 않은 매크로는 리허설로만 실행할 수 있습니다.")
         if human_trial and (inline_target is None or mode != "live"):
-            raise AgentRuntimeError("invalid_trial", "허락 전 시험 실행은 저장 전 내용을 실제로 돌릴 때만 씁니다.")
+            raise AgentRuntimeError("invalid_trial", "승인 전 시험 실행은 저장 전 내용을 실제로 실행할 때만 사용합니다.")
         legacy_variables = dict(variables or {})
         normalized_legacy = {}
         for name, value in legacy_variables.items():
@@ -1091,6 +1132,11 @@ class AgentRuntime:
                 raise AgentRuntimeError("not_ready", "RUNNIVE가 아직 준비되지 않았습니다.", 503)
             # 리허설은 입력도 브라우저도 쓰지 않으므로 실제 실행만 막는다. 비켜 주기(yield_gate)보다 먼저 - 어차피
             # 거절할 실행 때문에 앱의 감시를 일시정지시키지 않는다.
+            if self.preview_gate and self.preview_gate():
+                # keep the public refusal generic.
+                error = AgentRuntimeError("run_conflict", "다른 작업이 진행 중입니다. 끝난 뒤 다시 시도하세요.", 409)
+                error.preview_blocked = True
+                raise error
             browser_busy = (self.browser_session_gate() if mode == "live" and self.browser_session_gate
                             else None)
             if browser_busy:
@@ -1105,7 +1151,7 @@ class AgentRuntime:
             if str(getattr(current_engine, "state", "IDLE")).startswith("WAITING_"):
                 raise AgentRuntimeError(
                     "capture_active",
-                    "좌표·키 입력 캡처 중에는 에이전트 매크로를 실행할 수 없습니다. ESC로 캡처를 끝내세요.",
+                    "좌표·키 입력 캡처 중에는 에이전트 매크로를 실행할 수 없습니다. ESC로 캡처를 종료하세요.",
                     409,
                 )
 
@@ -1121,7 +1167,7 @@ class AgentRuntime:
             if expected_fingerprint and expected_fingerprint != workflow_fingerprint:
                 raise AgentRuntimeError(
                     "workflow_changed",
-                    "확인한 뒤 매크로가 바뀌었습니다. 다시 확인이 필요합니다.", 409)
+                    "확인한 뒤 매크로가 변경됐습니다. 다시 확인이 필요합니다.", 409)
             # ✅ 확인 기록(backend/workflow_verifications.py)이 붙을 동작 지문 - 저장된 파일을 돌릴 때만.
             # 편집기에 열린 것(current)·저장 전 내용(inline)은 저장된 버전이 아니라 남기지 않는다.
             # 입력값을 넣기 전에 잰다 - 같은 버전이면 넣은 값과 상관없이 같은 지문이어야 한다.
@@ -1136,7 +1182,7 @@ class AgentRuntime:
                     "unknown_variables",
                     "매크로에 정의되지 않은 변수입니다: " + ", ".join(unknown_legacy),
                 )
-            # 워크플로가 입력을 선언했으면(4.0b) 그 선언이 기준이다 - 본문 참조로 추측하지 않는다.
+            # 매크로가 입력을 선언했으면(4.0b) 그 선언이 기준이다 - 본문 참조로 추측하지 않는다.
             # 사람 실행(/api/engine/start)과 같은 함수(workflow_inputs.resolve_run_inputs)로 본다.
             run_inputs, secret_names = self._declared_run_inputs(data, all_inputs, mode)
             # 선언한 입력은 사본에 글자로 치환하지 않는다 - 엔진의 공용 값 조회기가 사람 실행과 같은
@@ -1146,9 +1192,10 @@ class AgentRuntime:
             data, variable_values = self._inject_inputs(
                 data, {} if declared_names else all_inputs,
                 passthrough=declared_names or secret_names)
-            secret_values = [run_inputs[name] for name in secret_names
-                             if isinstance(run_inputs.get(name), str) and run_inputs[name]
-                             and run_inputs[name] != workflow_inputs.MASK]
+            secret_names = set(secret_names) | {str(name).strip() for name in secret_input_names}
+            secret_values = [value for name, value in run_inputs.items()
+                             if str(name).strip() in secret_names and isinstance(value, str) and value
+                             and value != workflow_inputs.MASK]
             run_id = str(uuid.uuid4())
             now = time.time()
             record = {
@@ -1165,9 +1212,10 @@ class AgentRuntime:
                 "finished_at": None,
                 "duration_seconds": None,
                 # 비밀 입력은 받았다는 사실만 남긴다(get_run·MCP 응답으로 되돌아가지 않게).
-                "inputs": {name: (workflow_inputs.MASK if name in secret_names else copy.deepcopy(value))
+                "inputs": {name: (workflow_inputs.MASK if str(name).strip() in secret_names else copy.deepcopy(value))
                            for name, value in all_inputs.items()},
-                "input_variables": copy.deepcopy(variable_values),
+                "input_variables": {name: (workflow_inputs.MASK if name in secret_names else copy.deepcopy(value))
+                                    for name, value in variable_values.items()},
                 # 이 실행의 로그에서 가릴 비밀 입력 값. 공개 기록에서는 뺀다(_public_record).
                 "_secret_values": secret_values,
                 "output_variables": None,
@@ -1387,6 +1435,7 @@ class AgentRuntime:
             record = self._runs.get(run_id)
             if not record:
                 return
+            stop_note = getattr(runtime_engine, "stop_note", "")
             if record.get("stop_requested"):
                 status = "stopped"
             elif record.get("failure_message"):
@@ -1397,6 +1446,11 @@ class AgentRuntime:
                 status = "succeeded"
             elif success_conditions:
                 status = "verification_failed"
+            elif stop_note:
+                # 실패도 끝까지 한 것도 아니다 - 조건을 기다리다 시간이 지나 정지했다(사람 실행의 실행 기록과 같은 말).
+                status = "stopped"
+                record["_stop_reason"] = f"{stop_note}."
+                record["stopped_by"] = runtime_engine.STOP_BY_TIMEOUT
             else:
                 status = "completed"
             record["status"] = status
@@ -1434,12 +1488,14 @@ class AgentRuntime:
             record["checkpoint"] = None
             if status == "stopped" and record.get("_stop_reason"):
                 record["last_message"] = record["_stop_reason"]
-            if status in ("completed", "succeeded") and record.get("last_message") in ("실행 중...", "실행 준비 중"):
+            if status in ("completed", "succeeded") and record.get("last_message") in ("실행 중", "실행 준비 중"):
                 record["last_message"] = "매크로 실행이 완료되었습니다."
             elif status == "verification_failed":
                 record["last_message"] = "매크로 실행은 끝났지만 성공 조건을 통과하지 못했습니다."
             elif status == "completed_unverified":
                 record["last_message"] = "매크로 실행은 끝났지만 성공 여부를 확인하지 못했습니다."
+            if stop_note and status in ("succeeded", "verification_failed", "completed_unverified"):
+                record["last_message"] = f"{stop_note}. {record.get('last_message') or ''}".strip()
             # ⚠️ 멈추지 않은 문제(실패했지만 계속 간 단계·시간이 지나 넘어간 기다리기, 4차 점검 A2). 상태는 그대로 두고
             # 결과에 붙여 AI·명령줄이 '그냥 성공'으로 받아들이지 않게 한다.
             summary = getattr(runtime_engine, "run_issue_summary", None)
@@ -1452,7 +1508,8 @@ class AgentRuntime:
                     record["last_message"] = f"{record.get('last_message') or '매크로 실행이 끝났습니다.'} 확인할 것: {' · '.join(parts)}"
             if status == "verification_failed":
                 record["failure"] = self._failure_details(
-                    record["last_message"], category="screen_state")
+                    record["last_message"], category="screen_state",
+                    failure={"kind": "verification_failed", "mark": []})
             elif status == "completed_unverified":
                 record["failure"] = self._failure_details(
                     verification_error or record["last_message"], category="runtime")
@@ -1481,7 +1538,7 @@ class AgentRuntime:
         except Exception:
             for key in ("logs", "failure", "issues", "checkpoint", "verification"):
                 public.pop(key, None)
-            public["last_message"] = "기록을 가리지 못해 내용을 보내지 않습니다."
+            public["last_message"] = "기록을 가리지 못해 내용을 전송하지 않습니다."
             return public
 
     @staticmethod
@@ -1534,7 +1591,7 @@ class AgentRuntime:
                     and not getattr(engine, "is_running", False)):
                 # 사람이 시작한 실행은 이 기록이 끝을 모른다. 판단 뒤 실행이 이어지다 끝났으면 여기서 닫는다.
                 record["status"] = "stopped"
-                record["last_message"] = "사람이 시작한 실행이 끝났습니다."
+                record["last_message"] = "사용자가 시작한 실행이 끝났습니다."
             return self._public(record, log_limit, detail)
 
     @staticmethod
@@ -1564,7 +1621,7 @@ class AgentRuntime:
                         "run_id": run_id, "macro": str(getattr(engine, "macro_name", "") or ""),
                         "mode": "live", "status": "running", "initiator": "사용자",
                         "started_at": time.time(), "checkpoint": None, "progress": {}, "logs": [],
-                        "last_message": "사람이 시작한 실행입니다.", "failure": None,
+                        "last_message": "사용자가 시작한 실행입니다.", "failure": None,
                         "outputs": {}, "output_variables": None, "available_signals": [],
                         "available_checkpoints": [],
                         "metrics": {"agent_checkpoints": 0, "agent_decisions": 0, "screen_captures": 0},
@@ -1582,7 +1639,7 @@ class AgentRuntime:
                     record = self._runs.get(run_id)
                     if record and not getattr(engine, "is_running", False):
                         record["status"] = "stopped"
-                        record["last_message"] = "사람이 시작한 실행이 끝났습니다."
+                        record["last_message"] = "사용자가 시작한 실행이 끝났습니다."
                     self._changed.notify_all()
         return publish
 
@@ -1711,7 +1768,7 @@ class AgentRuntime:
         owner = record.get("_owner")
         if owner and caller and caller != "local" and caller != owner:
             raise AgentRuntimeError(
-                "run_owner_mismatch", "이 실행은 다른 AI 연결이 시작했습니다. 시작한 쪽만 답하거나 멈출 수 있습니다.", 403)
+                "run_owner_mismatch", "이 실행은 다른 AI 연결이 시작했습니다. 실행을 시작한 AI나 사용자만 답하거나 정지할 수 있습니다.", 403)
 
     def submit_decision(
         self, run_id: str, checkpoint_id: str, detected: Optional[bool] = None, message: str = "",

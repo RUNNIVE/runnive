@@ -36,6 +36,7 @@ MANIFEST = "ornel-backup.json"
 EXT = ".zip"
 
 EXCLUDE_TOP = frozenset({
+    "recording_video",  # 장면·색인·미완성 파일 모두 제외
     "credentials.json", "agent_token", "agent_connections.json", "central_link.json",
     "agent_run_approvals.json", "app_browser_webview", "app_browser_profile",
     "logs", "cache", "runtime", "failures", "agent_metrics.sqlite3", "ornel-startup-failure.txt",
@@ -45,6 +46,8 @@ EXCLUDE_TOP = frozenset({
     "session_end_note.json",
     # 🧮 오늘 AI에게 물은 횟수(ai_call_budget) - 이 PC의 오늘 몫이라 새 PC로 가져갈 것이 아니다.
     "ai_call_budget.json",
+    # ⏱ 이 PC에서 잰 액션 소요 시간 - PC마다 다르고, 다시 실행하면 생긴다.
+    "action_times.json",
 })
 EXCLUDE_NAMES = frozenset({"_autosave.json", "_autosave_previous.json", "_script_import_tmp.json",
                            "_script_patch_tmp.json"})
@@ -58,16 +61,17 @@ RECENT_FILE = "saves/recent_files.json"
 # tests/test_sec_m3_backup_disarm.py가 지킨다). 되살린 파일의 이 칸들은 기본값으로 돌린다.
 DESKTOP_ONLY_DEFAULTS = {
     "agent_write_mode": "approve", "agent_tool_profile": "core", "agent_observe_scope": "front",
-    "macro_hotkeys": {}, "schedule_resume": "",
+    "macro_hotkeys": {}, "schedule_resume": "", "macro_run_defaults": {},
     "ai_calls_per_run": 20, "ai_calls_per_day": 100,
     "local_key_capture": False, "local_key_locked": False,
 }
 _SETTING_LABELS = {
-    "agent_write_mode": "AI가 매크로를 저장·수정할 때(직접 승인으로)", "agent_tool_profile": "AI에게 보일 도구(핵심으로)",
+    "agent_write_mode": "AI가 매크로를 저장·수정할 때(직접 승인으로)", "agent_tool_profile": "AI에게 표시할 도구(핵심으로)",
     "agent_observe_scope": "AI가 보는 화면 범위(맨 앞 창으로)",
     "macro_hotkeys": "매크로 단축키(비움)", "schedule_resume": "로그인 뒤 예약 다시 켜기(끔)",
+    "macro_run_defaults": "실행 중 동작의 모든 매크로 기본값(처음 값으로)",
     "ai_calls_per_run": "AI 질문 상한 - 실행 한 번에(기본 20번으로)", "ai_calls_per_day": "AI 질문 상한 - 하루에(기본 100번으로)",
-    "local_key_capture": "명령줄 열쇠의 화면 보기(끔)", "local_key_locked": "명령줄 열쇠 잠김(풂)",
+    "local_key_capture": "명령줄 연결 키의 화면 보기(끔)", "local_key_locked": "명령줄 연결 키 잠금 해제",
 }
 MAX_FILES = 100_000
 MAX_TOTAL_BYTES = 4 * 1024 ** 3        # 풀었을 때 4GB까지(압축 폭탄 막기)
@@ -115,7 +119,7 @@ def _disarm(rel: str, blob: bytes):
             raise ValueError("형식이 다릅니다")
         filled = [s for s, f in (("discord", "webhook_url"), ("telegram", "bot_token"))
                   if isinstance(data.get(s), dict) and (data[s].get(f) or data[s].get(f + "_protected"))]
-        return _scrub_notify(blob), ([f"🔔 원격 알림의 받는 곳({', '.join(filled)}) - 비웠습니다. 내 주소·토큰을 다시 넣으세요."]
+        return _scrub_notify(blob), ([f"🔔 원격 알림의 받는 곳({', '.join(filled)}) - 비웠습니다. 내 주소·토큰을 다시 추가하세요."]
                                      if filled else [])
     if key not in (SCHEDULES_FILE, HEADLESS_JUDGE_FILE, WEB_SERVERS_FILE, APP_SETTINGS_FILE):
         return blob, []
@@ -130,7 +134,7 @@ def _disarm(rel: str, blob: bytes):
                 item["enabled"] = False
                 turned_off += 1
         if turned_off:
-            notes.append(f"⏰ 예약 프롬프트 {turned_off}개 - 꺼진 채로 가져왔습니다. 대상 창과 보낼 글을 확인한 뒤 켜세요.")
+            notes.append(f"⏰ 예약 프롬프트 {turned_off}개 - 꺼진 채로 가져왔습니다. AI 이어가기 탭에서 대상 창과 전송할 프롬프트를 확인한 뒤 켜기를 누르세요.")
     elif key == HEADLESS_JUDGE_FILE:
         changed = []
         for name, block in data.items():
@@ -140,7 +144,7 @@ def _disarm(rel: str, blob: bytes):
                     block["path"] = ""
                 changed.append(name)
         if changed:
-            notes.append(f"🤖 창 없이 묻는 AI 판단({', '.join(changed)}) - 끈 채로 가져오고 실행 파일 경로는 비웠습니다.")
+            notes.append(f"🤖 창 없이 질문하는 AI 판단({', '.join(changed)}) - 끈 채로 가져오고 실행 파일 경로는 비웠습니다.")
     elif key == WEB_SERVERS_FILE:
         # 서버 목록은 ▶를 눌러야 돈다. 지우지 않고, 명령이 든 항목을 알려 준다.
         with_command = [s for s in data.get("servers") or [] if isinstance(s, dict) and str(s.get("command") or "").strip()]
@@ -153,7 +157,7 @@ def _disarm(rel: str, blob: bytes):
                 data[name] = default
                 reset.append(_SETTING_LABELS[name])
         if reset:
-            notes.append("🛡 앱 창에서만 바꾸는 설정을 기본값으로 돌렸습니다: " + ", ".join(reset) + ".")
+            notes.append("🛡 앱 창에서만 변경하는 설정을 기본값으로 변경했습니다: " + ", ".join(reset) + ".")
     if not notes:
         return blob, []
     return json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"), notes
@@ -206,15 +210,28 @@ def _write_atomic(dest: str, blob: bytes):
     os.replace(tmp, dest)
 
 
+def _direct_entry(folder, name):
+    # A link from saves/ must not turn excluded private storage into a backup source.
+    import stat
+    try:
+        entry = os.lstat(os.path.join(folder, name))
+        return (not stat.S_ISLNK(entry.st_mode)
+                and not getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                and (stat.S_ISDIR(entry.st_mode) or entry.st_nlink == 1))
+    except OSError:
+        return False
+
+
 def _walk(data_dir: str):
     root = os.path.abspath(data_dir)
     for folder, dirs, files in os.walk(root):
         rel_folder = os.path.relpath(folder, root).replace(os.sep, "/")
         rel_folder = "" if rel_folder == "." else rel_folder
-        dirs[:] = [d for d in dirs if not _excluded(f"{rel_folder}/{d}".lstrip("/"))]
+        dirs[:] = [d for d in dirs if not _excluded(f"{rel_folder}/{d}".lstrip("/"))
+                   and _direct_entry(folder, d)]
         for name in files:
             rel = f"{rel_folder}/{name}".lstrip("/")
-            if not _excluded(rel):
+            if not _excluded(rel) and _direct_entry(folder, name):
                 yield rel, os.path.join(folder, name)
 
 
@@ -245,7 +262,7 @@ def build(data_dir: str, out_path: str, *, app_label: str = "") -> Dict[str, Any
                     total += os.path.getsize(path) if os.path.exists(path) else 0
                 archive.writestr(MANIFEST, json.dumps({
                     "format": FORMAT, "version": VERSION, "created_at": time.time(), "app": app_label,
-                    "files": count, "excluded": sorted(EXCLUDE_TOP)}, ensure_ascii=False, indent=1))
+                    "files": count, "excluded": sorted(EXCLUDE_TOP - {'recording_video'})}, ensure_ascii=False, indent=1))
             # 디스크에 확정한 뒤에 갈아끼운다 - 아니면 전원이 끊길 때 이름만 백업이고 속은 빈 파일이 남는다.
             out.flush()
             os.fsync(out.fileno())
@@ -332,6 +349,9 @@ def restore(zip_path: str, data_dir: str, app_defaults: Optional[Dict[str, Any]]
                     continue
                 kept.append(rel)
                 continue
+            if rel.lower().startswith("saves/") and rel.lower().endswith(".json"):
+                from backend.recording_media import library
+                library.invalidate(data_dir, dest)
             _write_atomic(dest, blob)
             restored += 1
             disarmed.extend(notes)

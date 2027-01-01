@@ -50,7 +50,7 @@ def _wait(pred, timeout=10.0):
         if value:
             return value
         time.sleep(0.02)
-    raise AssertionError("기다린 상태가 오지 않았습니다")
+    raise AssertionError("대기한 상태가 오지 않았습니다")
 
 
 # ---------------------------------------------------------------- 계약
@@ -224,3 +224,21 @@ def test_매크로를_멈추면_돌던_CLI를_끝낸다():
         assert time.time() - started < 15 and job.cancelled.is_set()
         _wait(lambda: not eng.is_running, 15)
         assert seen == []
+
+
+def test_켜지는_순간에_멈춰도_AI가_남아_돌지_않는다(monkeypatch):
+    import sys
+    import pytest
+    from backend import headless_judge as hj
+    job, real = hj._Job(), hj.subprocess.Popen
+
+    def popen(cmd, **kwargs):
+        process = real(cmd, **kwargs)
+        if cmd[0] == sys.executable:
+            job.kill()                  # 프로세스는 켜졌지만 job은 아직 모른다
+        return process
+    monkeypatch.setattr(hj.subprocess, "Popen", popen)
+    began = time.monotonic()
+    with pytest.raises(hj.JudgeError):
+        hj._run(job, [sys.executable, "-c", "import time; time.sleep(20)"], b"", ".", 30)
+    assert time.monotonic() - began < 10

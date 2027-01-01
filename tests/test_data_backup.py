@@ -65,10 +65,10 @@ def test_복원은_덮어쓰지_않는다():
         path = data_backup.build(root, os.path.join(out, "b.zip"))["path"]
         os.makedirs(os.path.join(fresh, "saves"))
         with open(os.path.join(fresh, "saves", "작업.ams"), "w", encoding="utf-8") as handle:
-            handle.write("version 2\n# 이 PC에서 고친 것\n")
+            handle.write("version 2\n# 이 PC에서 수정한 것\n")
         result = data_backup.restore(path, fresh)
         assert result["kept_existing"] == 1 and "saves/작업.ams" in result["kept_examples"]
-        assert open(os.path.join(fresh, "saves", "작업.ams"), encoding="utf-8").read().endswith("고친 것\n")
+        assert open(os.path.join(fresh, "saves", "작업.ams"), encoding="utf-8").read().endswith("수정한 것\n")
         assert open(os.path.join(fresh, "versions", "작업.ams", "1.ams"), encoding="utf-8").read() == "old"
         again = data_backup.restore(path, fresh)
         assert again["restored"] == 0 and again["same"] >= 4

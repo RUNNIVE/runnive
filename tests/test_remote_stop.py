@@ -36,7 +36,7 @@ def test_실행_중_알림에_정지_버튼을_달고_누르면_멈춘다():
     tg.press(data)
     assert answerer.step() is True          # 정지 버튼을 받으려고 텔레그램에 묻는다
     assert holder["stops"] == 1
-    assert any("텔레그램에서 실행을 멈췄습니다" in p.get("text", "") for p in tg.sent("sendMessage"))
+    assert any("텔레그램에서 실행을 정지했습니다" in p.get("text", "") for p in tg.sent("sendMessage"))
 
 
 def test_끝난_실행의_버튼은_새_실행을_멈추지_않는다():
@@ -71,7 +71,7 @@ def test_도는_실행이_없거나_꺼져_있으면_버튼이_없다():
 
 def test_실행_중_질문에도_정지_버튼이_붙는다():
     answerer, tg, holder = _answerer()
-    answerer.desk.publish(_Engine(), {"checkpoint_id": "c1", "condition_name": "팝업", "prompt": "팝업이 떴나?",
+    answerer.desk.publish(_Engine(), {"checkpoint_id": "c1", "condition_name": "팝업", "prompt": "팝업이 표시됐나?",
                                       "output": {"type": "boolean"}, "choices": ["예", "아니오"]})
     answerer.step()
     (msg,) = tg.sent("sendMessage")

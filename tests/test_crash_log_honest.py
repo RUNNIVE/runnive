@@ -77,7 +77,7 @@ def test_너무_커진_기록은_켤_때_뒤쪽만_남긴다(tmp_path, monkeypat
     log._native_handle.close()
     data = open(log.native_path, encoding="utf-8").read()
     assert os.path.getsize(log.native_path) < 1200
-    assert data.startswith("(오래된 앞부분은 크기 제한으로 지웠습니다)") and "줄 0599" in data and "줄 0000" not in data
+    assert data.startswith("(오래된 앞부분은 크기 제한으로 삭제했습니다)") and "줄 0599" in data and "줄 0000" not in data
 
 
 def test_서버가_켤_때_살아_있다는_표시를_시작한다():

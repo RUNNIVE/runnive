@@ -29,7 +29,7 @@ variable "목록" text=""
 variable "항목" text=""
 variable "파일" text=""
 cycle "입력" each="목록" as="항목":
-    paste "넣기" text "${항목}"
+    paste "추가" text "${항목}"
 sequence repeat 1:
     run cycle "입력"
 '''
@@ -91,7 +91,7 @@ def test_다른_매크로를_열었거나_구조를_고치면_이어서_하지_�
 def test_구조를_고치면_자리를_버린다():
     eng, _seen = _engine(stop_after=2)
     _run(eng)
-    eng.cycles[0]["name"] = "고친 이름"
+    eng.cycles[0]["name"] = "수정한 이름"
     assert eng.valid_stop_point() is None
 
 
@@ -108,12 +108,12 @@ def test_복원해도_이번_실행_입력값이_이긴다():
 SCRIPT_SEND = '''version 2
 variable "목록" text=""
 variable "항목" text=""
-cycle "보내기" each="목록" as="항목":
-    paste "넣기" text "${항목}"
-    paste "보내기" text "보냄"
+cycle "전송" each="목록" as="항목":
+    paste "추가" text "${항목}"
+    paste "전송" text "전송"
     paste "확인" text "확인"
 sequence repeat 1:
-    run cycle "보내기"
+    run cycle "전송"
 '''
 
 
@@ -121,13 +121,13 @@ def _send_engine(stop_at):
     """stop_at번째 단계를 실행하다 멈춘다(그 단계 이름으로) - '보내기' 뒤 '확인'에서 멈춘 장면."""
     folder = tempfile.mkdtemp(prefix="ornel_resume_step_")
     data = script_format.parse_script(SCRIPT_SEND, assets_dir=folder)
-    path = os.path.join(folder, "보내기.json")
+    path = os.path.join(folder, "전송.json")
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(data, handle, ensure_ascii=False)
     eng = MacroEngine()
     eng.update_status = lambda m: None
     assert eng.load_from_file(path)
-    eng.macro_name = "보내기"
+    eng.macro_name = "전송"
     eng.variables["목록"] = "1행\n2행\n3행"
     seen = []
 
@@ -145,12 +145,12 @@ def test_멈춘_단계부터_이어_가면_그_행을_다시_보내지_않는다
     _run(eng)
     point = eng.valid_stop_point()
     assert point["step_name"] == "확인" and point["cycle_row"] == 1
-    assert "'확인' 액션에서 멈춤" in point["label"]
+    assert "'확인' 액션에서 정지" in point["label"]
     seen.clear()
     eng._execute_single_action = lambda action: seen.append((eng.variables.get("항목"), action.get("name")))
     _run(eng, resume_from_stop=True, restore_variables=True, resume_at="step")
     assert seen[0] == ("2행", "확인"), seen
-    assert ("2행", "보내기") not in seen, "이미 보낸 2행을 또 보냈다"
+    assert ("2행", "전송") not in seen, "이미 전송한 2행을 또 전송했다"
     assert seen[-1] == ("3행", "확인")
 
 
@@ -160,11 +160,11 @@ def test_다음_행부터와_행_처음부터():
     seen.clear()
     eng._execute_single_action = lambda action: seen.append((eng.variables.get("항목"), action.get("name")))
     _run(eng, resume_from_stop=True, restore_variables=True, resume_at="next")
-    assert seen[0] == ("3행", "넣기"), seen
+    assert seen[0] == ("3행", "추가"), seen
 
     eng2, seen2 = _send_engine(stop_at=("2행", "확인"))
     _run(eng2)
     seen2.clear()
     eng2._execute_single_action = lambda action: seen2.append((eng2.variables.get("항목"), action.get("name")))
     _run(eng2, resume_from_stop=True, restore_variables=True)       # 기본(row) = 옛 동작
-    assert seen2[0] == ("2행", "넣기"), seen2
+    assert seen2[0] == ("2행", "추가"), seen2

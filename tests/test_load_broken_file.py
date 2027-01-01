@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """**깨진 저장 파일**을 먹였을 때 파이썬 원문 오류가 새지 않는가.
 
-손으로 고친 .json, 옛 버전이 쓴 파일, AI가 만든 워크플로, 동기화 중에 잘린 파일 -
+손으로 고친 .json, 옛 버전이 쓴 파일, AI가 만든 매크로, 동기화 중에 잘린 파일 -
 이번 세션에서 찾은 버그 상당수가 이 길로 들어왔다.
 
 불러오기는 이미 대부분을 한국어로 거절한다("매크로 파일의 actions 항목 형식이
@@ -57,10 +57,10 @@ def _읽는다(고치기):
 
 def test_좌표가_목록이_아니어도_파일은_열린다():
     e, 말, 터짐 = _읽는다(lambda d: d["actions"]["A0"].__setitem__("coords", 5))
-    assert 터짐 is None, "파일이 통째로 안 열립니다: %s" % 터짐
+    assert 터짐 is None, "파일이 전체 안 열립니다: %s" % 터짐
     assert len(e.cycles) == 1 and len(e.actions) == 1, (e.cycles, e.actions)
     안내 = [m for m in 말 if "좌표를 읽을 수 없어" in m]
-    assert 안내, "조용히 넘어갔습니다: %s" % 말
+    assert 안내, "알림 없이 넘어갔습니다: %s" % 말
     assert "클릭" in 안내[0], "어느 액션인지 안 알려줍니다: %s" % 안내[0]
     assert "iterable" not in 안내[0], "파이썬 원문이 샙니다: %s" % 안내[0]
     assert e.actions["A0"]["coords"] == [], e.actions["A0"]["coords"]
@@ -68,7 +68,7 @@ def test_좌표가_목록이_아니어도_파일은_열린다():
 
 def test_형식_번호가_숫자가_아니어도_파일은_열린다():
     e, 말, 터짐 = _읽는다(lambda d: d.__setitem__("schema_version", "새것"))
-    assert 터짐 is None, "파일이 통째로 안 열립니다: %s" % 터짐
+    assert 터짐 is None, "파일이 전체 안 열립니다: %s" % 터짐
     안내 = [m for m in 말 if "형식 번호" in m]
     assert 안내, 말
     assert "not supported between" not in 안내[0], "파이썬 원문이 샙니다: %s" % 안내[0]
@@ -100,11 +100,11 @@ def test_읽을_수_없는_구조는_한국어로_거절한다():
     ]
     for 이름, 고치기 in 경우:
         _e, _말, 터짐 = _읽는다(고치기)
-        assert 터짐, "%s: 거절해야 하는데 그냥 읽었습니다" % 이름
+        assert 터짐, "%s: 거절해야 하는데 읽었습니다" % 이름
         assert 터짐.startswith("ValueError"), "%s: %s" % (이름, 터짐)
         뜻 = 터짐.split(":", 1)[1]
         assert any(글 in 뜻 for 글 in ("매크로 파일", "항목", "형식")), (
-            "%s: 사람이 읽을 수 없는 오류입니다: %s" % (이름, 터짐))
+            "%s: 사용자가 읽을 수 없는 오류입니다: %s" % (이름, 터짐))
 
 
 def test_아예_JSON이_아니면_읽기에서_막힌다():
@@ -118,7 +118,7 @@ def test_아예_JSON이_아니면_읽기에서_막힌다():
         e.update_status = lambda m: None
         try:
             e.load_from_file(길)
-            raise AssertionError("%s: 그냥 읽었습니다" % 이름)
+            raise AssertionError("%s: 읽었습니다" % 이름)
         except AssertionError:
             raise
         except Exception:

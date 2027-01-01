@@ -69,7 +69,7 @@ def test_매크로가_아닌_파일과_일_파일은_알리지_않는다(watch):
 
 def test_지우면_알린다(watch):
     server, saves, sent = watch
-    path = saves / "지울 것.ams"
+    path = saves / "삭제할 것.ams"
     path.write_text("version 2\n", encoding="utf-8")
     server._saves_watch_tick()
     path.unlink()

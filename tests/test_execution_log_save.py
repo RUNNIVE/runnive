@@ -83,7 +83,7 @@ def test_저장_글은_오래된_것부터_접은_횟수와_함께(log):
 
 
 def test_저장_단추는_고른_곳에_쓰고_다시_500건을_센다(log, monkeypatch):
-    target = log["tmp"] / "내가 고른 곳"
+    target = log["tmp"] / "내가 선택한 곳"
     monkeypatch.setattr(server, "_pick_path", lambda kind, **k: str(target))
     monkeypatch.setattr(server, "_not_desktop_window", lambda request: None)
     _add(10)
@@ -97,7 +97,7 @@ def test_저장_단추는_고른_곳에_쓰고_다시_500건을_센다(log, monk
 
 def test_빈_로그는_저장하지_않는다(log, monkeypatch):
     monkeypatch.setattr(server, "_not_desktop_window", lambda request: None)
-    monkeypatch.setattr(server, "_pick_path", lambda kind, **k: pytest.fail("저장 창을 띄웠다"))
+    monkeypatch.setattr(server, "_pick_path", lambda kind, **k: pytest.fail("저장 창을 표시했다"))
     assert server.save_execution_log(None)["code"] == "empty"
 
 

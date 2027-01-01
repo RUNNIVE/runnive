@@ -102,7 +102,7 @@ def test_훅이_못_본_사람_키가_이어지면_한_번_다시_건다():
     for i in range(5):
         clock["t"] = 110.0 + i
         dog.physical_key()
-    assert rearms == [1] and "다시 걸었습니다" in reports[0]
+    assert rearms == [1] and "다시 시작했습니다" in reports[0]
     for i in range(10):                                   # 다시 건 뒤 훅이 볼 때까지는 되풀이하지 않는다
         clock["t"] = 200.0 + i
         dog.physical_key()
@@ -183,5 +183,6 @@ def test_듣는_쪽이_있으면_떼지_않고_두_번_연달아_비었을_때�
 
 def test_서버가_켤_때_예비_정지_키를_건다():
     src = open(os.path.join(ROOT, "backend", "server.py"), encoding="utf-8").read()
-    assert "_start_input_watch()" in src and 'lambda: _HOTKEY_HANDLERS["stop"]()' in src
+    assert "_start_input_watch()" in src
+    assert 'lambda: _forget_recorded_combo(_EXTRA_STOP_HOTKEY["combo"], _HOTKEY_HANDLERS["stop"])()' in src
     assert '_INPUT_WATCH["raw"].set_keys(' in src     # '정지 키 하나 더'를 바꾸면 따라간다

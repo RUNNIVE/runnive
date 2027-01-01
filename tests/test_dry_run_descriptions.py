@@ -23,8 +23,8 @@ def _engine():
 
 # (설명, 액션, 설명에 보여야 하는 것)
 보여야할것 = [
-    ("붙여넣을 글자", {"type": "paste", "source": "text", "text": "안녕 ${이름}"}, "홍길동"),
-    ("지울 파일", {"type": "file_op", "op": "delete", "path": "${폴더}/임시.txt"},
+    ("붙여넣을 텍스트", {"type": "paste", "source": "text", "text": "안녕 ${이름}"}, "홍길동"),
+    ("삭제할 파일", {"type": "file_op", "op": "delete", "path": "${폴더}/임시.txt"},
      "C:/작업/임시.txt"),
     ("복사 목적지", {"type": "file_op", "op": "copy", "path": "${폴더}/a.txt",
                 "dest": "${폴더}/b.txt"}, "C:/작업/b.txt"),

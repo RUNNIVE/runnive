@@ -18,7 +18,7 @@ OPS = ("goto", "click", "fill", "read", "wait_for", "exists", "wait_download")
 
 # 이름 없이 '그 종류의 첫 번째 것'을 찾아도 되는 동작(2026-11-08 처음 쓰는 사람 시험: 넘어간 페이지의 큰 제목을 읽으려는데
 # 제목 글을 미리 적으라고 해 CSS로 돌아가야 했다). 누르기·넣기는 엉뚱한 것을 건드리지 않게 이름이 꼭 필요하다.
-# script_format._NAMELESS_BROWSER_OPS·화면(saveBrowser)·AI 워크플로(simple_workflows)가 같은 규칙을 쓴다.
+# script_format._NAMELESS_BROWSER_OPS·화면(saveBrowser)·AI 매크로(simple_workflows)가 같은 규칙을 쓴다.
 NAMELESS_OPS = ("read", "exists", "wait_for")
 
 
@@ -85,7 +85,7 @@ def login_state(page):
     except Exception:
         return None
     if info.get("password"):
-        return "비밀번호 칸이 보입니다"
+        return "비밀번호 입력란이 보입니다"
     parts = urlsplit(str(info.get("url") or ""))
     if parts.scheme in ("http", "https") and _LOGIN_URL.search(parts.netloc + parts.path):
         return "주소가 로그인 페이지입니다"
@@ -100,7 +100,7 @@ def login_state(page):
         except Exception:
             continue
         if inner.get("password"):
-            return "페이지 안 창에 비밀번호 칸이 보입니다"
+            return "페이지 안 창에 비밀번호 입력란이 보입니다"
         inner_parts = urlsplit(str(inner.get("url") or ""))
         if inner_parts.scheme in ("http", "https") and _LOGIN_URL.search(inner_parts.netloc + inner_parts.path):
             return "페이지 안 창이 로그인 페이지입니다"
@@ -146,6 +146,156 @@ def edge_remote_debugging_blocked():
         except (TypeError, ValueError):
             continue
     return False
+
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class SceneCandidate:
+    role: str
+    rect: tuple
+    label: str
+
+
+_SCENE_VISIBLE = r"""([left,top,right,bottom]) => {
+    if (document.visibilityState !== 'visible' || window !== topWindow()) return null;
+    function topWindow() { return window.top; }
+    const result = [];
+    const roles = {BUTTON:'button',A:'link',LABEL:'text',SPAN:'text',P:'text',DIV:'text',
+                   H1:'heading',H2:'heading',H3:'heading',TD:'cell',TH:'cell',LI:'text'};
+    const region = r => r.width>0 && r.height>0 && r.left>=left && r.top>=top &&
+        r.right<=Math.min(right,innerWidth) && r.bottom<=Math.min(bottom,innerHeight);
+    const blocked = 'input,textarea,select,option,script,style,[contenteditable],[hidden],'+
+        '[inert],[aria-hidden="true"],[data-private],iframe,canvas,dialog,svg';
+    const nodes = document.querySelectorAll('button,a,label,span,p,div,h1,h2,h3,td,th,li');
+    for (let i=0;i<Math.min(nodes.length,3000) && result.length<100;i++) {
+        const el = nodes[i];
+        if (el.closest(blocked) || !Object.hasOwn(roles,el.tagName)) continue;
+        const box = el.getBoundingClientRect();
+        if (!region(box)) continue;
+        let hidden=false;
+        for (let a=el;a;a=a.parentElement) {
+            const css=getComputedStyle(a);
+            if (css.visibility!=='visible'||css.opacity==='0'||css.display==='none'||
+                css.contentVisibility==='hidden'||css.clipPath!=='none'||css.filter!=='none'||
+                css.color==='rgba(0, 0, 0, 0)'||css.fontSize==='0px') {hidden=true;break;}
+        }
+        if (hidden) continue;
+        const parts=[];
+        for (const child of el.childNodes) {
+            if (child.nodeType!==Node.TEXT_NODE) continue;
+            const range=document.createRange();
+            range.selectNodeContents(child);
+            const spans=[...range.getClientRects()];
+            if (!spans.length || !spans.every(r=>region(r) && [0.1,0.5,0.9].every(f=>
+                document.elementFromPoint(r.left+r.width*f,r.top+r.height/2)===el))) continue;
+            parts.push(child.nodeValue.slice(0,120));
+            if (parts.length>=10) break;
+        }
+        const label=parts.join(' ').replace(/\s+/g,' ').trim().slice(0,120);
+        if (!label) continue;
+        const role=el.getAttribute('role');
+        result.push({role:['button','link','heading','cell'].includes(role)?role:roles[el.tagName],
+            label,rect:[Math.floor(box.left),Math.floor(box.top),Math.ceil(box.right),Math.ceil(box.bottom)]});
+    }
+    return result;
+}"""
+
+
+def capture_scene_candidates(tab_ref, approved_region):
+    """Only the page selected in the dedicated, non-persistent managed context."""
+    left,top,right,bottom = approved_region
+    if (not all(type(n) is int for n in approved_region)
+            or not 0 <= left < right <= 8192 or not 0 <= top < bottom <= 8192
+            or tab_ref.is_closed() or tab_ref.opener() is not None):
+        raise ValueError
+    rows = tab_ref.evaluate(_SCENE_VISIBLE, approved_region)
+    if not isinstance(rows,list) or len(rows)>100:
+        raise ValueError
+    result = []
+    for row in rows:
+        l,t,r,b = row["rect"]
+        if (row["role"] not in ("button","text","link","cell","heading")
+                or type(row["label"]) is not str or not 1 <= len(row["label"]) <= 120
+                or not all(type(n) is int for n in row["rect"])
+                or not left<=l<r<=right or not top<=t<b<=bottom):
+            raise ValueError
+        result.append(SceneCandidate(row["role"],tuple(row["rect"]),row["label"]))
+    return tuple(result)
+
+
+class SceneTabs:
+    """Own only the isolated Edge started explicitly for this review. No login or macro profile."""
+    def __init__(self):
+        import queue
+        self.requests = queue.Queue(maxsize=4)
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._serve, daemon=True, name="scene-source")
+        self.thread.start()
+
+    def call(self, op, args, document):
+        from concurrent.futures import Future
+        if self.stop.is_set():
+            raise ValueError
+        result = Future()
+        self.requests.put_nowait((op,args,document,result))
+        try:
+            return result.result(timeout=15)
+        except TimeoutError:
+            self.stop.set()
+            raise ValueError from None
+
+    def _serve(self):
+        import queue
+        from .rehearsal_assets import SceneReview
+        review = SceneReview()
+        driver = browser = None
+        try:
+            driver = _start_playwright()
+            browser = driver.chromium.launch(channel="msedge",headless=False)
+            context = browser.new_context(accept_downloads=False, service_workers="block",
+                                          viewport={"width":1024,"height":700})
+            context.new_page()
+            deadline = time.monotonic()+600
+            tabs = {}
+            while not self.stop.is_set() and time.monotonic()<deadline:
+                try:
+                    op,args,doc,result = self.requests.get(timeout=.25)
+                except queue.Empty:
+                    if review.pending and time.monotonic()>review.pending[4]:
+                        review.clear()
+                    if not browser.is_connected():
+                        break
+                    continue
+                try:
+                    if op=="edge_tabs":
+                        review.clear()
+                        tabs = {str(n+1):p for n,p in enumerate(context.pages) if p.opener() is None}
+                        payload = dict(tabs=list(tabs))
+                    else:
+                        page = tabs[args["tab"]]
+                        if op=="edge_capture":
+                            payload = review.capture(page,args["region"],doc)
+                        elif op=="edge_check":
+                            review.validate(page,args["token"],doc)
+                            payload = dict(status="ok")
+                        elif op=="edge_approve":
+                            payload = review.approve(page,args["token"],args["choices"],doc)
+                        else:
+                            raise ValueError
+                    result.set_result(payload)
+                except Exception:
+                    review.clear()
+                    result.set_exception(ValueError())
+        except Exception:
+            pass
+        finally:
+            self.stop.set()
+            if browser:
+                browser.close()
+            if driver:
+                driver.stop()
 
 
 class ManagedBrowserRunner:
@@ -286,7 +436,7 @@ class ManagedBrowserRunner:
             except Exception:
                 count = None
             if count == 0:
-                message += " 지금 페이지에 그런 것이 하나도 없습니다 — 페이지 내용이 바뀌었거나 종류·이름이 다릅니다(오른쪽 브라우저에서 페이지를 보며 다시 고르세요)."
+                message += " 현재 페이지에 맞는 대상이 없습니다 — 페이지 내용이 변경됐거나 종류·이름이 다릅니다(오른쪽 브라우저에서 페이지를 보며 다시 선택하세요)."
             elif count:
                 message += f" 페이지에 {count}개 있지만 보이지 않습니다 — 숨겨져 있거나 아직 펼쳐지지 않았습니다."
             raise TimeoutError(message) from None

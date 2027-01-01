@@ -60,7 +60,7 @@ async function save(c, mode = 'daily') {
 (async () => {
     // HTML: 일곱 요일 단추 + 평일·매일, 요약 칸
     for (const [d, n] of ['월', '화', '수', '목', '금', '토', '일'].entries()) {
-        assert(html.includes(`data-day="${d}" aria-pressed="true" onclick="api.toggleCondTimeDay(${d})">${n}</button>`), `${n} 단추가 없다`);
+        assert(html.includes(`data-day="${d}" aria-pressed="true" onclick="api.toggleCondTimeDay(${d})">${n}</button>`), `${n} 버튼이 없다`);
     }
     assert(html.includes(`onclick="api.setCondTimeDays([0, 1, 2, 3, 4])">평일</button>`));
     assert(html.includes(`onclick="api.setCondTimeDays([])">매일</button>`));
@@ -95,7 +95,7 @@ async function save(c, mode = 'daily') {
 
     // 하나도 안 고르면 막는다
     [0, 2, 4].forEach(d => c.toggleCondTimeDay(d));
-    assert.strictEqual(c.el('cond-time-days-summary').textContent, '요일을 고르세요');
+    assert.strictEqual(c.el('cond-time-days-summary').textContent, '요일을 선택하세요');
     body = await save(c);
     assert.strictEqual(body, undefined, '요일 없이 저장됐다');
     assert(c.toasts.some(m => m.includes('요일을 하나 이상')), c.toasts);

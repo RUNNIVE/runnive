@@ -58,7 +58,7 @@ def test_사람_말로_보인다():
     assert '<option value="empty">비어 있음</option>' in HTML and '<option value="not_empty">비어 있지 않음</option>' in HTML
     assert "cond.var_operator === 'empty' ? `${cond.var_name || '?'}이(가) 비어 있음`" in JS
     assert "if (value) value.hidden = op === 'empty' || op === 'not_empty';" in JS
-    assert "비어 있음 / 비어 있지 않음</b>은 견줄 값 없이" in HTML
+    assert "비어 있음 / 비어 있지 않음</b>은 비교할 값 없이" in HTML
 
 
 def test_블록_모드는_못_그리는_비교를_잠근다():

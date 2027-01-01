@@ -52,10 +52,10 @@ def test_그사이_새로_복사했으면_그대로_둔다(monkeypatch):
     clip = {"text": "옛것", "seq": 10}
     eng = _engine(monkeypatch, clip)
     _paste(eng, clip, "홍길동")
-    clip["text"], clip["seq"] = "사람이 새로 복사", clip["seq"] + 1
+    clip["text"], clip["seq"] = "사용자가 새로 복사", clip["seq"] + 1
     eng._restore_user_clipboard()
     _settle()
-    assert clip["text"] == "사람이 새로 복사"
+    assert clip["text"] == "사용자가 새로 복사"
 
 
 def test_그림처럼_글자가_아니었으면_되돌리지_않는다(monkeypatch):

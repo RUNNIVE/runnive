@@ -22,7 +22,7 @@ function makeSelect(withBlank) {
         set value(v) { this._value = this.options.some(o => o.value === v) ? v : undefined; },
         focus() {},
     };
-    if (withBlank) sel.appendChild({ value: '', text: '— 실행할 액션을 고르세요 —' });
+    if (withBlank) sel.appendChild({ value: '', text: '— 실행할 액션을 선택하세요 —' });
     return sel;
 }
 const els = {
@@ -46,8 +46,8 @@ const c = Object.create(context.ApiClient.prototype);
     c._pickNewAction = { selectId: 'trigger-nd-sequence-action', createdId: 'a1', modal: { classList: { remove() {} }, querySelectorAll: () => [] } };
     await c._finishNewActionPick();
     assert.strictEqual(els['trigger-nd-sequence-action'].value, 'a1');
-    assert.strictEqual(els['trigger-sequence-action'].value, '', "고르지 않은 '맞으면' 칸에 '실패 알림'이 골라졌다");
-    assert.strictEqual(els['trigger-sequence-action'].options[0].value, '', '빈 보기가 지워졌다');
+    assert.strictEqual(els['trigger-sequence-action'].value, '', "선택하지 않은 '맞으면' 칸에 '실패 알림'이 선택됐다");
+    assert.strictEqual(els['trigger-sequence-action'].options[0].value, '', '빈 보기가 삭제됐다');
 
     // a3: 시간이 지나 '액션 하나 실행'이면 어느 액션인지 줄 요약에.
     c.appState = { actions: { a1: { id: 'a1', name: '실패 알림' }, a2: { id: 'a2', name: '완료 알림' } }, conditions: [{ cond_type: 'text' }] };
@@ -66,15 +66,15 @@ const c = Object.create(context.ApiClient.prototype);
     assert.strictEqual(c._guessWindowTitle({ path: 'x.exe', wait_title: '보고서' }), '보고서');
     assert.strictEqual(c._guessWindowTitle({ path: 'unknown.exe' }), '');
     const asked = [];
-    c.appState = { cycles: [{ name: '인사 쓰기부터', window_binding: { enabled: false, process_name: 'notepad.exe' } }], actions: {} };
+    c.appState = { cycles: [{ name: '인사 사용부터', window_binding: { enabled: false, process_name: 'notepad.exe' } }], actions: {} };
     c.promptInput = async o => { asked.push(o); return '메모장'; };
     c.enableWindowBindingFeature = async () => true;
     c._requestSucceeded = r => r && r.status === 'updated';
     c.post = async (url, body) => { c._posted = [url, body]; return { status: 'updated' }; };
     await c.quickBindWindow(0, { launch: { path: 'notepad.exe' }, renameTo: true });
-    assert.strictEqual(asked[0].title, '🪟 어느 창 안에서만 할까요?');
+    assert.strictEqual(asked[0].title, '🪟 어느 창 안에서만 실행할까요?');
     assert.strictEqual(asked[0].value, '메모장|Notepad');
-    assert.strictEqual(asked[0].extraText, '자세한 설정…');
+    assert.strictEqual(asked[0].extraText, '자세한 설정');
     assert.strictEqual(c._posted[0], 'cycle/edit');
     assert.strictEqual(JSON.stringify(c._posted[1].window_binding), JSON.stringify({ enabled: true, process_name: 'notepad.exe', title_pattern: '메모장' }));
     assert.strictEqual(c._posted[1].name, '‘메모장’ 창 안에서');
@@ -89,12 +89,12 @@ const c = Object.create(context.ApiClient.prototype);
 
     // b: 처음 안내 - 남던 '예제를 열었습니다' 줄을 없앰, ②·③ 차이, 직접 조립 예시.
     assert(!html.includes('id="first-run-example-next"') && !source.includes("first-run-example-next"));
-    assert(html.includes('AI 앱을 잇지 않고, RUNNIVE 안에 하고 싶은 일을 글로 적으면'));
-    assert(html.includes('<b>메모장을 열고 글 쓰기</b> = <b><span class="ui-icon ui-icon-play" aria-hidden="true"></span> 프로그램 실행</b>(notepad.exe) + <b><span class="ui-icon ui-icon-paste" aria-hidden="true"></span> 글자 붙여넣기</b>'));
+    assert(html.includes('AI 앱을 연결하지 않고, RUNNIVE 안에 하고 싶은 일을 글로 입력하면'));
+    assert(html.includes('<b>메모장을 열고 글 입력</b> = <b><span class="ui-icon ui-icon-launch" aria-hidden="true"></span> 프로그램 실행</b>(notepad.exe) + <b><span class="ui-icon ui-icon-paste" aria-hidden="true"></span> 텍스트 붙여넣기</b>'));
     // b: 전체 보기 '이름을 누르면 열기만', 붙여넣기 창의 핵심 한 줄 + 접기, 찾을 창 안내.
     assert(html.includes('이름을 누르면 <b>열기만</b> 합니다'));
-    assert(html.includes('<summary>더 알아 두기(한글·클립보드·그 창에만 넣기)</summary>'));
-    assert(html.includes('창 제목에 <b>이 낱말이 들어 있는</b> 창에서 찾습니다'));
+    assert(html.includes('<summary>자세히 보기(한글·클립보드·지정한 창에만 입력)</summary>'));
+    assert(html.includes('창 제목에 <b>이 단어가 포함된</b> 창에서 찾습니다'));
 
     console.log('r18 fixes ui tests passed');
 })().catch(e => { console.error(e); process.exit(1); });

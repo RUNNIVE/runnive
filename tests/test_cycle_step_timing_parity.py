@@ -66,7 +66,7 @@ def _engine(step):
 def _render(steps):
     node = shutil.which("node")
     if node is None:
-        pytest.skip("node가 없어 화면 규칙을 돌릴 수 없다")
+        pytest.skip("node가 없어 화면 규칙을 실행할 수 없다")
     payload = json.dumps([{k: _js_value(v) for k, v in s.items()} for s in steps], ensure_ascii=False)
     result = subprocess.run([node, "-e", NODE_SCRIPT], cwd=ROOT, input=payload, text=True, encoding="utf-8",
                             capture_output=True, timeout=60)

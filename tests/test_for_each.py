@@ -131,7 +131,7 @@ def test_도는_도중_목록이_바뀌어도_바퀴_수는_그대로다():
 
     engine._execute_single_action = _grow
     engine._execute_cycle_logic_body(0)
-    assert len(ran) == 3, f"{len(ran)}바퀴 돌았다"
+    assert len(ran) == 3, f"{len(ran)}회차 돌았다"
 
 
 def test_숫자_목록도_소수점_없이_들어간다():
@@ -213,7 +213,7 @@ def test_each와_repeat을_함께_쓰면_거절한다():
         script_format.parse_script(src, assets_dir=None)
         raise AssertionError("오류를 안 냈다")
     except script_format.ScriptParseError as exc:
-        assert "함께 쓸 수 없습니다" in str(exc), exc
+        assert "함께 사용할 수 없습니다" in str(exc), exc
 
 
 def test_each_없이_as만_쓰면_거절한다():

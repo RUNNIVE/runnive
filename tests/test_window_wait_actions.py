@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ORNel
 # SPDX-License-Identifier: GPL-3.0-only
-"""⏳ 창이 뜰 때까지 기다리기(window_ctl op=wait) · ⏳ N초 기다리기(마지막 줄의 대기에 더하기) - 2026-11-22.
+"""⏳ 창 표시 대기(window_ctl op=wait) · ⏳ 대기 시간 설정(마지막 줄의 대기에 더하기) - 2026-11-22.
 
 지키는 것:
   - 창이 늦게 뜨면 뜨는 즉시 넘어가고, 이미 떠 있으면 기다리지 않고 그렇다고 남기고, 끝내 안 뜨면 그 단계의 실패('실패하면'을 따른다)
@@ -61,7 +61,7 @@ def _engine(monkeypatch, windows):
 
 
 def _wait(**kw):
-    return dict({"type": "window_ctl", "op": "wait", "target": "match", "name": "메모장 뜨기",
+    return dict({"type": "window_ctl", "op": "wait", "target": "match", "name": "메모장 표시되기",
                  "title_pattern": "메모장", "timeout": 10.0}, **kw)
 
 
@@ -71,7 +71,7 @@ def test_창이_늦게_뜨면_뜨는_즉시_넘어간다(monkeypatch):
     fake.on_tick = lambda f: f.windows.append(W(2, "제목 없음 - 메모장")) if f.clock >= 2.0 and len(f.windows) == 1 else None
     e._window_control(_wait())
     assert 2.0 <= fake.clock < 2.5 and e.last_failure is None
-    assert any("떴습니다" in m for m in e.said), e.said
+    assert any("표시됐습니다" in m for m in e.said), e.said
     assert all(pid == os.getpid() for _t, _p, pid in fake.asked)      # Ornel 자기 창은 보지 않는다
 
 
@@ -79,7 +79,7 @@ def test_이미_떠_있으면_기다리지_않고_그렇다고_남긴다(monkeyp
     e, fake = _engine(monkeypatch, [W(7, "가계부.txt - 메모장")])
     e._window_control(_wait())
     assert fake.clock == 0.0 and e.last_failure is None
-    assert any("이미 열려 있어 바로 넘어갑니다" in m and "가계부.txt" in m for m in e.said), e.said
+    assert any("이미 열려 있어 바로 진행합니다" in m and "가계부.txt" in m for m in e.said), e.said
 
 
 def test_프로그램_이름으로도_찾는다(monkeypatch):
@@ -92,7 +92,7 @@ def test_끝내_안_뜨면_실패로_남기고_계속(monkeypatch):
     e, fake = _engine(monkeypatch, [])
     e._window_control(_wait(timeout=3))
     assert 3.0 <= fake.clock < 3.5 and e.is_running
-    assert e.last_failure and "3초 안에 뜨지 않았습니다" in e.last_failure["why"]
+    assert e.last_failure and "3초 안에 표시되지 않았습니다" in e.last_failure["why"]
 
 
 def test_끝내_안_뜨면_실패하면_멈추기를_따른다(monkeypatch):
@@ -130,18 +130,18 @@ def test_기다리는_동안_정지_일시정지가_먹는_길을_쓴다():
 
 
 def test_실패_기록의_이름이_하는_일을_말한다():
-    assert MacroEngine()._describe_action_intent(_wait()) == "창이 뜰 때까지 기다리기"
+    assert MacroEngine()._describe_action_intent(_wait()) == "창 표시 대기"
 
 
 # ── 리허설 ─────────────────────────────────────────────────────────────
 def test_리허설은_기다리지_않고_지금_창이_있는지_말한다(monkeypatch):
     e, fake = _engine(monkeypatch, [W(1, "메모장")])
     line = e._describe_action_for_dry_run(_wait(on_error="stop"))
-    assert "⏳ ‘메모장’ 창이 뜰 때까지 기다림 (최대 10초)" in line
-    assert "지금 그 창이 있습니다" in line and "리허설은 기다리지 않습니다" in line
+    assert "⏳ ‘메모장’ 창이 표시될 때까지 대기 (최대 10초)" in line
+    assert "현재 지정한 창이 있습니다" in line and "리허설은 대기하지 않습니다" in line
     fake.windows.clear()
     line = e._describe_action_for_dry_run(_wait(on_error="stop"))
-    assert "지금은 그 창이 없습니다" in line and "10초 기다린 뒤에도 없을 때 멈춥니다" in line
+    assert "현재 지정한 창이 없습니다" in line and "10초 대기한 뒤에도 없을 때 정지합니다" in line
     assert fake.clock == 0.0
 
 
@@ -168,7 +168,7 @@ def test_서버로_만들면_기본값이_붙는다(server):
     act = server.engine.actions[res["action_id"]]
     assert (act["op"], act["target"], act["title_pattern"], act["timeout"], act["on_error"]) == \
         ("wait", "match", "메모장", 10.0, "stop")
-    assert act["name"] == "창 뜨기 기다리기"
+    assert act["name"] == "창 표시 대기"
 
 
 @pytest.mark.parametrize("kw, words", [
@@ -213,20 +213,20 @@ def _state(*actions):
 def test_스크립트로_쓰고_읽어도_남는다():
     text = script_format.generate_script(_state(
         _wait(on_error="stop"),
-        _wait(name="엑셀 뜨기", title_pattern="", process_name="excel.exe", timeout=120.0),
+        _wait(name="엑셀 표시되기", title_pattern="", process_name="excel.exe", timeout=120.0),
         {"type": "window_ctl", "op": "focus", "target": "match", "name": "앞으로", "title_pattern": "메모장"}))
-    assert 'window "메모장 뜨기" op=wait title="메모장" timeout=10s on_error=stop' in text
+    assert 'window "메모장 표시되기" op=wait title="메모장" timeout=10s on_error=stop' in text
     back = {a["name"]: a for a in script_format.parse_script(text)["actions"].values()}
-    one = back["메모장 뜨기"]
+    one = back["메모장 표시되기"]
     assert (one["op"], one["target"], one["title_pattern"], one["timeout"], one["on_error"]) == \
         ("wait", "match", "메모장", 10.0, "stop")
-    two = back["엑셀 뜨기"]
+    two = back["엑셀 표시되기"]
     assert (two["process_name"], two["timeout"], two.get("on_error")) == ("excel.exe", 120.0, None)
     assert "timeout" not in back["앞으로"] and back["앞으로"]["op"] == "focus"
 
 
 def test_승인한_모양을_그대로_읽는다():
-    src = 'cycle "c":\n    window "메모장 뜨기" op=wait title="메모장" timeout=10s on_error=stop\n\nsequence:\n    run cycle "c"\n'
+    src = 'cycle "c":\n    window "메모장 표시되기" op=wait title="메모장" timeout=10s on_error=stop\n\nsequence:\n    run cycle "c"\n'
     act = next(iter(script_format.parse_script(src)["actions"].values()))
     assert (act["op"], act["title_pattern"], act["timeout"], act["on_error"]) == ("wait", "메모장", 10.0, "stop")
     no_timeout = src.replace(" timeout=10s", "")
@@ -246,7 +246,7 @@ def test_스크립트도_같은_것을_거절한다(tail, words):
     assert words in str(err.value)
 
 
-# ── ⏳ N초 기다리기 ────────────────────────────────────────────────────
+# ── ⏳ 대기 시간 설정 ────────────────────────────────────────────────────
 def _key(server, name="저장"):
     return server.create_key(server.KeyCreateRequest(cycle_index=0, text="ctrl+s", name=name))
 
@@ -309,8 +309,8 @@ def test_N초는_실행_중_편집_잠금에_들어_있다(server):
 # ── 화면·도움말 ───────────────────────────────────────────────────────
 def test_홈_타일과_도움말():
     home = HTML[HTML.index('<h4 class="action-group-title">화면·창</h4>'):HTML.index('<h4 class="action-group-title">프로그램·웹</h4>')]
-    assert "api.openWindowCtlModal(null, 'wait')" in home and '<span class="ui-icon ui-icon-wait" aria-hidden="true"></span> 창이 뜰 때까지 기다리기</button>' in home
-    assert "api.addSecondsWait()" in HTML and '<span class="ui-icon ui-icon-wait" aria-hidden="true"></span> N초 기다리기</button>' in HTML
-    assert '<option value="wait">창이 뜰 때까지 기다리기</option>' in HTML and 'id="wc-timeout"' in HTML
+    assert "api.openWindowCtlModal(null, 'wait')" in home and '<span class="ui-icon ui-icon-wait-window" aria-hidden="true"></span> 창 표시 대기</button>' in home
+    assert "api.addSecondsWait()" in HTML and '<span class="ui-icon ui-icon-wait" aria-hidden="true"></span> 대기 시간 설정</button>' in HTML
+    assert '<option value="wait">창 표시 대기</option>' in HTML and 'id="wc-timeout"' in HTML
     pane = HTML[HTML.index('id="help-toolkit-pane"'):HTML.index('id="help-trouble-pane"')]
-    assert '<span class="ui-icon ui-icon-wait" aria-hidden="true"></span> 기다리기 — 창이 뜰 때까지 · N초' in pane and "마지막 줄" in pane
+    assert '<span class="ui-icon ui-icon-wait" aria-hidden="true"></span> 대기 — 창 표시 대기 · 대기 시간 설정' in pane and "마지막 액션이 끝난 뒤" in pane

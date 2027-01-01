@@ -15,12 +15,12 @@ vm.runInContext(`${source.slice(source.indexOf('class ApiClient'), source.indexO
     const c = Object.create(context.ApiClient.prototype);
     const asked = [];
     c.confirmDialog = async (message, opts) => { asked.push(opts.okText); return false; };
-    assert.strictEqual(await c.confirmEndlessWait(0, 'stop'), false, '0 + 정지는 묻고, 고치기를 고르면 저장하지 않는다');
+    assert.strictEqual(await c.confirmEndlessWait(0, 'stop'), false, '0 + 정지는 확인하고, 수정을 선택하면 저장하지 않는다');
     assert.strictEqual(await c.confirmEndlessWait('0', 'sequence'), false);
     assert.strictEqual(asked.length, 2);
-    assert.strictEqual(await c.confirmEndlessWait(0, 'skip'), true, '건너뛰기 + 0은 보통의 기다리기');
+    assert.strictEqual(await c.confirmEndlessWait(0, 'skip'), true, '건너뛰기 + 0은 보통의 대기');
     assert.strictEqual(await c.confirmEndlessWait(30, 'stop'), true);
-    assert.strictEqual(asked.length, 2, '문제없으면 묻지 않는다');
+    assert.strictEqual(asked.length, 2, '문제없으면 확인하지 않는다');
     assert.strictEqual(context.ApiClient.NEW_TRIGGER_TIMEOUT_SECONDS, 30);
     console.log('ok');
 })().catch(e => { console.error(e); process.exit(1); });

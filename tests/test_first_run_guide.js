@@ -62,38 +62,38 @@ function setup({ serverSettings = {}, postOk = true } = {}) {
     return { client, elements, shown };
 }
 
-async function 설정을_읽기_전에는_띄우지_않고_읽으면_띄운다() {
+async function 설정을_읽기_전에는_표시하지_않고_읽으면_표시한다() {
     const { client, shown } = setup();
     client.appState = EMPTY;
     client.renderFirstRunGuide(EMPTY);
-    assert.strictEqual(shown(), false, '설정을 읽기 전에 떴다 - 다시 보지 않기를 누른 사람에게 깜빡인다');
+    assert.strictEqual(shown(), false, '설정을 읽기 전에 표시됐다 - 다시 보지 않기를 누른 사용자에게 깜빡인다');
     await client.loadSettings();
-    assert.strictEqual(shown(), true, '설정을 읽고 나서도 빈 매크로에 안내가 안 떴다');
+    assert.strictEqual(shown(), true, '설정을 읽고 나서도 빈 매크로에 안내가 표시되지 않았다');
 }
 
-async function 설정을_못_읽어도_안내가_영영_막히지_않는다() {
+async function 설정을_못_읽어도_안내가_영영_차단되지_않는다() {
     const { client, shown } = setup({ serverSettings: null });
     client.appState = EMPTY;
     await client.loadSettings();
     assert.strictEqual(shown(), true);
 }
 
-async function 무언가_만들었으면_뜨지_않는다() {
+async function 무언가_만들었으면_표시되지_않는다() {
     const { client, shown } = setup();
     await client.loadSettings();
     client.renderFirstRunGuide(MADE);
     assert.strictEqual(shown(), false);
 }
 
-async function X는_이번에만_닫고_상태가_바뀌어도_다시_안_튀어나온다() {
+async function X는_이번에만_닫고_상태가_변경돼도_다시_안_튀어나온다() {
     const { client, shown, elements } = setup();
     client.appState = EMPTY;
     await client.loadSettings();
     client.closeFirstRunGuide();
     assert.strictEqual(shown(), false);
     client.renderFirstRunGuide(EMPTY);          // 상태 갱신이 또 와도
-    assert.strictEqual(shown(), false, '✕로 닫았는데 상태 갱신 한 번에 다시 떴다');
-    assert.strictEqual(client.posts.length, 0, '✕가 설정 파일까지 바꿨다 - 그건 다시 보지 않기의 몫이다');
+    assert.strictEqual(shown(), false, '✕로 닫았는데 상태 갱신 한 번에 다시 표시됐다');
+    assert.strictEqual(client.posts.length, 0, '✕가 설정 파일까지 변경했다 - 그건 다시 보지 않기의 몫이다');
     assert.strictEqual(elements['set-show-first-run-guide'].checked, true);
 
     // 앱을 다시 켜면(새 화면) 다시 보인다.
@@ -103,7 +103,7 @@ async function X는_이번에만_닫고_상태가_바뀌어도_다시_안_튀어
     assert.strictEqual(again.shown(), true, '✕는 이번에만인데 다음 실행에도 숨었다');
 }
 
-async function 다시_보지_않기는_저장되어_다음에_켜도_안_뜬다() {
+async function 다시_보지_않기는_저장되어_다음에_켜도_안_표시된다() {
     const serverSettings = {};
     const first = setup({ serverSettings });
     first.client.appState = EMPTY;
@@ -115,12 +115,12 @@ async function 다시_보지_않기는_저장되어_다음에_켜도_안_뜬다(
     assert.strictEqual(first.elements['set-show-first-run-guide'].checked, false,
         '설정 화면의 스위치가 아직 켜진 채로 남았다');
     assert.strictEqual(first.client.notices.length, 0);
-    assert.strictEqual(first.client.toasts.length, 1, '어디서 되살리는지 알려주지 않았다');
+    assert.strictEqual(first.client.toasts.length, 1, '어디서 복원하는지 알려주지 않았다');
 
     const nextLaunch = setup({ serverSettings });
     nextLaunch.client.appState = EMPTY;
     await nextLaunch.client.loadSettings();
-    assert.strictEqual(nextLaunch.shown(), false, '다시 보지 않기를 눌렀는데 다음에 켜니 또 떴다');
+    assert.strictEqual(nextLaunch.shown(), false, '다시 보지 않기를 눌렀는데 다음에 켜니 또 표시됐다');
     assert.strictEqual(nextLaunch.elements['set-show-first-run-guide'].checked, false);
 }
 
@@ -148,11 +148,11 @@ async function 설정에서_다시_켜면_되살아난다() {
 }
 
 async function run() {
-    await 설정을_읽기_전에는_띄우지_않고_읽으면_띄운다();
-    await 설정을_못_읽어도_안내가_영영_막히지_않는다();
-    await 무언가_만들었으면_뜨지_않는다();
-    await X는_이번에만_닫고_상태가_바뀌어도_다시_안_튀어나온다();
-    await 다시_보지_않기는_저장되어_다음에_켜도_안_뜬다();
+    await 설정을_읽기_전에는_표시하지_않고_읽으면_표시한다();
+    await 설정을_못_읽어도_안내가_영영_차단되지_않는다();
+    await 무언가_만들었으면_표시되지_않는다();
+    await X는_이번에만_닫고_상태가_변경돼도_다시_안_튀어나온다();
+    await 다시_보지_않기는_저장되어_다음에_켜도_안_표시된다();
     await 저장이_실패하면_조용히_넘어가지_않는다();
     await 설정에서_다시_켜면_되살아난다();
     console.log('first run guide tests passed');

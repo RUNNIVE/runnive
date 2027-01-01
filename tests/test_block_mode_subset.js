@@ -28,12 +28,12 @@ function 따옴표속(text) {
 
 const 시작 = blocksSrc.indexOf('function isStepSupported');
 const 끝 = blocksSrc.indexOf('function buildBlockChain');
-check(시작 > 0 && 끝 > 시작, 'blocks.js에서 isStepSupported를 못 찾았습니다.');
+check(시작 > 0 && 끝 > 시작, 'blocks.js에서 isStepSupported를 찾지 못했습니다.');
 const 판단본문 = blocksSrc.slice(시작, 끝);
 
 function 블록목록(정규식, 이름) {
     const m = 판단본문.match(정규식);
-    check(m, `블록 모드의 ${이름} 목록을 못 읽었습니다 - 모양이 바뀌었다면 이 시험도 함께 고치세요.`);
+    check(m, `블록 모드의 ${이름} 목록을 못 읽었습니다 - 모양이 변경됐다면 이 시험도 함께 수정하세요.`);
     const out = 따옴표속(m[1]);
     check(out.length >= 3, `${이름} 목록을 거의 못 읽었습니다: ${JSON.stringify(out)}`);
     return out;
@@ -41,7 +41,7 @@ function 블록목록(정규식, 이름) {
 
 function 엔진함수본문(이름) {
     const s = engineSrc.indexOf('def ' + 이름);
-    check(s > 0, `macro_core.py에서 ${이름}을(를) 못 찾았습니다.`);
+    check(s > 0, `macro_core.py에서 ${이름}을(를) 찾지 못했습니다.`);
     const e = engineSrc.indexOf('\n    def ', s + 10);
     return engineSrc.slice(s, e < 0 ? undefined : e);
 }
@@ -80,7 +80,7 @@ for (const { 이름, 블록, 엔진 } of 검사) {
         `블록 모드가 엔진이 모르는 ${이름} 값을 "그릴 수 있다"고 봅니다: ${JSON.stringify(넘침)}\n`
         + `  블록: ${JSON.stringify(블록)}\n`
         + `  엔진: ${JSON.stringify(엔진.sort())}\n`
-        + '  블록에서 고른 대로 돌 것이라 믿는 매크로가 실행할 때 기본값으로 떨어집니다.');
+        + '  블록에서 선택한 대로 돌 것이라 믿는 매크로가 실행할 때 기본값으로 떨어집니다.');
 }
 
 // 블록이 엔진 전부를 그리지는 않는다는 것도 확인해 둔다 - 이것이 잠금 블록이 존재하는

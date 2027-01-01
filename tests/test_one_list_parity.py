@@ -57,7 +57,7 @@ def run(ci, **fields):
 # (이름, 상태, 전체 반복 횟수)
 DRAWABLE = [
     ("사이클 하나", _state([{"actions": [A, B, C]}], [run(0)]), 1),
-    ("기다리기 + 세 사이클 + 부분 반복", _state(
+    ("대기 + 세 사이클 + 부분 반복", _state(
         [{"actions": [A, TRIG, END, B]}, {"actions": [B, C], "loop_mode": "count", "loop_count": 2}, {"actions": [C]}],
         [WAIT, run(0), run(1, loop_mode="count", loop_count=3), run(2)], repeat=2), 2),
     ("감시가 사이에 끼어도 순서는 그대로", _state([{"actions": [A]}, {"actions": [B]}], [run(0), WATCH, run(1)]), 1),
@@ -70,8 +70,8 @@ DRAWABLE = [
     ("없는 조건을 기다리는 줄", _state([{"actions": [A]}], [dict(WAIT, condition_index=7), run(0)]), 1),
     ("옛 형식(global_cycles)", _state([{"actions": [A, B]}], [],
                                  legacy=[{"cycle_index": 0, "loop_mode": "count", "loop_count": 2}]), 1),
-    ("실행 흐름에 없는 사이클은 돌지 않는다", _state([{"actions": [A]}, {"actions": [B]}], [run(0)]), 1),
-    ("순서 글자가 있어도 원래 순서면 그린다", _state([{"actions": [A, B, C], "action_order_str": "1-2-3"}], [run(0)]), 1),
+    ("실행 흐름에 없는 사이클은 실행되지 않는다", _state([{"actions": [A]}, {"actions": [B]}], [run(0)]), 1),
+    ("순서 텍스트가 있어도 원래 순서면 그린다", _state([{"actions": [A, B, C], "action_order_str": "1-2-3"}], [run(0)]), 1),
 ]
 
 NOT_DRAWABLE = [
@@ -123,7 +123,7 @@ def _engine_trace(st):
 def _render(states):
     node = shutil.which("node")
     if node is None:
-        pytest.skip("node가 없어 한 목록을 돌릴 수 없다")
+        pytest.skip("node가 없어 한 목록을 실행할 수 없다")
     out = subprocess.run([node, "-e", NODE_SCRIPT], cwd=ROOT, input=json.dumps(states, ensure_ascii=False), text=True,
                          encoding="utf-8", capture_output=True, timeout=60)
     assert out.returncode == 0, out.stderr
@@ -146,5 +146,5 @@ def test_macros_the_list_cannot_draw_say_so():
     """한 목록으로 못 그리는 매크로를 틀리게 그리지 않는다 - 까닭을 말하고 고급 보기로 보낸다."""
     for (name, _st), got in zip(NOT_DRAWABLE, _render([st for _n, st in NOT_DRAWABLE])):
         assert not got["drawable"] and got["reasons"], name
-        assert "고급 보기에서 편집" in got["html"] and "내용은 그대로" in got["html"], name
+        assert "고급 보기에서 편집" in got["html"] and "내용은 변경되지 않았고" in got["html"], name
         assert "ol-row" not in got["html"], f"{name}: 못 그린다면서 줄을 그렸다"

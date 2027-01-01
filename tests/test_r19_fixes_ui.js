@@ -19,7 +19,7 @@ const c = Object.create(context.ApiClient.prototype);
     // 프로그램을 바꾸면 옛 프로그램 창 안에서 하는 사이클을 알려 주고, 고르면 한 줄 창으로(옛 프로그램 이름은 지운다).
     c.appState = { cycles: [
         { name: '열기', window_binding: { enabled: false } },
-        { name: '메모장에 적기', window_binding: { enabled: true, title_pattern: '메모장', process_name: 'notepad.exe' } },
+        { name: '메모장에 입력', window_binding: { enabled: true, title_pattern: '메모장', process_name: 'notepad.exe' } },
     ] };
     const asked = [];
     let quick = null;
@@ -41,7 +41,7 @@ const c = Object.create(context.ApiClient.prototype);
     assert(source.includes('await this._followLaunchChange(before, { ...before, path, wait_title: waitBody.wait_title });'));
 
     // dropProcess면 옛 제목을 미리 채우지 않고(새 프로그램 짐작으로) 프로그램 이름을 지운다.
-    c.appState = { cycles: [{ name: '적기', window_binding: { enabled: true, title_pattern: '메모장', process_name: 'notepad.exe' } }], actions: {} };
+    c.appState = { cycles: [{ name: '입력', window_binding: { enabled: true, title_pattern: '메모장', process_name: 'notepad.exe' } }], actions: {} };
     delete c.quickBindWindow;
     const prompts = [];
     c.promptInput = async o => { prompts.push(o); return '워드패드'; };
@@ -54,16 +54,16 @@ const c = Object.create(context.ApiClient.prototype);
     assert.strictEqual(c._posted.window_binding.process_name, '');
     assert.strictEqual(c._posted.window_binding.title_pattern, '워드패드');
 
-    // 홈의 '🪟 창 안에서: …' 표시는 눌러 고친다(고르는 중·갈림길 쪽은 표시만).
+    // 홈의 '🪟 창 안에서: …' 표시는 눌러 고친다(고르는 중·조건 분기 쪽은 표시만).
     assert(onelist.includes('data-ol-act="rebind-window"'));
     assert(source.includes("else if (act === 'rebind-window') this.quickBindWindow(num('ci'));"));
     // 덮어쓰기 저장 알림에 직전 모습이 남는 곳.
-    assert(source.includes('덮어쓰기 전 모습은 최근 작업의 🕘 버전에 남습니다'));
+    assert(source.includes('덮어쓰기 전 내용은 최근 작업의 🕘 버전에 저장됩니다'));
 
     // 19차 a: 웹 읽기 줄 요약은 한글 종류 + 이름이 비면 '페이지의 첫 제목'(영어 heading ""가 보였다).
     c.appState = { actions: {}, cycles: [] };
     const desc = c.describeAction({ type: 'browser', backend: 'app', op: 'read', target_kind: 'role', target_role: 'heading', target_value: '', var_name: '제목' });
-    assert(desc.details.includes('글자 읽기: 페이지의 첫 제목'), desc.details);
+    assert(desc.details.includes('텍스트 읽기: 페이지의 첫 제목'), desc.details);
     assert(!desc.details.includes('heading'), desc.details);
     const named = c.describeAction({ type: 'browser', backend: 'app', op: 'click', target_kind: 'role', target_role: 'button', target_value: '검색' });
     assert(named.details.includes('버튼 "검색"'), named.details);

@@ -25,7 +25,7 @@ from tests import cu_fixtures as fx
 SCENARIOS = os.path.join(os.path.dirname(__file__), "fixtures", "cu_scenarios")
 WIN = {"id": 7, "app": "notepad.exe", "title": "보고서_초안_급여 - 메모장"}
 LOGIN = json.load(open(os.path.join(SCENARIOS, "01_login_then_search.json"), encoding="utf-8"))["steps"]
-NOTE = [{"turn": "메모장에 써 줘"}, {"shot": 1},
+NOTE = [{"turn": "메모장에 사용해 줘"}, {"shot": 1},
         {"click": [300, 200], "desc": "Click the text area"}, {"type": "안녕하세요", "desc": "Type the greeting"},
         {"key": "ctrl+s", "desc": "Save the file"}, {"shot": 2}]
 
@@ -149,25 +149,24 @@ def test_Codex_창좌표는_추정이면_검토필요_실측보정이면_그대�
     assert click["status"] == "review" and "창 안쪽 밖" in click["reasons"][0]
 
 
-def test_셸은_같은_셸이고_명령을_확인했을_때만_셸_단계(env):
+def test_명령은_내용을_확인했을_때만_같은_셸의_단계가_된다(env):
     ir = {"events": [
-        {"id": "a", "seq": 1, "class": "context", "kind": "shell", "shell": "powershell", "command": "Get-Date", "cwd": "C:\\w"},
-        {"id": "b", "seq": 2, "class": "context", "kind": "shell", "shell": "pwsh", "command": "Get-Date"},
+        {"id": "a", "seq": 1, "class": "context", "kind": "shell", "shell": "powershell", "command": "New-Item a", "cwd": "C:\\w"},
+        {"id": "b", "seq": 2, "class": "context", "kind": "shell", "shell": "pwsh", "command": "New-Item a"},
         {"id": "c", "seq": 3, "class": "context", "kind": "file", "tool": "Write"},
         {"id": "d", "seq": 4, "class": "context", "kind": "file", "tool": "Read", "readonly": True},
         {"id": "e", "seq": 5, "class": "action", "kind": "key.press", "chord": "enter"}], "frames": {}}
     r = tc.convert(ir)
     st = {row["event"]: row["status"] for row in r["actions"]}
-    assert st == {"a": "unresolved", "b": "unresolved", "c": "unresolved", "d": "removed", "e": "auto"}
+    assert st == {"a": "review", "b": "review", "c": "unresolved", "d": "removed", "e": "auto"}
+    assert not r["ready"]
     with pytest.raises(tc.TraceConversionError) as exc:
         tc.convert(ir, {"a": {"use": "shell", "command_sha": "틀린지문"}})
     assert exc.value.code == "command_changed"
-    with pytest.raises(tc.TraceConversionError):
-        tc.convert(ir, {"b": {"use": "shell", "command_sha": tc._digest("Get-Date")}})   # pwsh는 옮기지 않는다
-    ok = tc.convert(ir, {"a": {"use": "shell", "command_sha": tc._digest("Get-Date")}, "b": {"drop": True},
+    ok = tc.convert(ir, {"a": {"use": "shell", "command_sha": tc._digest("New-Item a")}, "b": {"drop": True},
                          "c": {"drop": True}})
     shell = next(s for s in ok["steps"] if s["do"] == "shell")
-    assert (shell["command"], shell["shell"], shell["working_dir"]) == ("Get-Date", "powershell", "C:\\w")
+    assert (shell["command"], shell["shell"], shell["working_dir"]) == ("New-Item a", "powershell", "C:\\w")
     assert ok["ready"]
 
 
@@ -175,7 +174,7 @@ def test_셸은_같은_셸이고_명령을_확인했을_때만_셸_단계(env):
 def test_여러_번_살펴본_신호는_참고만이고_설명_낱말은_디버그에만_남는다(env):
     # J1(여러 번 살펴봄)은 대부분 탐색·확인이라 막지 않는다. J3(설명에 'Select')는 근거가 약해 화면에 보이지 않는다.
     # 원하면 AI 판단은 여전히 고를 수 있다.
-    steps = [{"turn": "주문 고르기"}, {"shot": 1}, {"shot": 1}, {"shot": 1},
+    steps = [{"turn": "주문 선택"}, {"shot": 1}, {"shot": 1}, {"shot": 1},
              {"click": [400, 300], "desc": "Select the newest order"}, {"shot": 2}]
     rid, select = env.first(env.claude("j1", steps)[0])
     view = env.lib.review(rid, select)
@@ -242,7 +241,7 @@ def test_새_파일로_저장하면_Script_v2_보통_문장이고_근거는_없�
     (rid, out), _b = env.codex("n1", NOTE)
     select = {"task_id": out["tasks"][0]["id"]}
     env.decide_all(rid, select)
-    made = env.lib.review_build(rid, select, "메모 쓰기", env.store)
+    made = env.lib.review_build(rid, select, "메모 사용", env.store)
     saved = tc.save(made["conversion"], made["name"], env.store, preview_token=made["preview"]["preview_token"],
                     session_dir=os.path.join(env.root, "imports"))
     text = open(os.path.join(env.store.saves_dir, saved["id"]), encoding="utf-8").read()
@@ -266,8 +265,8 @@ def test_창_제목은_저장_전에_고칠_수_있다(env):
 
 # ---------------------------------------------------------------- 7. 열린 매크로에 합치기
 def _state():
-    return {"actions": {"a1": {"id": "a1", "name": "메모 쓰기", "type": "single", "coords": [[1, 1]]}},
-            "action_order": ["a1"], "cycles": [{"name": "메모 쓰기", "actions": [{"action_id": "a1"}]}],
+    return {"actions": {"a1": {"id": "a1", "name": "메모 사용", "type": "single", "coords": [[1, 1]]}},
+            "action_order": ["a1"], "cycles": [{"name": "메모 사용", "actions": [{"action_id": "a1"}]}],
             "conditions": [], "variables": {}, "variable_initial": {}, "inputs": [],
             "global_sequence": [{"type": "cycle", "cycle_index": 0}]}
 
@@ -276,9 +275,9 @@ def test_합치기는_이름겹침을_피하고_순서는_고를_때만_바꾼�
     (rid, out), _b = env.claude("m1", NOTE)
     select = {"task_id": out["tasks"][0]["id"]}
     env.decide_all(rid, select)
-    made = env.lib.review_build(rid, select, "메모 쓰기", env.store)
-    new, created = fragment.merge(_state(), made["data"], cycle_name="메모 쓰기")
-    assert created["cycles"] == ["메모 쓰기 (2)"]
+    made = env.lib.review_build(rid, select, "메모 사용", env.store)
+    new, created = fragment.merge(_state(), made["data"], cycle_name="메모 사용")
+    assert created["cycles"] == ["메모 사용 (2)"]
     assert new["global_sequence"] == _state()["global_sequence"]          # 순서는 그대로
     assert set(new["actions"]) - {"a1"} and all(a.startswith("cu_action_") for a in set(new["actions"]) - {"a1"})
     cycle = new["cycles"][1]
@@ -375,7 +374,7 @@ def test_리허설은_저장_전_데이터를_dry_run으로만_돌리고_실제_
     data = SimpleWorkflowCompiler(env.store.assets_dir).compile("리허설", [
         {"do": "click", "at": [5, 5]},
         {"do": "shell", "command": "Remove-Item C:\없는폴더 -Recurse"},
-        {"do": "type", "text": "보내기"}, {"do": "key", "key": "enter"}])["data"]
+        {"do": "type", "text": "전송"}, {"do": "key", "key": "enter"}])["data"]
     data["hide_overlay"] = True
     runtime = AgentRuntime(env.root, os.path.join(env.root, "assets"))
     current = MacroEngine()
@@ -442,7 +441,7 @@ def test_만든_매크로의_실행_객체_이름에_AI_동작_설명이_없다(
     (rid, out), _b = env.claude("nm1", NOTE)
     select = {"task_id": out["tasks"][0]["id"]}
     env.decide_all(rid, select)
-    made = env.lib.review_build(rid, select, "메모 쓰기", env.store)
+    made = env.lib.review_build(rid, select, "메모 사용", env.store)
     saved = tc.save(made["conversion"], made["name"], env.store, preview_token=made["preview"]["preview_token"],
                     session_dir=os.path.join(env.root, "imports"))
     text = open(os.path.join(env.store.saves_dir, saved["id"]), encoding="utf-8").read()

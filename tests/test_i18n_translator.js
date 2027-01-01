@@ -27,7 +27,7 @@ for (const [ko, english] of Object.entries(en.text)) {
 }
 for (const [source, to] of [...en.patterns, ...en.parts]) {
     assert.doesNotThrow(() => new RegExp(source), `정규식이 틀렸습니다: ${source}`);
-    assert(!/[가-힣]/.test(to), `바꿀 글에 한글이 남았습니다: ${source} → ${to}`);
+    assert(!/[가-힣]/.test(to), `변경할 글에 한글이 남았습니다: ${source} → ${to}`);
 }
 for (const [source] of en.patterns) assert(source.startsWith('^') && source.endsWith('$'), `patterns는 글 통째(^…$)여야 합니다: ${source}`);
 
@@ -43,9 +43,9 @@ assert.strictEqual(tr.translateText('22시 52분 23초'), '22:52:23');
 // 4) 엔진이 만든 리허설 줄: 고정 조각만 바뀌고 사용자가 지은 이름('새 탭 열기')은 남는다.
 assert.strictEqual(tr.translateText('⌨️ 키보드 입력: ctrl+n — 새 탭 열기 · ⏱ 뒤에 0.7초 대기'),
     '⌨️ Key press: ctrl+n — 새 탭 열기 · ⏱ then wait 0.7 s');
-assert.strictEqual(tr.translateText('▶️ 프로그램 실행: notepad.exe → 새 창이 뜰 때까지 최대 10초 기다림'),
+assert.strictEqual(tr.translateText('▶️ 프로그램 실행: notepad.exe → 새 창이 표시될 때까지 최대 10초 대기'),
     '▶️ Launch program: notepad.exe → wait up to 10 s for a new window');
-assert.strictEqual(tr.translateText('🪟 창 닫기: 지금 맨 앞 창 (리허설에서는 닫지 않습니다)'),
+assert.strictEqual(tr.translateText('🪟 창 닫기: 현재 맨 앞 창 (리허설에서는 닫지 않습니다)'),
     '🪟 Close window: the current front window (not closed in rehearsal)');
 // 바꾼 결과를 다시 넣어도 더 바뀌지 않는다(화면 감시가 자기 결과를 또 고치다 멈추지 않는 일이 없게).
 const once = tr.translateText('⌨️ 키보드 입력: ctrl+n — 새 탭 열기 · ⏱ 뒤에 0.7초 대기');
@@ -64,6 +64,30 @@ assert(/id="ui-language-row" style="display: none;"/.test(html), '🌐 화면 �
 const mainJs = fs.readFileSync(path.join(ROOT, 'frontend', 'main.js'), 'utf8');
 assert(mainJs.includes("this.uiLanguageChoosable = res.ui_language_choosable === true;"), '서버의 ui_language_choosable을 읽지 않습니다.');
 assert(mainJs.includes("(this.uiLanguageChoosable || st.ui_language === 'en') ? '' : 'none'"),
-    '이미 English로 둔 사람이 한국어로 돌아올 칸이 없습니다.');
+    '이미 English로 둔 사용자가 한국어로 돌아올 칸이 없습니다.');
+
+// 7) 여러 틀이 맞으면 한국어가 가장 덜 남는 것을 쓴다 - '조건 (…)' 같은 넓은 틀이 먼저 적혀 있어도 반만 옮기지 않는다(2026-12-31).
+{
+    const two = window.ornelI18n.makeTranslator({ patterns: [
+        ['^조건 (.*)$', 'Condition $1'], ['^조건 이름이 중복되었습니다: "(.*)"$', 'Duplicate condition name: "$1"'],
+        ['^(.*) 이름이 (.*)$', '$1 name $2']] });
+    assert.strictEqual(two.translateText('조건 이름이 중복되었습니다: "출근"'), 'Duplicate condition name: "출근"');
+    assert.strictEqual(two.translateText('조건 출근'), 'Condition 출근');
+    for (const name of ['en_screen.js', 'en_code.js', 'en_engine.js']) {
+        vm.runInContext(fs.readFileSync(path.join(ROOT, 'frontend', 'i18n', name), 'utf8'), context);
+    }
+    const full = window.ornelI18n.makeTranslator(window.ORNEL_I18N.en);
+    for (const [ko, english] of [
+        ['조건 이름이 중복되었습니다: "출근"', 'Duplicate condition name: "출근"'],
+        ['액션 11개를 모두 삭제했습니다', 'Deleted all 11 actions'],
+        ["▶️ 프로그램 실행: 출근.exe", '▶️ Launch program: 출근.exe'],
+        ['되돌린 것을 다시 실행합니다 (Ctrl+Y)', 'Redoes what you undid (Ctrl+Y)'],
+    ]) assert.strictEqual(full.translateText(ko), english);
+    // 영어 화면의 소요 시간 설명 - 빠진 까닭도 영어로, 사용자가 지은 이름은 그대로
+    const page = vm.createContext({ window: null, module: undefined, UI_LOCALE: 'en-US', t: s => full.translateText(s) ?? s });
+    vm.runInContext('globalThis.window = globalThis;' + fs.readFileSync(path.join(ROOT, 'frontend', 'action_time.js'), 'utf8'), page);
+    const said = page.ActionTime.why({ lo: 1, hi: 1, open: ['조건을 기다리는 시간', '목록의 항목 수에 따른 반복', '‘저장’'] }, 'cycle');
+    assert(said.includes('time waiting for a condition, repeats for each item in a list, ‘저장’.'), said);
+}
 
 console.log('i18n translator ok');

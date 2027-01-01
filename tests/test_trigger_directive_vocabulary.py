@@ -79,7 +79,7 @@ def test_모르는_값은_조용히_넘어가지_않는다():
         e = _엔진()
         e._apply_trigger_directive({}, 값)
         안내 = [m for m in e.말한것 if "알 수 없어" in m]
-        assert 안내, "%r 을(를) 조용히 넘겼습니다" % (값,)
+        assert 안내, "%r 을(를) 알림 없이 넘겼습니다" % (값,)
         assert "계속 진행" in 안내[0], "무엇을 하는지 안 알려줍니다: %s" % 안내[0]
 
 
@@ -89,7 +89,7 @@ def test_쓸_수_있는_값을_같이_알려준다():
     e._apply_trigger_directive({}, "halt")
     안내 = [m for m in e.말한것 if "알 수 없어" in m][0]
     for 동작 in ("stop", "restart", "resume"):
-        assert 동작 in 안내, "쓸 수 있는 값에 %s가 없습니다: %s" % (동작, 안내)
+        assert 동작 in 안내, "사용할 수 있는 값에 %s가 없습니다: %s" % (동작, 안내)
 
 
 def test_아는_값은_말없이_제_일을_한다():

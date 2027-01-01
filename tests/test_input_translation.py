@@ -372,7 +372,7 @@ def test_흔들기를_켜면_좌표가_5픽셀_안에서만_흔들린다():
         _, kwargs = mouse.only("click")[0]
         assert abs(kwargs["x"] - 300) <= 5 and abs(kwargs["y"] - 300) <= 5, kwargs
         seen.add((kwargs["x"], kwargs["y"]))
-    assert len(seen) > 1, "흔들기를 켰는데 좌표가 한 자리에 고정돼 있다"
+    assert len(seen) > 1, "흔들기를 켰는데 좌표가 한 위치에 고정돼 있다"
 
 
 # ── 배경 입력 ─────────────────────────────────────────────────────────────────
@@ -400,7 +400,7 @@ def test_배경입력인데_창이_없으면_실제_커서로_대신_누르지_�
         return                      # 예외로 멈추는 것도 정답이다
     assert mouse.calls == [], f"실제 커서로 눌러버렸다: {mouse.calls}"
     assert window.calls == [], window.calls
-    assert engine.is_running is False, "멈추지도 않고 그냥 지나갔다"
+    assert engine.is_running is False, "정지하지도 않고 지나갔다"
 
 
 # ── 창 기준(상대) 좌표 ────────────────────────────────────────────────────────
@@ -459,7 +459,7 @@ def test_배경입력_키는_보조키를_따로_넘긴다():
     _, key_board, window, _ = _run(
         {"type": "key_down", "key": "c", "modifiers": ["ctrl"], "input_mode": "background"},
         engine=engine)
-    assert key_board.calls == [], f"배경 입력인데 실제 키보드로 보냈다: {key_board.calls}"
+    assert key_board.calls == [], f"배경 입력인데 실제 키보드로 전송했다: {key_board.calls}"
     args, _ = window.only("send_background_key")[0]
     assert args[0] == 77 and args[1] == "c" and list(args[2]) == ["ctrl"], args
 
@@ -504,7 +504,7 @@ def test_실행이_멈추면_반복_도중에도_더_누르지_않는다():
                                         "loop_mode": "count", "loop_count": 50})
     finally:
         macro_core.pyautogui = saved
-    assert len(stopper.only("click")) == 2, f"멈춘 뒤에도 눌렀다: {len(stopper.only('click'))}번"
+    assert len(stopper.only("click")) == 2, f"정지한 뒤에도 눌렀다: {len(stopper.only('click'))}번"
 
 
 # ── 리허설 ────────────────────────────────────────────────────────────────────

@@ -37,18 +37,18 @@ def test_없는_변수를_읽으면_알려준다():
         global_sequence=[{"type": "cycle", "cycle_index": 0}])
     hits = _warnings(state, "없는변수")
     # '0으로 취급'은 옛말 - 지금은 값을 넣는 단계는 멈추고 조건은 늘 '아님'(2026-11-11 처음 쓰는 사람 시험 4차)
-    assert hits and "늘 '아님'" in hits[0] and "0으로" not in hits[0], hits
+    assert hits and "항상 '아님'" in hits[0] and "0으로" not in hits[0], hits
 
 
 def test_만들어만_두고_안_쓰는_변수를_알려준다():
     state = _state(variables={"안쓰는변수": 0})
-    assert _warnings(state, "안쓰는변수"), "안 쓰는 변수를 못 잡았다"
+    assert _warnings(state, "안쓰는변수"), "사용하지 않는 변수를 못 잡았다"
 
 
 def test_담기_액션이_채우는_변수는_안_쓴다고_하지_않는다():
     """capture_value가 값을 넣는 변수는 '쓰이는' 변수다."""
     state = _state(
-        actions={"a1": {"type": "capture_value", "name": "담기",
+        actions={"a1": {"type": "capture_value", "name": "저장",
                         "source": "clipboard", "var_name": "값"}},
         action_order=["a1"],
         cycles=[{"index": 0, "name": "c", "loop_mode": "once",
@@ -108,7 +108,7 @@ def test_반복_안에서_화면_전체를_읽으면_알려준다():
     state = _repeating(
         action={"type": "capture_value", "name": "화면읽기",
                 "source": "screen_text", "var_name": "글"},
-        condition={"name": "글자조건", "cond_type": "text", "texts": ["확인"]})
+        condition={"name": "텍스트조건", "cond_type": "text", "texts": ["확인"]})
     hits = _warnings(state, "빨라집니다")
     assert len(hits) == 2, hits
 
@@ -118,7 +118,7 @@ def test_한_번만_도는_곳은_성능_경고를_하지_않는다():
     state = _repeating(
         action={"type": "capture_value", "name": "화면읽기",
                 "source": "screen_text", "var_name": "글"},
-        condition={"name": "글자조건", "cond_type": "text", "texts": ["확인"]},
+        condition={"name": "텍스트조건", "cond_type": "text", "texts": ["확인"]},
         loop_mode="once")
     assert not _warnings(state, "빨라집니다"), _warnings(state, "빨라집니다")
 
@@ -127,7 +127,7 @@ def test_영역을_정해두면_성능_경고를_하지_않는다():
     state = _repeating(
         action={"type": "capture_value", "name": "화면읽기", "source": "screen_text",
                 "var_name": "글", "search_regions": [[0, 0, 100, 50]]},
-        condition={"name": "글자조건", "cond_type": "text", "texts": ["확인"],
+        condition={"name": "텍스트조건", "cond_type": "text", "texts": ["확인"],
                    "search_regions": [[0, 0, 100, 50]]})
     assert not _warnings(state, "빨라집니다"), _warnings(state, "빨라집니다")
 

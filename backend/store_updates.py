@@ -99,7 +99,7 @@ class StoreUpdater:
             self.pending = 0
         if self.log:
             try:
-                self.log(f"⬇️ 새 판을 받습니다({self.last_result}). 설치되면 RUNNIVE가 잠깐 닫혔다 다시 켜집니다.")
+                self.log(f"⬇️ 새 버전을 받습니다({self.last_result}). 설치하는 동안 RUNNIVE가 종료된 뒤 다시 시작됩니다.")
             except Exception:
                 pass
         return "installing"

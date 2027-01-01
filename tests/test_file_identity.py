@@ -75,7 +75,7 @@ def test_ams_이름도_같은_이름_검사가_찾는다(srv):
 def test_다른_매크로를_열면_앞_매크로의_실패_카드를_내린다(srv):
     """3차 점검 D11: 실패 카드가 남아 방금 연 매크로가 실패한 것처럼 보였고, 🩹는 새 파일 이름으로 찾았다."""
     assert _post(srv, "/api/engine/load", {"filename": "A.json"})["status"] == "loaded"
-    srv.engine.last_failure = {"macro_name": "A", "why": "창을 못 찾음", "outcome": "매크로 정지"}
+    srv.engine.last_failure = {"macro_name": "A", "why": "창을 찾지 못함", "outcome": "매크로 정지"}
     assert _post(srv, "/api/engine/load", {"filename": "A.json"})["status"] == "loaded"
     assert srv.engine.last_failure is not None              # 같은 매크로를 다시 열면 그대로
     assert _post(srv, "/api/engine/load", {"filename": "B.json"})["status"] == "loaded"

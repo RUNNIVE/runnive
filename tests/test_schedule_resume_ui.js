@@ -93,8 +93,8 @@ const c = Object.create(context.ApiClient.prototype);
     assert.deepStrictEqual(posts.at(-1), ['schedule/resume/cancel']);
 
     // 도움말·설정 설명이 새 길을 말한다
-    assert(html.includes('<b><span class="ui-icon ui-icon-repeat" aria-hidden="true"></span> 재부팅돼도 이어서</b>를 켜면'), '도구 도움말');
-    assert(html.includes('켜 둔 예약 하나만 1분 알린 뒤'), '문제 해결 도움말');
+    assert(html.includes('<b>재부팅돼도 이어서</b>를 켜면'), '도구 도움말');
+    assert(html.includes('켠 예약 하나는 자동으로 다시 시작합니다'), '문제 해결 도움말');
 
     console.log('schedule resume ui tests passed');
 })().catch(e => { console.error(e); process.exit(1); });

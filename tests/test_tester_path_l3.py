@@ -39,5 +39,5 @@ def test_답이_섞이면_제안하지_않는다():
 def test_확인_창과_도움말():
     js = open(os.path.join(ROOT, "frontend", "main.js"), encoding="utf-8").read()
     html = open(os.path.join(ROOT, "frontend", "index.html"), encoding="utf-8").read()
-    assert "판단하는 대상(메모·주문 등)이 실행마다 바뀐다면 우연히 같은 답이 이어진 것일 수 있습니다." in js
-    assert "판단하는 대상이 실행마다 바뀌면 굳히지 마세요." in html
+    assert "판단하는 대상(메모·주문 등)이 실행마다 변경된다면 우연히 같은 답이 이어진 것일 수 있습니다." in js
+    assert "판단하는 대상이 실행마다 변경되면 고정하지 마세요." in html

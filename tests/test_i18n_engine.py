@@ -38,8 +38,8 @@ def test_엔진과_서버가_보내는_한국어는_영어_사전에_있다():
     with open(os.path.join(ROOT, 'tests', 'i18n_engine_allow.json'), encoding='utf-8') as handle:
         allowed = set(json.load(handle)['keys'])
     missing = [e for e in _uncovered() if e['key'] not in allowed]
-    assert not missing, (f'영어 사전(frontend/i18n/en_engine.js)에 없는 엔진·서버 글 {len(missing)}곳 - 영어를 넣거나, 화면에 '
-                         f'뜨지 않는 글이면 tests/i18n_engine_allow.json에 넣으세요:\n'
+    assert not missing, (f'영어 사전(frontend/i18n/en_engine.js)에 없는 엔진·서버 글 {len(missing)}곳 - 영어를 추가하거나, 화면에 '
+                         f'표시되지 않는 글이면 tests/i18n_engine_allow.json에 추가하세요:\n'
                          + '\n'.join(f"{e['where']} [{e['kind']}] {e['key']!r}" for e in missing[:30]))
 
 
@@ -47,7 +47,7 @@ def test_글_뽑기는_fstring_자리를_번호로_바꾸고_로그는_뺀다():
     src = ('def f(name, n):\n'
            '    """독스트링은 화면 글이 아니다"""\n'
            '    logger.info(f"로그 {name}")\n'
-           '    if text == "찾는 낱말":\n'
+           '    if text == "찾는 단어":\n'
            '        pass\n'
            '    raise ValueError(f"\'{name}\' 창을 {n}초 안에 찾지 못했습니다")\n')
     found = pylits.scan(src)
@@ -62,7 +62,7 @@ def test_여러_줄_알림은_줄바꿈을_지키며_옮겨진다():
             "require(R + '/frontend/i18n.js');"
             "const tr = window.ornelI18n.makeTranslator(window.ORNEL_I18N.en);"
             "console.log(JSON.stringify(tr.translateText(process.argv[2])));")
-    text = "⚠️ '인사' 실행이 실패로 멈췄습니다 (시작 후 2분)\n액션: 클릭\n이유: x"
+    text = "⚠️ '인사' 실행이 실패로 정지했습니다 (시작 후 2분)\n액션: 클릭\n이유: x"
     out = subprocess.run(['node', '-e', code, ROOT, text], capture_output=True, text=True, encoding='utf-8',
                          stdin=subprocess.DEVNULL)
     assert out.returncode == 0, out.stderr

@@ -46,7 +46,7 @@ PROPOSAL_TTL_SECONDS = 1800.0
 # 게다가 이 값들은 사용자의 실패 분석 파일과 사람용 HTML에도 그대로 적힌다(실측 2.6MB).
 MAX_REASON_CHARS = 2000
 MAX_FIELD_CHARS = 500          # target / before / after
-MAX_PATCH_CHARS = 100_000      # 워크플로 스크립트 한 편보다 넉넉하다
+MAX_PATCH_CHARS = 100_000      # 매크로 스크립트 한 편보다 넉넉하다
 
 # 한 실패의 수리 이력 줄 수. 제안-취소를 되풀이하면 failure.json이 계속 커진다.
 MAX_HISTORY = 50
@@ -175,7 +175,7 @@ class RepairStore:
     def context_for(self, failure_id: str, detail: str = "brief") -> Dict[str, Any]:
         """수리에 필요한 자료. detail="brief"가 기본이다.
 
-        전체 워크플로와 전체 로그를 무조건 넘기지 않는다. 실패한 액션과 그 앞뒤,
+        전체 매크로와 전체 로그를 무조건 넘기지 않는다. 실패한 액션과 그 앞뒤,
         진단 수치, 대상 이미지 파일 경로만 준다. 부족하면 에이전트가 detail="full"로
         다시 부르거나 get_workflow_source로 필요한 부분만 더 읽으면 된다."""
         payload = self._find(failure_id)
@@ -250,16 +250,16 @@ class RepairStore:
         self._find(failure_id)          # 없는 실패에 대한 수정안은 받지 않는다
         resolved_workflow_id = str(workflow_id or "").strip()
         if not resolved_workflow_id:
-            raise RepairError("workflow_required", "수정할 워크플로를 지정해야 합니다.")
+            raise RepairError("workflow_required", "수정할 매크로를 지정해야 합니다.")
         resolved_fingerprint = str(expected_fingerprint or "").strip()
         if not resolved_fingerprint:
             raise RepairError(
-                "fingerprint_required", "수정안을 만들 때 읽은 워크플로 지문이 필요합니다.")
+                "fingerprint_required", "수정안을 만들 때 읽은 매크로 지문이 필요합니다.")
         if not str(patch or "").strip():
             raise RepairError("empty_patch", "수정안 내용이 비어 있습니다.")
         if not str(reason or "").strip():
             raise RepairError("reason_required",
-                              "무엇을 왜 고치는지 적어야 사람이 판단할 수 있습니다.")
+                              "무엇을 왜 수정하는지 입력해야 사용자가 판단할 수 있습니다.")
         for 칸이름, 값, 상한 in (("patch", patch, MAX_PATCH_CHARS),
                                 ("reason", reason, MAX_REASON_CHARS),
                                 ("target", target, MAX_FIELD_CHARS),
@@ -272,12 +272,12 @@ class RepairStore:
                 raise RepairError(
                     "field_too_long",
                     f"{칸이름}이(가) 너무 깁니다({길이:,}자, 한도 {상한:,}자). "
-                    f"사람이 읽고 판단할 수 있는 길이로 줄여서 다시 내세요.")
+                    f"사용자가 읽고 판단할 수 있는 길이로 줄여서 다시 제출하세요.")
         with self._lock:
             self._expire_unlocked()
             if len(self._pending) >= MAX_PENDING:
                 raise RepairError("too_many_pending",
-                                  "사람이 답하지 않은 수정안이 이미 많습니다.", 429)
+                                  "사용자가 답하지 않은 수정안이 이미 많습니다.", 429)
             proposal = {
                 "proposal_id": uuid.uuid4().hex,
                 "failure_id": failure_id,

@@ -50,7 +50,7 @@ def _state():
                    retry_max=3, retry_timeout=3, retry_timeout_unit="s", retry_expect="appear",
                    retry_on_fail="continue"),
         "a3": _act("a3", "검색창 클릭", [[300, 80]], coord_space="relative"),
-        "a4": _act("a4", "담기 클릭", [[900, 700]]),
+        "a4": _act("a4", "저장 클릭", [[900, 700]]),
         "a5": _act("a5", "녹화만 해 둔 액션", [[10, 10]]),
     }
     trig = lambda ci, **kw: dict({"type": "trigger", "cond_index": ci, "timeout": 10, "timeout_unit": "s",
@@ -289,14 +289,14 @@ def test_보존_데이터에_대상_칸이_없고_줄도_말하지_않으면_비
 def test_쓰이지_않은_옵션은_경고된다(line):
     w = []
     _parse(f'cycle "c":\n{line}\n', w)
-    assert any("쓰이지 않은 옵션" in x for x in w), w
+    assert any("사용되지 않은 옵션" in x for x in w), w
 
 
 def test_머리줄의_쓰이지_않은_옵션도_경고된다():
     w = []
     _parse('cycle "c" repeat 3 forever:\n    click "b" at (1, 1)\n'
            'sequence repeat 2 quickly:\n    run cycle "c"\n', w)
-    assert len([x for x in w if "쓰이지 않은 옵션" in x]) == 2, w
+    assert len([x for x in w if "사용되지 않은 옵션" in x]) == 2, w
 
 
 @pytest.mark.parametrize("text, message", [
@@ -375,7 +375,7 @@ def _dup_state():
     state = _state()
     state["conditions"].append(dict(state["conditions"][1]))             # 조건 이름 겹침(앱에서 흔함)
     state["cycles"][2]["name"] = "상품 검색"                               # 사이클 이름 겹침(옛 파일)
-    state["actions"]["a5"]["name"] = "담기 클릭"                            # 액션 이름 겹침(외부 데이터)
+    state["actions"]["a5"]["name"] = "저장 클릭"                            # 액션 이름 겹침(외부 데이터)
     state["cycles"][2]["actions"] = [_step("a5")]
     state["global_sequence"].append(
         {"type": "trigger", "condition_index": 2, "is_background": True, "target_type": "action",
@@ -390,7 +390,7 @@ def test_겹친_이름은_구분용_이름으로_적고_원래_이름과_참조�
     back = _load(_parse(text))
     assert [c["name"] for c in back["cycles"]] == [c["name"] for c in base["cycles"]]
     assert [c["name"] for c in back["conditions"]] == [c["name"] for c in base["conditions"]]
-    assert back["actions"]["a5"]["name"] == "담기 클릭" and back["actions"]["a4"]["name"] == "담기 클릭"
+    assert back["actions"]["a5"]["name"] == "저장 클릭" and back["actions"]["a4"]["name"] == "저장 클릭"
     # 두 액션이 하나로 합쳐지지 않았다 - 각 자리가 원래 액션을 가리킨다
     assert back["cycles"][2]["actions"][0]["action_id"] == "a5"
     assert back["actions"]["a5"]["coords"] == [[10, 10]] and back["actions"]["a4"]["coords"] == [[900, 700]]
@@ -405,7 +405,7 @@ def test_보존_데이터가_없는_글도_겹친_이름_때문에_열리지_않
 
 def test_부분_수정에서_구분용_이름은_그_대상을_가리키고_원래_이름을_지킨다():
     base = _load(_dup_state())
-    out = sf.patch_script('cycle "상품 검색 (2)":\n    click "담기 클릭 (2)" at (5, 6)\n'
+    out = sf.patch_script('cycle "상품 검색 (2)":\n    click "저장 클릭 (2)" at (5, 6)\n'
                           'condition "오류 표시 (2)" variable 오류 == 2\n', base, assets_dir=ASSETS)
     assert [c["name"] for c in out["cycles"]] == ["로그인", "상품 검색", "상품 검색"]
     assert out["cycles"][2]["actions"][0]["action_id"] == "a5"
@@ -422,7 +422,7 @@ def test_잘린_보존_데이터는_줄과_되살리는_방법을_말한다():
     with pytest.raises(sf.ScriptParseError) as e:
         _parse(broken)
     assert e.value.line_no == line_no
-    assert "손상" in e.value.raw_message and "preserve=" in e.value.raw_message and "지우면" in e.value.raw_message
+    assert "손상" in e.value.raw_message and "preserve=" in e.value.raw_message and "삭제하면" in e.value.raw_message
 
 
 def test_다른_종류_줄의_보존_데이터가_섞이면_알린다():
@@ -438,7 +438,7 @@ def test_다른_종류_줄의_보존_데이터가_섞이면_알린다():
 def test_내용_그_자체인_data와_tasks가_손상되면_지울_수_없다고_말한다():
     with pytest.raises(sf.ScriptParseError) as e:
         _parse('cycle "c":\n    raw_action "복합" type=multi data=eyJjb29yZHMi\n')
-    assert "지울 수 없습니다" in e.value.raw_message and e.value.line_no == 2
+    assert "삭제할 수 없습니다" in e.value.raw_message and e.value.line_no == 2
 
 
 def test_보존_데이터를_통째로_지우면_보이는_값으로_읽는다():
@@ -447,8 +447,8 @@ def test_보존_데이터를_통째로_지우면_보이는_값으로_읽는다()
     assert _parse(stripped)["cycles"][0]["name"] == "로그인"
 
 
-# ---------------------------------------------------------------- 10. AI 워크플로 경로에 경고가 실린다
-def test_AI_워크플로_저장소의_검사_저장_조회_수정에_해석_경고가_실린다():
+# ---------------------------------------------------------------- 10. AI 매크로 경로에 경고가 실린다
+def test_AI_매크로_저장소의_검사_저장_조회_수정에_해석_경고가_실린다():
     from backend.agent_workflows import AgentWorkflowStore
     saves = tempfile.mkdtemp(prefix="ornel_f1_wf_")
     store = AgentWorkflowStore(saves, ASSETS)

@@ -83,7 +83,7 @@ function testLibraryFiltersAndSort() {
     let c = client(e);
     c.renderPoolActionList(s);
     assert.deepStrictEqual(rowsOf(e), ['a1', 'a2', 'a3', 'a4', 'a5', 'a6']);
-    assert(e['pool-action-list'].innerHTML.includes('drag-handle'), '내가 정한 순서에서는 끌어 옮길 수 있어야 합니다');
+    assert(e['pool-action-list'].innerHTML.includes('drag-handle'), '사용자 지정 순서에서는 끌어 이동할 수 있어야 합니다');
     assert.strictEqual((e['pool-action-list'].innerHTML.match(/class="btn-icon"/g) || []).length, 6 * 3,
         '줄마다 버튼은 🧪·➕·⋯ 셋만 보여야 합니다(나머지는 ⋯ 안)');
 
@@ -101,12 +101,12 @@ function testLibraryFiltersAndSort() {
         c.renderPoolActionList(s);
         assert.deepStrictEqual(rowsOf(e), want, JSON.stringify(values));
         assert(!e['pool-action-list'].innerHTML.includes('drag-handle'),
-            `${JSON.stringify(values)}: 거르거나 다르게 정렬한 채 끌면 엉뚱한 액션이 옮겨집니다`);
+            `${JSON.stringify(values)}: 거르거나 다르게 정렬한 채 끌면 잘못된 액션이 이동합니다`);
     }
     e = libraryElements({ sort: 'usage' });
     c = client(e);
     c.renderPoolActionList(s);
-    assert.strictEqual(rowsOf(e)[0], 'a1', '많이 쓰는 순');
+    assert.strictEqual(rowsOf(e)[0], 'a1', '많이 사용하는 순');
     assert.strictEqual(e['pool-filter-count'].textContent, '6개');
     e = libraryElements({ use: 'unused' });
     client(e).renderPoolActionList(s);
@@ -120,8 +120,16 @@ function testLibraryShowsWhereUsedAndFailures() {
     c._lastFailure = { cycle_index: 2, action_index: 1 };           // 사이클 '정리'의 두 번째 스텝 = a4
     c.renderPoolActionList(s);
     const row = aid => e['pool-action-list'].innerHTML.split('data-aid=').find(part => part.startsWith(`"${aid}"`));
-    assert(row('a1').includes('+1'), '쓰는 사이클이 셋 이상이면 둘만 보이고 +N');
-    assert(row('a1').includes('goToActionUsage(&quot;a1&quot;, 0)'), '사용처 칩을 누르면 그 사이클로 가야 합니다');
+    assert(/data-tip-uses="a1">여러 사이클<\/button>에서 사용함/.test(row('a1')), '둘 이상이면 이름 목록을 여는 여러 사이클');
+    assert(/class="use-chip".*goToActionUsage\(&quot;a4&quot;, 2\)/.test(row('a4')), '하나면 사이클 이름을 누르면 그 사이클로 가야 합니다');
+    c.appState = s;
+    const tip = c.actionUsageTip('a1');
+    assert.strictEqual(tip.items.length, 3);
+    const went = [];
+    c.goToActionUsage = (aid, ci) => went.push([aid, ci]);
+    tip.items.forEach(item => item.go());
+    assert.strictEqual(JSON.stringify(went.map(x => x[0])), '["a1","a1","a1"]');
+    assert.strictEqual(new Set(went.map(x => x[1])).size, 3, '이름마다 자기 사이클로 간다');
     assert(row('a5').includes('미사용'));
     assert(row('a4').includes('최근 실패'), '마지막 실행이 실패한 액션의 액션을 표시해야 합니다');
     assert(!row('a1').includes('최근 실패'));
@@ -135,9 +143,9 @@ async function testDeleteShowsImpact() {
     await c.deleteAction('a1');
     assert(msg.includes('사이클 3개에서 4곳이 함께 빠집니다'), msg);
     assert(msg.includes('[수집] 검색'));
-    assert.strictEqual(c.posts.length, 0, '취소했는데 지웠습니다');
+    assert.strictEqual(c.posts.length, 0, '취소했는데 삭제했습니다');
     await c.deleteAction('a5');
-    assert(msg.includes('어느 사이클에서도 쓰지 않는 액션'));
+    assert(msg.includes('어느 사이클에서도 사용하지 않는 액션'));
 }
 
 function navElements(values = {}) {
@@ -155,7 +163,7 @@ function testCycleNavigator() {
     const out = e['cycle-nav-list'].innerHTML;
     assert((out.match(/cnav-group-head/g) || []).length === 3, '[로그인]·[수집]·묶음 없음 세 묶음');
     assert(/data-ci="1"[\s\S]*?is-current|is-current[\s\S]*?data-ci="1"/.test(out.slice(out.indexOf('cnav-row'))) || out.includes('is-current"\n'),
-        '고른 사이클이 표시돼야 합니다');
+        '선택한 사이클이 표시돼야 합니다');
     assert(out.includes('aria-selected="true" data-ci="1"'));
     const unplacedRow = out.slice(out.indexOf('data-ci="2"'));
     assert(/^[^]*?cnav-unplaced">미배치<\/span><button[^>]*class="cnav-place"[^>]*addGlobalCycle\(2\)[^>]*>➕ 추가<\/button>/.test(unplacedRow)
@@ -183,27 +191,27 @@ async function testBulkStepsAreOneReplace() {
     c.appState = s;
     c._cycleSel = new Set([0, 1]);
     await c.bulkCycleSteps('off');
-    assert.strictEqual(c.posts.length, 1, '한꺼번에 바꾸기는 요청 한 번(= 되돌리기 한 번)이어야 합니다');
+    assert.strictEqual(c.posts.length, 1, '일괄 변경은 요청 한 번(= 실행 취소 한 번)이어야 합니다');
     assert.strictEqual(c.posts[0].p, 'cycle/steps/replace');
     const sent = c.posts[0].b.steps;
     assert.strictEqual(sent[0].enabled, false);
     assert.strictEqual(sent[1].enabled, false, '트리거도 끌 수 있습니다');
-    assert.strictEqual(sent[2], 'a2', '고르지 않은 액션은 그대로');
-    assert.strictEqual(s.cycles[0].actions[0].enabled, undefined, '보내기 전에 화면의 상태를 바꾸면 안 됩니다');
+    assert.strictEqual(sent[2], 'a2', '선택하지 않은 액션은 그대로');
+    assert.strictEqual(s.cycles[0].actions[0].enabled, undefined, '전송하기 전에 화면의 상태를 변경하면 안 됩니다');
 
     c.posts.length = 0;
     c.appState = state();
     c.appState.cycles[0].actions[0].enabled = false;
     c._cycleSel = new Set([0]);
     await c.bulkCycleSteps('on');
-    assert(!('enabled' in c.posts[0].b.steps[0]), '켜면 필드를 지웁니다(옛 파일과 같은 모양)');
+    assert(!('enabled' in c.posts[0].b.steps[0]), '켜면 필드를 삭제합니다(옛 파일과 같은 형식)');
 
     c.posts.length = 0;
     c._cycleSel = new Set([1, 3]);
     let asked = 0;
     c.confirmDialog = async () => { asked += 1; return true; };
     await c.bulkCycleSteps('remove');
-    assert.strictEqual(asked, 1, '빼기 전에 묻습니다');
+    assert.strictEqual(asked, 1, '제외하기 전에 확인합니다');
     assert.deepStrictEqual(JSON.parse(JSON.stringify(c.posts[0].b.steps)), [{ action_id: 'a1', enabled: false }, 'a2']);
     assert.strictEqual(c._cycleSel.size, 0);
 }
@@ -221,7 +229,7 @@ function testUsageNoteIsCompact() {
     const note = body.prepended;
     assert(note.className.includes('is-shared'));
     assert(note.innerHTML.includes('40개 사이클에서 사용 중'), note.innerHTML);
-    assert(note.innerHTML.includes('모두에 반영'), '고치면 모두에 반영된다는 경고는 항상 보여야 합니다');
+    assert(note.innerHTML.includes('모두에 반영'), '수정하면 모두에 반영된다는 경고는 항상 보여야 합니다');
     assert(note.innerHTML.includes('외 37개'));
     assert(!/usage-note-names">[^<]*작업 4\b/.test(note.innerHTML), '기본 줄에는 대표 셋만');
     assert(/class="usage-note-all" hidden>/.test(note.innerHTML) && note.innerHTML.includes('<li>작업 40</li>'),
@@ -265,8 +273,8 @@ function testBulkBarHierarchy() {
     c._cycleSel = new Set([1, 2, 3]);
     c._renderBulkBar();
     assert(/class="bulk-count" role="status">3개 선택됨</.test(bar.innerHTML));
-    assert(/btn btn-ghost btn-sm bulk-remove"[^>]*>사이클에서 빼기</.test(bar.innerHTML), '빼기는 위험 색(버튼 무게는 켜기·끄기와 같게)');
-    assert(!/btn-secondary/.test(bar.innerHTML), '빼기만 튀어 보이던 버튼 무게를 없앱니다');
+    assert(/btn btn-ghost btn-sm bulk-remove"[^>]*>사이클에서 제외</.test(bar.innerHTML), '제외는 위험 색(버튼 무게는 켜기·끄기와 같게)');
+    assert(!/btn-secondary/.test(bar.innerHTML), '제외만 튀어 보이던 버튼 무게를 제거합니다');
     assert(/class="bulk-clear"[^>]*>선택 해제</.test(bar.innerHTML));
     assert.strictEqual(bar.classList.on, true);
     c._cycleSel = new Set();
@@ -302,9 +310,9 @@ function testNarrowNavCollapses() {
 
     c._navNarrowOpen = true;
     c.selectCycleFromNav(1, { keepNav: true });
-    assert(!nav.classList.set.has('is-collapsed'), '↑↓로 훑는 중에는 접지 않습니다');
+    assert(!nav.classList.set.has('is-collapsed'), '↑↓로 검색하는 중에는 접지 않습니다');
     c.selectCycleFromNav(2);
-    assert(nav.classList.set.has('is-collapsed'), '고르면 접혀 편집 칸이 바로 보여야 합니다');
+    assert(nav.classList.set.has('is-collapsed'), '선택하면 접혀 편집 칸이 바로 보여야 합니다');
     assert.strictEqual(e['cycle-nav-current'].textContent, '정리');
     assert.strictEqual(toggle.textContent, '사이클 변경 ▾');
     assert.strictEqual(toggle.attrs['aria-expanded'], 'false');
@@ -313,17 +321,17 @@ function testNarrowNavCollapses() {
 
     narrow = false;
     c.selectCycleFromNav(0);
-    assert(!nav.classList.set.has('is-collapsed'), '넓은 화면에서 고른다고 상태를 바꾸지 않습니다');
+    assert(!nav.classList.set.has('is-collapsed'), '넓은 화면에서 선택한다고 상태를 변경하지 않습니다');
     context.document.querySelector = () => null;
 }
 
 function testMarkupAndDisabledLook() {
     assert(html.includes('<option value="recent">최근 수정 (이번 세션)</option>'), '저장되지 않는 정보라는 걸 이름에 드러냅니다');
     assert(/id="cycle-nav-toggle"[^>]*aria-controls="cycle-nav-body"/.test(html) && html.includes('id="cycle-nav-body"'));
-    assert(html.includes('<h3 class="panel-title">액션 라이브러리</h3>'));
-    assert(!html.includes('id="action-summary-table"'), '라이브러리는 요약 표와 목록을 두 번 보여 주지 않습니다');
+    assert(html.includes('<h3 class="panel-title">액션 라이브러리 <span id="pool-filter-count"'));
+    assert(!html.includes('id="action-summary-table"'), '라이브러리는 요약 표와 목록을 두 번 표시하지 않습니다');
     assert(!html.includes('pool-unused-only'), '"미사용만" 체크는 사용처 필터로 합쳐졌습니다');
-    assert(/<select id="cycle-select"[^>]*hidden/.test(html), '현재 사이클은 목록에서 고르고, 드롭다운은 숨깁니다');
+    assert(/<select id="cycle-select"[^>]*hidden/.test(html), '현재 사이클은 목록에서 선택하고, 드롭다운은 숨깁니다');
     assert(html.includes('<span class="ui-icon ui-icon-add" aria-hidden="true"></span> 라이브러리에서 추가'));
     assert(/라이브러리에서 액션 추가/.test(html) && /복사본이 아니라 같은 액션을 가리키므로/.test(html));
     const style = source.slice(source.indexOf('    applyStepDisabledStyle(card, step) {'), source.indexOf('    stepOffBadge(step) {'));

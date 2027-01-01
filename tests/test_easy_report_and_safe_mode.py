@@ -62,7 +62,7 @@ def test_연달아_두_번_켜자마자_꺼졌으면_켤_때_묻는다(chooser):
     main_app._choose_safe_mode()
     assert asked == [] and os.environ.get("ORNEL_SAFE_MODE") is None     # 한 번은 강제 종료·정전일 수 있다
     main_app._choose_safe_mode()                                          # 앞의 두 번이 1분을 못 버텼다
-    assert len(asked) == 1 and "연달아" in asked[0] and "이번 한 번만" in asked[0]
+    assert len(asked) == 1 and "연속으로" in asked[0] and "이번 한 번만" in asked[0]
     assert os.environ.get("ORNEL_SAFE_MODE") == "1" and os.environ.get("ORNEL_SAFE_MODE_REASON") == "crash_loop"
 
 
@@ -193,7 +193,7 @@ def test_다운로드_폴더에_못_쓰면_예전_자리에_둔다(report, monke
 def test_긴_보고_글도_메일_본문은_짧게_자르되_끝의_물음은_남긴다():
     import backend.server as server
     text = "RUNNIVE 1.0 오류 보고\n" + "\n".join(f"- 오류 {i} " + "가" * 80 for i in range(60)) \
-        + "\n\n무엇을 하던 중이었는지 한두 줄 적어 주세요:"
+        + "\n\n무엇을 하던 중이었는지 한두 줄 입력해 주세요:"
     body = server._error_report_mail_body(text, "RUNNIVE-error-report-1.zip")
     assert len(body) <= server.ERROR_REPORT_MAIL_LIMIT
     assert "무엇을 하던 중이었는지" in body and body.endswith("Ctrl+V)") and body.startswith("RUNNIVE 1.0")
@@ -294,7 +294,7 @@ def test_새_실행을_못_띄우면_닫지_않는다(relaunch, monkeypatch):
     import subprocess
 
     def fail(*a, **k):
-        raise OSError("막힘")
+        raise OSError("차단됨")
     monkeypatch.setattr(subprocess, "Popen", fail)
     res = server.relaunch_app(server.RelaunchRequest(safe_mode=True), None)
     assert res["code"] == "launch_failed" and destroyed == [] and server.app_closing is False

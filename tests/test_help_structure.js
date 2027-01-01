@@ -23,7 +23,7 @@ check(start > 0 && end > start, '도움말 탭을 찾지 못했습니다.');
 const help = html.slice(start, end);
 
 const navIds = [...help.matchAll(/class="sub-nav-item help-nav-item[^"]*" data-subtab="(help-[a-z]+)" data-desc="([^"]*)"/g)];
-check(navIds.length >= 10, '도움말 목차 버튼을 거의 못 찾았습니다: ' + navIds.length);
+check(navIds.length >= 10, '도움말 목차 버튼을 거의 찾지 못했습니다: ' + navIds.length);
 const paneIds = [...help.matchAll(/<div id="(help-[a-z]+)-pane" class="sub-tab-pane help-pane/g)].map(m => m[1]);
 
 for (const [, id, desc] of navIds) {
@@ -48,15 +48,15 @@ paneStarts.forEach((m, i) => {
         `칸 "${m[1]}"이 소제목(h4)으로 시작하지 않습니다 - 첫 소제목 앞 글은 어느 카드에도 안 들어갑니다.`);
     const topics = (body.match(/<h4 class="edit-section-title/g) || []).length;
     check(topics >= 1, `칸 "${m[1]}"에 주제가 없습니다.`);
-    check(topics <= 20, `칸 "${m[1]}"에 주제가 ${topics}개입니다 - 20개를 넘으면 칸을 나누세요.`);
+    check(topics <= 20, `칸 "${m[1]}"에 주제가 ${topics}개입니다 - 20개를 넘으면 칸을 분리하세요.`);
     check(!/<h4(?![^>]*edit-section-title)/.test(body),
-        `칸 "${m[1]}"에 edit-section-title이 아닌 h4가 있습니다 - 카드로 안 바뀝니다.`);
+        `칸 "${m[1]}"에 edit-section-title이 아닌 h4가 있습니다 - 카드로 변경되지 않습니다.`);
 });
 
 check(/\bapi\.initHelpGuide\(\)/.test(js), 'main.js가 initHelpGuide를 부르지 않습니다 - 도움말이 옛 한 장짜리 글로 보입니다.');
 check(js.includes("'#help-search-results .help-result'") || js.includes('help-search-results'),
-    '도움말 검색 결과 자리를 쓰는 코드가 없습니다.');
+    '도움말 검색 결과 위치를 사용하는 코드가 없습니다.');
 check(help.includes('id="help-search"') && help.includes('id="help-search-results"'),
-    '도움말 검색창 또는 결과 자리가 없습니다.');
+    '도움말 검색창 또는 결과 위치가 없습니다.');
 
 console.log('help-structure tests passed');

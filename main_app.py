@@ -143,7 +143,7 @@ def _startup_exception_hook(exc_type, exc, tb):
             import os
             message = ("RUNNIVE를 시작하는 중 예상하지 못한 오류가 발생했습니다.\n\n"
                        f"시작 실패 기록: {report_path}\n"
-                       "문의를 보낼 때 이 파일을 함께 보내주세요.\n\n"
+                       "문의를 전송할 때 이 파일을 함께 전송해 주세요.\n\n"
                        "[예]를 누르면 파일이 있는 폴더를 엽니다.")
             answer = ctypes.windll.user32.MessageBoxW(
                 0, _tr(message), _tr("RUNNIVE를 시작할 수 없습니다"), 0x00000010 | 0x00000004)
@@ -273,7 +273,7 @@ def warn_webview2_missing():
     shown = _tr(msg)
     if report_path:
         report_note = (f"\n\n시작 실패 기록: {report_path}\n"
-                       "문의를 보낼 때 이 파일을 함께 보내주세요.")
+                       "문의를 전송할 때 이 파일을 함께 전송해 주세요.")
         msg += report_note
         shown += _tr(report_note)
     print(msg)
@@ -333,8 +333,8 @@ if len(sys.argv) > 1 and sys.argv[1] == '--selftest':
         ImageDraw.Draw(img).text((25, 40), "Ornel OCR", fill="black", font=font)
         text = (macro_core.perform_ocr(img) or "").strip()
         if not text:
-            raise RuntimeError("엔진은 떴지만 글자를 하나도 못 읽음")
-        return f'읽은 글자: "{text}"'
+            raise RuntimeError("엔진은 실행됐지만 텍스트를 읽지 못함")
+        return f'읽은 텍스트: "{text}"'
 
     def _capture():
         import macro_core
@@ -365,10 +365,10 @@ if len(sys.argv) > 1 and sys.argv[1] == '--selftest':
         n = _clear_mark_of_the_web()
         if not getattr(sys, 'frozen', False):
             return "해당 없음 (소스로 실행 중)"
-        return f"{n}개 파일의 표시를 지움" if n else "표시 없음 (정상)"
+        return f"{n}개 파일의 표시를 삭제함" if n else "표시 없음 (정상)"
     _check("인터넷 다운로드 표시", _motw)
 
-    _check("화면 글자 읽기 (OCR)", _ocr)
+    _check("화면 텍스트 읽기 (OCR)", _ocr)
     _check("화면 캡처 (전체 모니터)", _capture)
     _check("이미지 인식 (OpenCV)", lambda: __import__('cv2').__version__)
 
@@ -411,7 +411,7 @@ if len(sys.argv) > 1 and sys.argv[1] == '--selftest':
         v = webview2_version()
         if not v:
             raise RuntimeError(
-                "이 PC에 설치돼 있지 않음. 화면이 안 뜬다.\n"
+                "이 PC에 설치돼 있지 않음. 화면이 표시되지 않는다.\n"
                 f"        받는 곳: {WEBVIEW2_DOWNLOAD_URL}")
         return f"설치됨 (버전 {v})"
     _check("WebView2 런타임 (PC에 필요)", _webview2)
@@ -477,7 +477,7 @@ if len(sys.argv) > 1 and sys.argv[1] == '--diagnostics':
         _diagnostic_path = _diagnostics.write_diagnostic_bundle_file(
             _bundle, data_dir=_data_dir)
         if not _diagnostic_path:
-            raise OSError("데이터 폴더와 임시 폴더에 모두 파일을 쓰지 못했습니다.")
+            raise OSError("데이터 폴더와 임시 폴더에 모두 파일을 저장하지 못했습니다.")
         print(_diagnostic_path)
         sys.exit(0)
     except Exception as _diagnostic_exc:
@@ -820,7 +820,7 @@ def _wait_for_running_instance(wait_seconds=30.0):
             _close_splash()
             _fatal("RUNNIVE가 이미 실행 중입니다",
                    "RUNNIVE가 이미 켜져 있습니다. 작업 표시줄에서 열려 있는 창을 사용하세요.\n\n"
-                   "두 개를 동시에 켜면 두 창이 같은 매크로를 건드려 편집한 내용이 서로 덮어씁니다.")
+                   "두 개를 동시에 켜면 두 창이 같은 매크로를 변경해 편집한 내용이 서로 덮어씁니다.")
             sys.exit(1)
         _t.sleep(0.4)
 
@@ -849,7 +849,7 @@ def _fatal(title, message):
     shown_message = _tr(message)
     if report_path:
         shown_message += _tr(f"\n\n시작 실패 기록: {report_path}\n"
-                             "문의를 보낼 때 이 파일을 함께 보내주세요.")
+                             "문의를 전송할 때 이 파일을 함께 전송해 주세요.")
     print(f"[Ornel] {title}: {shown_message}")
     if os.environ.get("ORNEL_LAUNCHED_BY_AGENT") == "1":
         return
@@ -871,7 +871,7 @@ def _fatal(title, message):
 
 SAFE_MODE_TEXT = {
     "ctrl": "Ctrl 키를 누른 채 RUNNIVE를 켜셨습니다.",
-    "crash_loop": "RUNNIVE가 지난 두 번 연달아 켜자마자 꺼졌습니다.",
+    "crash_loop": "RUNNIVE가 지난 두 번 연속으로 시작 직후 종료됐습니다.",
 }
 
 
@@ -910,8 +910,8 @@ def _choose_safe_mode():
     message = (SAFE_MODE_TEXT[reason] + "\n\n안전 모드로 켤까요?\n\n"
                "안전 모드는 AI 이어가기 예약·텔레그램 답하기·매크로 단축키·브라우저 미리 켜기를 끈 채 "
                "켭니다. 매크로는 그대로 있고 만들기·실행도 됩니다.\n"
-               "이번 한 번만 그렇게 켜집니다. 다음에 보통으로 켜면 원래대로입니다.\n\n"
-               "[예] 안전 모드로 켜기    [아니요] 보통으로 켜기")
+               "이번 한 번만 그렇게 켜집니다. 다음에 안전 모드 없이 켜면 원래대로 돌아옵니다.\n\n"
+               "[예] 안전 모드로 켜기    [아니요] 안전 모드 끄고 켜기")
     try:
         import ctypes
         # MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST - 맨 앞에 뜬 시작 화면에 가리지 않게
@@ -1008,11 +1008,11 @@ if __name__ == '__main__':
         if _fallback is None:
             _close_splash()
             _fatal("RUNNIVE를 시작할 수 없습니다",
-                   f"{DEFAULT_PORT}번을 비롯해 쓸 수 있는 포트를 찾지 못했습니다.\n\n"
+                   f"{DEFAULT_PORT}번을 비롯해 사용할 수 있는 포트를 찾지 못했습니다.\n\n"
                    "PC를 다시 시작한 뒤 열어 주세요.")
             sys.exit(1)
         _use_port(_fallback)
-        print(f"[Ornel] {DEFAULT_PORT}번을 다른 프로그램이 쓰고 있어 {APP_PORT}번으로 시작합니다.")
+        print(f"[Ornel] {DEFAULT_PORT}번을 다른 프로그램이 사용하고 있어 {APP_PORT}번으로 시작합니다.")
 
     # 실제로 연 포트를 남긴다. 나중에 켜진 프로세스와 AI 다리가 여기를 보고 찾아온다.
     _write_runtime_port(APP_PORT)
@@ -1047,8 +1047,8 @@ if __name__ == '__main__':
         _server_detail = f"\n\n기술 정보: {_SERVER_START_ERROR}" if _SERVER_START_ERROR else ""
         _fatal("RUNNIVE를 시작할 수 없습니다",
                "내부 서버가 시간 안에 준비되지 않았습니다.\n\n"
-               "백신이나 방화벽이 RUNNIVE를 막고 있지 않은지 확인한 뒤 다시 실행해 주세요.\n"
-               "다시 켜도 안 되면 Ctrl 키를 누른 채 켜서 안전 모드로 켜 보세요."
+               "백신이나 방화벽이 RUNNIVE를 차단하고 있지 않은지 확인한 뒤 다시 실행해 주세요.\n"
+               "다시 시작해도 실행되지 않으면 Ctrl 키를 누른 채 실행해 안전 모드로 시작하세요."
                + _server_detail)
         sys.exit(1)
     # 실제 단계: 서버가 응답한다. 이제 창(WebView2)을 만들고 화면을 불러온다.
@@ -1065,6 +1065,7 @@ if __name__ == '__main__':
         height=700,
         min_size=(900, 500),
         resizable=True,
+        text_select=True,          # 화면 글자를 드래그해 선택·복사할 수 있게(pywebview 기본값은 막는다)
         background_color='#FFFFFF',
         # AI가 부른 실행이면 창을 만들되 보여주지는 않는다. /api/app/show가 부를 때
         # (알림의 [검토], 또는 사용자가 Ornel을 직접 다시 실행) 비로소 나타난다.
@@ -1127,6 +1128,7 @@ if __name__ == '__main__':
             return
         _cleanup_done.append(True)
         server.app_closing = True   # 이제부터 '창을 보여달라'는 부탁을 받지 않는다(_wait_for_running_instance 참고)
+        server._scenes.close()  # 녹화 중 닫아도 먼저 촬영을 끝낸다
         server.hide_tray()      # 알림 영역 아이콘을 남기지 않는다(마우스를 올려야 사라지는 유령 아이콘)
         server.hide_notify_tray()   # 💻 PC 화면 알림 아이콘도
         # 돌고 있는 실행을 멈추고 눌린 키·마우스 버튼을 놓는다. 예전엔 실행 중에 닫으면 엔진을 멈추지 않고

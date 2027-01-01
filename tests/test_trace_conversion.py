@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ORNel
 # SPDX-License-Identifier: GPL-3.0-only
-"""AI 작업 기록(Trace IR) -> Ornel 워크플로 변환이 **안전하게 고르는가** (Phase 3 시제품).
+"""AI 작업 기록(Trace IR) -> Ornel 매크로 변환이 **안전하게 고르는가** (Phase 3 시제품).
 
 여기서 지키는 것:
   - 의미 있는 브라우저 대상은 그대로 browser 단계가 된다(좌표·OCR로 낮추지 않는다)
@@ -58,7 +58,7 @@ def _codex():
             {"id": "E1", "seq": 1, "class": "observation", "kind": "screenshot", "frame": "F1"},
             {"id": "E2", "seq": 2, "class": "action", "kind": "pointer.click", "button": "left", "count": 1,
              "target": {"point": {"x": 122, "y": 81, "frame": "F1"}, "window": win},
-             "description": "이름 입력칸 클릭"},
+             "description": "이름 입력란 클릭"},
             {"id": "E3", "seq": 3, "class": "action", "kind": "text.input", "mode": "insert_at_focus",
              "text": {"value": "ab1", "length": 3}, "target": {"focus": "current"},
              "description": "ab1 입력"},
@@ -156,7 +156,7 @@ def test_외부_보정으로_추론한_창_기준_좌표는_검토_전에는_저
 def test_창_좌표_근거가_없으면_해결_불가로_남는다():
     r = tc.convert(_codex(), {})
     assert _status(r)["E2"] == "unresolved" and _status(r)["E4"] == "unresolved"
-    assert not [s for s in r["steps"] if s["do"] == "click"], "근거 없는 좌표가 워크플로에 들어갔습니다"
+    assert not [s for s in r["steps"] if s["do"] == "click"], "근거 없는 좌표가 매크로에 들어갔습니다"
 
 
 def test_기록_안에_창_변환이_있으면_자동_확정한다():
@@ -183,7 +183,7 @@ def test_입력한_글자는_어디에도_저장되지_않고_필수_입력이_�
     r = tc.convert(_codex(), CODEX_DECISIONS, window_calibration=CAL)
     assert r["inputs"] == {"이름": {
         "type": "string", "required": True,
-        "description": "AI 작업 기록에서 온 입력입니다. 원래 입력한 글자는 저장하지 않았습니다."}}
+        "description": "AI 작업 기록에서 온 입력입니다. 원래 입력한 텍스트는 저장하지 않았습니다."}}
     assert r["parameters"][0]["used_by"] == ["E3"] and r["parameters"][0]["original_value_stored"] is False
     pv = tc.preview(r, "codex_t", store)
     saved = tc.save(r, "codex_t", store, preview_token=pv["preview_token"],
@@ -192,7 +192,7 @@ def test_입력한_글자는_어디에도_저장되지_않고_필수_입력이_�
     catalog = open(store.catalog_path, encoding="utf-8").read()
     session = open(saved["import_session"], encoding="utf-8").read()
     for where, text in (("ams", ams), ("catalog", catalog), ("import_session", session)):
-        assert "ab1" not in text, f"AI가 친 글자가 {where}에 남았습니다"
+        assert "ab1" not in text, f"AI가 친 텍스트가 {where}에 남았습니다"
     assert "${이름}" in ams
     # 입력 이름 설명에 값이 섞인 AI 설명("ab1 입력")을 쓰지 않는다
     assert "'이름' 입력" in ams
@@ -251,7 +251,7 @@ def test_시간_간격은_대기로_바꾸지_않는다():
     except tc.TraceConversionError as exc:
         assert exc.code == "gap_not_replayable"
     else:
-        raise AssertionError("AI 생각 시간을 대기로 바꾸는 승인을 받아들였습니다")
+        raise AssertionError("AI 생각 시간을 대기로 변경하는 승인을 받아들였습니다")
 
 
 def test_승인한_알_수_없는_쉼과_명시적_대기는_대기가_된다():

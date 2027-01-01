@@ -35,7 +35,7 @@ function makeApi(fields, byKey) {
         querySelectorAll: sel => (sel === 'input, textarea' ? fields : []),
         querySelector: key => byKey[key] || null,
     };
-    const src = ['_workKey', '_findWork', 'saveWorkSpot', 'returnToWork', '_showBackToWork'].map(method).join('\n');
+    const src = ['_workKey', '_findWork', 'saveWorkSpot', 'returnToWork', '_clearHelpSpot', '_showBackToWork'].map(method).join('\n');
     const Cls = new Function(`return class { ${src} }`)();
     return new Cls();
 }
@@ -45,10 +45,10 @@ function makeApi(fields, byKey) {
     const editor = field('script-editor', '옛 스크립트');
     const api = makeApi([editor], { '#script-editor': editor });
     api.saveWorkSpot(null);
-    editor.value = 'AI가 고친 새 스크립트';
+    editor.value = 'AI가 수정한 새 스크립트';
     api.returnToWork();
-    check(editor.value === 'AI가 고친 새 스크립트', `서버·AI가 바꾼 칸을 옛 값으로 덮었습니다: ${editor.value}`);
-    check(editor.events === 0, '바꾸지 않은 칸에 입력 신호를 보냈습니다');
+    check(editor.value === 'AI가 수정한 새 스크립트', `서버·AI가 변경한 칸을 옛 값으로 덮었습니다: ${editor.value}`);
+    check(editor.events === 0, '변경하지 않은 칸에 입력 신호를 전송했습니다');
 }
 
 // 2) 다시 그려져 비어 버린 칸 → 적던 글 되살림
@@ -61,7 +61,7 @@ function makeApi(fields, byKey) {
     const fresh = field('memo', '');
     byKey['#memo'] = fresh;
     api.returnToWork();
-    check(fresh.value === '적던 글' && fresh.events === 1, `다시 그려진 빈 칸에 적던 글을 되살리지 않았습니다: ${fresh.value}`);
+    check(fresh.value === '적던 글' && fresh.events === 1, `다시 그려진 빈 칸에 적던 글을 복원하지 않았습니다: ${fresh.value}`);
 }
 
 // 3) 다시 그려졌는데 새 값이 들어 있음 → 새 값 그대로
@@ -87,7 +87,7 @@ function makeApi(fields, byKey) {
     const other = field('x', '', { placeholder: '메모' });
     byKey['#x'] = other;
     api.returnToWork();
-    check(other.value === '', '생김새가 다른 칸에 적던 글을 넣었습니다');
+    check(other.value === '', '생김새가 다른 칸에 적던 글을 입력했습니다');
 }
 
 if (failed) process.exit(1);

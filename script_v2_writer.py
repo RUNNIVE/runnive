@@ -28,7 +28,7 @@ from decimal import Decimal
 
 import judgment
 import script_format as sf
-from macro_core import SCHEMA_VERSION, step_is_enabled, unit_to_seconds_multiplier
+from macro_core import SCHEMA_VERSION, step_is_enabled, unit_to_seconds_multiplier, run_overrides_from, run_defaults
 
 _MISSING = object()
 _MARKERS = ("trigger_end", "record_group_start", "record_group_end")
@@ -243,7 +243,7 @@ def _format_find_click(name, action, assets_dir):
     head = f"find_click {sf._q(name)} {target_type}"
     if target_type == "image":
         images = action.get("images") or ([action["image_b64"]] if action.get("image_b64") else [])
-        files = sf._write_image_assets(images, name, assets_dir, f'찾아 클릭 "{name}"')
+        files = sf._write_image_assets(images, name, assets_dir, f'화면 인식 클릭 "{name}"')
         head += " [" + " ".join(sf._q(fn) for fn in files) + "]"
     else:
         texts = action.get("texts") or ([action["text"]] if action.get("text") else [])
@@ -271,7 +271,7 @@ def _format_find_click(name, action, assets_dir):
     return " ".join(parts)
 
 
-_TIMEOUT_TYPES = ("browser", "process_ctl", "run_command", "ui_element")
+_TIMEOUT_TYPES = ("browser", "process_ctl", "run_command", "ui_element", "ai_task")
 
 
 def _format_action(name, action, assets_dir):
@@ -312,7 +312,7 @@ def _format_action(name, action, assets_dir):
     if line is None or line.startswith("raw_action "):
         return None
     if atype == "text_edit" and action.get("op") == "replace" and action.get("replace_with") == "":
-        line += ' with=""'      # "빈 글자로 바꾸기"(지우기)는 적어 둔다 - 빠뜨리면 '바꿀 글자 없음'과 구별되지 않는다
+        line += ' with=""'      # "빈 텍스트로 바꾸기"(지우기)는 적어 둔다 - 빠뜨리면 '바꿀 글자 없음'과 구별되지 않는다
     if atype in _TIMEOUT_TYPES and action.get("timeout") is not None:
         # v1 줄은 timeout을 6자리로 줄여 적는다 - 사용자가 고른 단위 그대로 다시 적는다(따옴표 안은 보지 않는다).
         m = None
@@ -413,11 +413,14 @@ class _Writer:
     def lines(self):
         out = ["version 2"]
         settings = []
+        # 이 매크로만 다르게 한 칸만 적는다(run_overrides). 적지 않은 칸은 '모든 매크로 기본값'을 따른다.
+        # run_overrides가 없는 옛 상태는 예전처럼 처음 값과 다른 칸을 적는다.
+        overrides = self.data.get("run_overrides")
         for key, default in (("hide_overlay", False), ("use_antiban", True),
                              ("stop_on_user_input", False), ("takeover_pause", False),
                              ("yield_to_others", False), ("skip_run_options_prompt", False)):
             value = bool(self.data.get(key, default))
-            if value != default:
+            if (key in overrides) if isinstance(overrides, dict) else (value != default):
                 settings.append(f"{key}={'on' if value else 'off'}")
         if settings:
             out.append("settings " + " ".join(settings))
@@ -437,7 +440,7 @@ class _Writer:
         return out
 
     def _inputs(self):
-        """워크플로 실행 입력 선언(4.0b). 선언한 순서 그대로 - 그 순서가 입력 창의 순서다.
+        """매크로 실행 입력 선언(4.0b). 선언한 순서 그대로 - 그 순서가 입력 창의 순서다.
         값은 적지 않는다(선언에는 값 칸이 없다. 기본값만 있고 비밀 입력은 그것도 없다)."""
         out = []
         for decl in self.data.get("inputs") or []:
@@ -580,7 +583,7 @@ class _Writer:
                 continue
             if kind == "record_group_start":
                 end, body = _block_body(steps, i, "record_group_start", "record_group_end")
-                out.append(f'{indent}{off}group {sf._q(step.get("label", "화면녹화 분할"))}:')
+                out.append(f'{indent}{off}group {sf._q(step.get("label", "화면 녹화 분할"))}:')
                 out.extend(self._steps(body, indent + "    ", step_wait))
                 i = end + 1
                 continue
@@ -614,7 +617,7 @@ class _Writer:
         ref = self.cond_refs[c_idx] if isinstance(c_idx, int) and 0 <= c_idx < len(self.cond_refs) else None
         if ref is None:
             raise sf.ScriptExportError(f"사이클 안 트리거가 없는 조건(번호 {c_idx})을 가리킵니다.")
-        # 🔀 갈림길(기다리지 않고 한 번만 확인)은 check=once로 남긴다 - 빠지면 왕복 한 번에 끝없이 기다리는 트리거가 된다.
+        # 🔀 조건 분기(기다리지 않고 한 번만 확인)는 check=once로 남긴다 - 빠지면 왕복 한 번에 끝없이 기다리는 트리거가 된다.
         return ref + (" check=once" if step.get("check_once") else "") + self._directives(step, dual=True, timeout=True)
 
     # ---- 트리거 지시 ----
@@ -1024,6 +1027,7 @@ _TYPE_FIELDS = {
     "screenshot": {"path", "area", "var_name", "search_regions"},
     "notify": {"message", "remote", "screenshot", "sound", "desktop"},
     "file_op": {"op", "path", "on_error"} | _union(sf._FILE_OP_FIELDS),
+    "ai_task": {"provider", "prompt", "working_dir", "allow_edits", "output_var", "timeout", "timeout_unit"},
     "run_command": {"command", "shell", "working_dir", "wait", "output_var", "exit_code_var", "timeout",
                     "timeout_unit", "on_error"},
     "text_edit": {"var_name", "op", "source_text", "on_no_match"} | _union(sf._TEXT_OP_FIELDS),
@@ -1080,7 +1084,7 @@ def _dead_for_op_inner(action, atype, op):
         if atype == "window_ctl" and op != "move":
             dead |= {"x", "y", "width", "height"}
         if atype == "window_ctl" and op != "wait":
-            dead |= {"timeout", "timeout_unit", "on_error"}     # 창이 뜰 때까지 기다리기만 읽는다
+            dead |= {"timeout", "timeout_unit", "on_error"}     # 창 표시 대기만 읽는다
         return dead
     if atype == "process_ctl" and op != "wait_exit":
         return {"timeout", "on_error"}
@@ -1112,6 +1116,8 @@ def _action_view(action, cond_count, direct):
     if a.get("coord_space") != "relative":
         a.pop("coord_space", None)
     if atype in ("multi", "record"):
+        if a.get("playback_speed") == 1:          # 없는 것과 같다(엔진 기본 1배속). 나눈 스크롤은 1.0이 적혀 있다
+            a.pop("playback_speed")
         # 점마다 엔진이 쓰는 값으로 펼친다 - 목록이 짧으면 나머지 점은 기본값(버튼 left·키 없음·누름 100ms·
         # 경로 없음·간격 1초), 길면 남는 값은 안 쓰인다(_execute_single_action의 multi/record 갈래).
         n = len(action.get("coords") or [])
@@ -1169,12 +1175,14 @@ def _action_view(action, cond_count, direct):
         if action.get("wait") is False:
             a["wait"] = False
         a.setdefault("shell", "powershell")
+    if atype == "ai_task":
+        a["allow_edits"] = action.get("allow_edits") is True      # 없으면 읽기만(_run_ai_task)
     for key in _dead_for_op(action):
         a.pop(key, None)
-    # 칸이 없을 때 엔진이 쓰는 값과 같으면 없는 것과 같다 - 실패하면 '계속'(_on_error_choice), 글자 손질이 못 찾으면
+    # 칸이 없을 때 엔진이 쓰는 값과 같으면 없는 것과 같다 - 실패하면 '계속'(_on_error_choice), 텍스트 가공이 못 찾으면
     # '그대로'(_run_text_edit). 글은 이 기본값을 적지 않는다. 여기서 같게 보지 않으면 화면의 기본값(첫 선택지)으로
-    # 만든 파일·웹·프로그램·명령·글자 손질 액션이 하나만 있어도 매크로 전체를 글로 못 옮겼다 - 스크립트 탭과
-    # AI의 워크플로 읽기가 '실행 의미가 달라져'로 막혔다(2026-11-07 실제 앱 확인).
+    # 만든 파일·웹·프로그램·명령·텍스트 가공 액션이 하나만 있어도 매크로 전체를 글로 못 옮겼다 - 스크립트 탭과
+    # AI의 매크로 읽기가 '실행 의미가 달라져'로 막혔다(2026-11-07 실제 앱 확인).
     if a.get("on_error") == "continue":
         a.pop("on_error")
     if atype == "text_edit" and a.get("on_no_match") == "keep":
@@ -1642,7 +1650,7 @@ def _map_actions(writer, parsed):
     order = _registration_order(writer)
     parsed_order = [a for a in (parsed.get("action_order") or []) if a in (parsed.get("actions") or {})]
     if len(order) != len(parsed_order):
-        raise sf.ScriptExportError("v2 글을 다시 읽은 액션 수가 맞지 않습니다(쓰기 오류).")
+        raise sf.ScriptExportError("v2 형식을 다시 읽은 액션 수가 맞지 않습니다(쓰기 오류).")
     return dict(zip(order, parsed_order))
 
 
@@ -1660,22 +1668,22 @@ def render(data, assets_dir=None, comments_from=None, fragment=None):
     try:
         parsed = sf.parse_script(body, assets_dir=assets_dir, warnings=warnings)
     except sf.ScriptParseError as exc:
-        raise sf.ScriptExportError(f"v2 글을 만들었지만 다시 읽지 못했습니다(쓰기 오류): {exc}") from exc
+        raise sf.ScriptExportError(f"v2 형식을 만들었지만 다시 읽지 못했습니다(쓰기 오류): {exc}") from exc
     residue = _Residue(writer, parsed).run()
     text = body if not residue else body + "\n" + "\n".join(residue) + "\n"
     final_warnings = []
     try:
         final = sf.parse_script(text, assets_dir=assets_dir, warnings=final_warnings)
     except sf.ScriptParseError as exc:
-        raise sf.ScriptExportError(f"v2 글의 meta/keep 줄을 다시 읽지 못했습니다(쓰기 오류): {exc}") from exc
+        raise sf.ScriptExportError(f"v2 형식의 meta/keep 줄을 다시 읽지 못했습니다(쓰기 오류): {exc}") from exc
     hit = runtime_difference(runtime_view(_loaded(data)), runtime_view(_loaded(final)))
     if hit:
         path, before, after = hit
         raise sf.ScriptExportError(
-            f"이 매크로를 v2 글로 옮기면 실행 의미가 달라져 저장하지 않았습니다({path}: {before!r} → {after!r}). "
-            f"이 버전의 글 문법이 아직 이 설정을 적지 못합니다 - 앱의 JSON 저장(.json)을 쓰세요.")
+            f"이 매크로를 v2 형식으로 변환하면 실행 의미가 달라져 저장하지 않았습니다({path}: {before!r} → {after!r}). "
+            f"이 버전의 글 문법이 아직 이 설정을 적지 못합니다 - 앱의 JSON 저장(.json)을 사용하세요.")
     if final_warnings:
-        raise sf.ScriptExportError(f"v2 글을 다시 읽을 때 경고가 났습니다(쓰기 오류): {final_warnings[0]}")
+        raise sf.ScriptExportError(f"v2 형식을 다시 읽을 때 경고가 났습니다(쓰기 오류): {final_warnings[0]}")
     if comments_from or fragment:
         text = transplant_comments(comments_from or "", text, fragment=fragment)
     return text
@@ -1686,6 +1694,10 @@ def _loaded(state):
     상태는 글로 적을 수 없다 - 읽는 쪽이 빈 '사이클 1'을 하나 두므로(엔진도 늘 하나는 둔다) 같게 본다."""
     out = dict(state)
     out["global_sequence"] = effective_sequence(state)
+    # 실행 중 동작은 엔진처럼 읽는다: 이 매크로만 칸은 그 값, 나머지는 모든 매크로 기본값.
+    overrides, defaults = run_overrides_from(state), run_defaults()
+    for key, value in defaults.items():
+        out[key] = overrides.get(key, value)
     if not out.get("cycles"):
         out["cycles"] = [{"name": "사이클 1", "actions": [], "loop_mode": "once", "loop_count": 1}]
     return out
@@ -1712,7 +1724,7 @@ def _strip_trailing(text):
 
 _ORPHAN_HEADER = "# ---- 원래 글의 주석(같은 문장을 찾지 못해 여기 모았습니다) ----"
 # 쓰기가 스스로 붙이는 주석 - 원문에서 옮겨 오지 않는다(다시 저장할 때마다 쌓이지 않게).
-_GENERATED_COMMENT = re.compile(r"^#\s*(\(비어 있음\)|이 글 안에서만 쓰는 구분용 이름|---- 원래 글의 주석)")
+_GENERATED_COMMENT = re.compile(r"^#\s*(\(비어 있음\)|이 글 안에서만 (?:쓰는|사용하는) 구분용 이름|---- 원래 글의 주석)")
 _NAME_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 
 

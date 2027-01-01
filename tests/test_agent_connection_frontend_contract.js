@@ -44,7 +44,7 @@ check(html.includes('api.downloadDiagnostics(this, true)'), '홈 실패 카드�
 check(html.includes('기존 클립보드 내용을 덮어쓰며 자동 복원하지 않습니다.'),
     'paste의 클립보드 덮어쓰기 경고가 도움말에 없습니다.');
 check(html.includes('confirmation_required') && html.includes('실행할 때마다 다시 확인합니다.'),
-    '민감 워크플로의 매 실행 승인 안내가 도움말에 없습니다.');
+    '민감 매크로의 매 실행 승인 안내가 도움말에 없습니다.');
 check(js.includes("settings/agent-authoring/pending"), '녹화 승인 대기 조회가 없습니다.');
 check(html.includes('answerAgentRecording(true)') && js.includes('async answerAgentRecording'),
     '녹화 승인 동작이 없습니다.');
@@ -58,37 +58,37 @@ check(html.includes('answerAgentRunApproval(true)') && js.includes('async answer
 check(js.includes('pollAgentRunApproval'), '실행 승인 요청을 주기적으로 확인하지 않습니다.');
 // 승인 창에 이름만 뜨면 형식적인 절차가 된다 - 무엇을 하는 매크로인지 같이 보여야 한다.
 check(html.includes('agent-run-approval-summary') && html.includes('agent-run-approval-launch'),
-    '실행 승인 창이 매크로 내용을 보여주지 않습니다.');
+    '실행 승인 창이 매크로 내용을 표시하지 않습니다.');
 check(html.includes('agent-run-approval-browser') && js.includes('browser_targets'),
     '관리형 브라우저 클릭 승인 창에 실제 대상이 표시되지 않습니다.');
 check(html.includes('agent-hybrid-decision-modal')
     && js.includes("settings/agent-hybrid/pending")
     && js.includes('async answerHybridDecision'),
-    '사람에게 넘긴 브라우저 판단을 앱에서 답할 수 없습니다.');
+    '사용자에게 넘긴 브라우저 판단을 앱에서 답할 수 없습니다.');
 check(toast.includes('settings/agent-hybrid/pending')
     && toast.includes("current.kind === 'hybrid'"),
-    '백그라운드에서 사람 판단 요청을 알려주는 경로가 없습니다.');
+    '백그라운드에서 사용자 판단 요청을 알려주는 경로가 없습니다.');
 const mainVersion = Number(html.match(/src="\/static\/main\.js\?v=(\d+)"/)?.[1] ?? 0);
 check(mainVersion >= 192, '변경된 main.js 캐시 버전이 동기화되지 않았습니다.');
 check(js.includes('updateAgentPermissions'), '에이전트별 권한 저장이 없습니다.');
 check(js.includes('repairAgentConnections'), '연결 자동 복구 동작이 없습니다.');
 check(js.includes('client.stale_bridge') && js.includes('AI 앱을 다시 시작하세요'),
     '옛 MCP 브리지 상태와 재시작 안내가 연결 화면에 없습니다.');
-check(html.includes('옛 버전의 RUNNIVE 연결') && html.includes('AI 앱을 완전히 종료한 뒤 다시 시작하세요.'),
+check(html.includes('이전 버전의 RUNNIVE 연결') && html.includes('AI 앱을 완전히 종료한 뒤 다시 시작하세요.'),
     '옛 MCP 브리지 해결 방법이 도움말에 없습니다.');
 
 // 한 번 허락한 매크로 실행을 사용자가 나중에 되돌아보고 거둘 수 있어야 한다.
 // 승인만 하고 철회할 화면이 없으면, 잘못 허락한 것을 되돌릴 방법이 없다.
-check(html.includes('agent-run-approval-list'), '허락한 매크로 목록 화면이 없습니다.');
+check(html.includes('agent-run-approval-list'), '승인한 매크로 목록 화면이 없습니다.');
 check(js.includes('async loadRunApprovals') && js.includes("get('settings/agent-run-approvals')"),
-    '허락한 매크로 목록을 불러오지 않습니다.');
+    '승인한 매크로 목록을 불러오지 않습니다.');
 check(js.includes('async revokeRunApproval') && js.includes("'settings/agent-run-approvals/revoke'"),
-    '실행 허락 철회 동작이 없습니다.');
+    '실행 승인 철회 동작이 없습니다.');
 
 // AI가 이상하게 굴 때 사용자가 누를 수 있는 단 하나의 비상 정지 버튼.
-check(html.includes('disconnectAllAgents()'), 'AI 연결 전부 끊기 버튼이 없습니다.');
+check(html.includes('disconnectAllAgents()'), '모든 AI 연결 해제 버튼이 없습니다.');
 check(js.includes('async disconnectAllAgents') && js.includes("'settings/agent-connections/disconnect-all'"),
-    'AI 연결 전부 끊기 동작이 없습니다.');
+    '모든 AI 연결 해제 동작이 없습니다.');
 
 // AI에게 마우스를 맡긴 대가로 "무엇을 했는지"를 나중에 볼 수 있어야 한다.
 // 지표는 진작부터 쌓이는데 화면이 없으면 아무도 못 본다.

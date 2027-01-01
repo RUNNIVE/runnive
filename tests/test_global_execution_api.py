@@ -55,7 +55,7 @@ def test_reorder_inside_flow_keeps_background_slots_and_undoes_once():
     assert got[1] == before[1] and got[4] == before[4], "백그라운드 감시의 칸이 움직였다"
     assert [got[i] for i in flow_slots] == new_flow
     _undo(srv)
-    assert srv.engine.global_sequence == before, "순서 바꾸기가 실행 취소 한 번에 돌아가지 않았다"
+    assert srv.engine.global_sequence == before, "순서 변경이 실행 취소 한 번에 돌아가지 않았다"
 
 
 def test_add_cycle_at_end_undoes_once():

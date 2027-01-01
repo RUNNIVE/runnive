@@ -192,7 +192,7 @@ class TrayIcon:
         menu = _user32.CreatePopupMenu()
         _user32.AppendMenuW(menu, 0, MENU_OPEN, tr("RUNNIVE 열기"))
         if self.on_quit is not None:
-            _user32.AppendMenuW(menu, 0, MENU_QUIT, tr("RUNNIVE 끝내기"))
+            _user32.AppendMenuW(menu, 0, MENU_QUIT, tr("RUNNIVE 종료"))
         point = wintypes.POINT()
         _user32.GetCursorPos(ctypes.byref(point))
         _user32.SetForegroundWindow(hwnd)              # 이게 없으면 메뉴 밖을 눌러도 메뉴가 안 닫힌다(공식 문서)

@@ -24,7 +24,7 @@ const c = Object.create(context.ApiClient.prototype);
 c._recentFiles = ['출근기록.json', '퇴근알림.json'];
 c._recentFileCount = 2;
 c._macroHotkeys = {};
-c._recentSummaries = { '출근기록.json': '평일 07:50 · 메모장 열기 → 출근 적기', '퇴근알림.json': '매일 18:00 · 알림' };
+c._recentSummaries = { '출근기록.json': '평일 07:50 · 메모장 열기 → 출근 입력', '퇴근알림.json': '매일 18:00 · 알림' };
 c._renderRecentFilesModal();
 const rows = els['recent-files-modal-list'].children.filter(ch => ch.className === 'recent-browser-item');
 assert.strictEqual(rows.length, 2);

@@ -35,7 +35,7 @@ const c = Object.create(context.ApiClient.prototype);
     // 5초마다 다시 읽어도 같으면 그리지 않는다(누르려던 체크가 바뀌지 않게).
     els['agent-connection-list'].innerHTML = 'SENTINEL';
     c.renderAgentConnections();
-    assert.strictEqual(els['agent-connection-list'].innerHTML, 'SENTINEL', '바뀐 게 없는데 다시 그렸다');
+    assert.strictEqual(els['agent-connection-list'].innerHTML, 'SENTINEL', '변경된 게 없는데 다시 그렸다');
     c._agentConnectionData[1].permissions = ['read', 'run'];
     c.renderAgentConnections();
     assert.notStrictEqual(els['agent-connection-list'].innerHTML, 'SENTINEL');
@@ -50,9 +50,9 @@ const c = Object.create(context.ApiClient.prototype);
     await c.diagnoseAgentConnections();
     assert(els['agent-diagnostic-result'].textContent.includes('[연결]을 누르세요'));
     // a5: 전부 끊기 확인 창에 남는 것.
-    assert(source.includes('이미 허락해 둔 매크로 목록은 남습니다'));
+    assert(source.includes('이미 승인한 매크로 목록은 유지됩니다'));
     assert(html.includes('Claude Desktop처럼 대화만 하는 앱도 파일·명령 도구를 따로 켰다면 같습니다'));
-    assert(html.includes('그 줄에 새로 생긴 <b>연결 확인</b>'));
+    assert(html.includes('완전히 종료했다가 다시 시작한 뒤 <b>연결 확인</b>'));
 
     // b: chat id 찾기 - 1:1 대화를 골라 칸에 넣는다.
     let toast = '';
@@ -90,12 +90,12 @@ const c = Object.create(context.ApiClient.prototype);
     assert(html.includes('id="settings-hidden-hint"'));
 
     // b: 문구 - 실패가 첫 설명에, 끄기/켜기, 실패 알림의 범위, 추가 기능 설명이 사실과 같게, 매크로 안 📱 알림과의 차이.
-    assert(html.includes('자리를 비운 사이 <b>실행이 실패로 멈추거나</b>'));
+    assert(html.includes('자리를 비운 사이 <b>실행이 실패로 정지하거나</b>'));
     assert(!html.includes('<option value="1">사용</option>'));
-    assert(html.includes('<b>모든 매크로</b>에 적용되고(앱 설정), 끝까지 잘 돌면 오지 않습니다'));
-    assert(!html.includes('문제가 생기면 디스코드·텔레그램으로 화면 사진을 보냅니다.'));
-    assert(html.includes('이 알림은 실행이 <b>이 줄에 닿을 때</b> 갑니다'));
-    assert(html.includes('<p><b>먼저 — 실행이 실패로 멈췄을 때</b>'));
+    assert(html.includes('<b>모든 매크로</b>에 적용되고(앱 설정), 끝까지 잘 실행되면 오지 않습니다'));
+    assert(!html.includes('문제가 생기면 디스코드·텔레그램으로 스크린샷을 전송합니다.'));
+    assert(html.includes('이 알림은 매크로가 <b>이 액션을 실행할 때</b> 전송됩니다'));
+    assert(html.includes('<b>실행이 실패로 정지했을 때</b>'));
     assert(html.includes('style="width: 96px; flex: none;"'), '켜기/끄기 칸이 긴 안내에 밀려 줄어든다');
 
     console.log('r17 fixes ui tests passed');

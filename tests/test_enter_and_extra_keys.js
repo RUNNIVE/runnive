@@ -62,7 +62,7 @@ const save = primary(edit);
 const field = new HTMLInputElement(edit, { type: 'text' });
 modals = [edit];
 let r = press(field);
-assert(r.handled && save.clicks === 1 && field.blurred && r.e.defaultPrevented, '한 줄 칸의 Enter가 주 단추를 누른다');
+assert(r.handled && save.clicks === 1 && field.blurred && r.e.defaultPrevented, '한 줄 칸의 Enter가 주 버튼을 누른다');
 
 // 한글 조합 중·Shift와 함께·칸이 스스로 처리한 Enter는 손대지 않는다.
 for (const extra of [{ isComposing: true }, { keyCode: 229 }, { shiftKey: true }, { ctrlKey: true }, { defaultPrevented: true }]) {
@@ -76,7 +76,7 @@ const optOut = new Element(edit, { 'data-enter': 'none' });
 assert(!press(new HTMLInputElement(optOut, { type: 'text' })).handled);
 // 주 단추가 둘이거나 없는 창, ⚙️ 설정, 답을 골라야 하는 창
 primary(edit);
-assert(!press(field).handled, '주 단추가 둘이면 어느 것인지 모른다');
+assert(!press(field).handled, '주 버튼이 둘이면 어느 것인지 모른다');
 edit.primaries.pop();
 for (const m of [modal('settings-modal'), modal('judgment-modal', { noClose: true })]) {
     primary(m);
@@ -131,7 +131,7 @@ assert.strictEqual(els['hk-guide-start'].innerHTML, '<kbd>ctrl+alt+s</kbd>시작
 assert(els['btn-start'].title.includes('ctrl+alt+s') && !els['btn-start'].title.includes('꺼 두었습니다'));
 c.appSettings = { extra_pause_hotkey: '<b>' };
 c.renderHotkeyHints();
-assert(!els['hk-guide-pause'].innerHTML.includes('<b>'), '키 이름을 그대로 HTML로 넣었다');
+assert(!els['hk-guide-pause'].innerHTML.includes('<b>'), '키 이름을 그대로 HTML로 추가했다');
 
 // 플로팅 바의 일시정지 단추도 그 키를 적는다.
 assert(overlay.includes("res.settings.extra_pause_hotkey") && overlay.includes('`⏸ 일시정지 (${pauseKeys})`'));

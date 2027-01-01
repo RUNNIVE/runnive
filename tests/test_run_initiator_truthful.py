@@ -50,9 +50,9 @@ def test_단축키_실행은_사람이_시작한_실행으로_보인다(server):
     server._on_agent_lifecycle("finished", run)
     said = " / ".join(server._test["said"])
     assert "AI" not in said and "🎹" in said, said   # 16차부터 단축키 아이콘은 🎹(⌨는 명령 복사와 겹쳤다)
-    assert server._test["metrics"] == [] and server._test["verified"] == [], "AI 활동 통계에 넣었다"
+    assert server._test["metrics"] == [] and server._test["verified"] == [], "AI 활동 통계에 추가했다"
     [entry] = _journal(server)
-    assert entry["initiator"] == "사람(단축키)" and entry["outcome"] == "done" and entry["macro"] == "업무"
+    assert entry["initiator"] == "사용자(단축키)" and entry["outcome"] == "done" and entry["macro"] == "업무"
 
 
 def test_단축키_실행이_실패하면_일지와_실패_알림에_남는다(server):
@@ -76,7 +76,7 @@ def test_리허설은_일지에_남기지_않는다(server):
 
 
 def test_주간_일지는_단축키_실행을_사람_실행으로_센다(server):
-    server._on_agent_lifecycle("finished", _run("hotkey", "failed", failure={"message": "멈춤"}))
+    server._on_agent_lifecycle("finished", _run("hotkey", "failed", failure={"message": "정지"}))
     digest = build_digest(start=0, end=time.time() + 10, human_runs=_journal(server), agent_runs=[])
     assert digest["runs"]["total"] == 1 and digest["runs"]["failed"] == 1
     assert digest["ai_runs"]["total"] == 0
@@ -86,7 +86,7 @@ def test_끝난_뒤_한_줄은_열려_있는_실행을_덮지_않는다(tmp_path
     """'비켜 주는 감시'가 ▶로 도는 중에 단축키 실행이 끼어들어 끝나도 감시의 줄이 남는다."""
     journal = RunJournal(str(tmp_path))
     journal.begin("감시")
-    journal.record_finished("업무", initiator="사람(단축키)", started_at=time.time() - 5, ended_at=time.time(),
+    journal.record_finished("업무", initiator="사용자(단축키)", started_at=time.time() - 5, ended_at=time.time(),
                             outcome="done")
     journal.end("stopped", stopped_by="F10")
     names = [(e["macro"], e["outcome"]) for e in journal.entries(0, time.time() + 10)]

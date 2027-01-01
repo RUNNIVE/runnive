@@ -106,6 +106,6 @@ def test_맨_앞_창_확인은_참거짓을_돌려준다():
 def test_설정과_도움말이_F9_범위를_말한다():
     html = open(os.path.join(ROOT, "frontend", "index.html"), encoding="utf-8").read()
     assert 'id="set-f9-scope"' in html
-    assert "쉬는 중 F10은 아무 일도 하지 않습니다" in html
+    assert "F10은 실행·녹화·캡처 중에만 작동합니다" in html
     js = open(os.path.join(ROOT, "frontend", "main.js"), encoding="utf-8").read()
     assert "f9_scope:" in js and "set-f9-scope" in js

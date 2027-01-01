@@ -22,7 +22,7 @@ def test_AI를_안_쓰면_지표_DB가_생기지_않는다():
     with tempfile.TemporaryDirectory() as folder:
         path = os.path.join(folder, "metrics.sqlite3")
         store = AgentMetricsStore(path)
-        assert not os.path.exists(path), "쓰지도 않았는데 지표 DB가 생겼다"
+        assert not os.path.exists(path), "사용하지도 않았는데 지표 DB가 생겼다"
 
         store.record_usage({"workflow_id": "업무.ams", "workflow_fingerprint": "fp-1",
                             "phase": "creation", "input_tokens": 10, "output_tokens": 5})
@@ -68,9 +68,9 @@ def test_자료가_없어도_요약은_같은_모양으로_답한다():
         assert 빈것["economics"]["break_even_possible"] is False
 
 
-def test_빈_워크플로이름의_AI사용량을_성공으로_저장하지_않는다():
+def test_빈_매크로이름의_AI사용량을_성공으로_저장하지_않는다():
     """workflow_id는 도구의 필수값이다. 공백 이름을 그대로 저장하면 호출은
-    성공하지만 활동 화면에는 이름 없는 통계가 생겨 어느 워크플로인지 알 수 없다."""
+    성공하지만 활동 화면에는 이름 없는 통계가 생겨 어느 매크로인지 알 수 없다."""
     with tempfile.TemporaryDirectory() as folder:
         path = os.path.join(folder, "metrics.sqlite3")
         store = AgentMetricsStore(path)
@@ -78,7 +78,7 @@ def test_빈_워크플로이름의_AI사용량을_성공으로_저장하지_않�
             store.record_usage({
                 "workflow_id": "   ", "phase": "creation", "input_tokens": 10,
             })
-            raise AssertionError("찾을 수 없는 빈 워크플로 사용량을 성공으로 저장함")
+            raise AssertionError("찾을 수 없는 빈 매크로 사용량을 성공으로 저장함")
         except ValueError as exc:
             assert "workflow_id" in str(exc)
 
@@ -197,12 +197,12 @@ def test_지표_DB를_여러_스레드가_동시에_처음_써도_한_번만_만
             t.start()
         for t in 스레드:
             t.join(timeout=10)
-        assert not 오류, f"동시에 처음 쓸 때 실패했다: {오류[:2]}"
+        assert not 오류, f"동시에 처음 사용할 때 실패했다: {오류[:2]}"
 
 
 def test_시작준비중_실패한_실행도_최근기록_맨앞에_보인다():
     """격리 엔진 생성 중 실패하면 started_at은 아직 None이고 created_at만 남는다.
-    이를 시간 0으로 저장하면 방금 실패한 실행과 워크플로가 활동 목록 맨 뒤로 숨는다."""
+    이를 시간 0으로 저장하면 방금 실패한 실행과 매크로가 활동 목록 맨 뒤로 숨는다."""
     with tempfile.TemporaryDirectory() as folder:
         store = AgentMetricsStore(os.path.join(folder, "metrics.sqlite3"))
         store.record_run({
@@ -281,7 +281,7 @@ def test_한_재생의_여러_사용량보고를_여러번_실행한것처럼_�
 
 
 def test_지문없는_사용량은_다른_버전의_비용을_중복집계하지_않는다():
-    """활동 화면은 (워크플로, 지문)별 행을 만든다. fingerprint=NULL 행을 조회할 때
+    """활동 화면은 (매크로, 지문)별 행을 만든다. fingerprint=NULL 행을 조회할 때
     필터를 생략하면 그 행만 10토큰이어야 하는데 fp-1의 90토큰까지 합쳐 100이 된다."""
     with tempfile.TemporaryDirectory() as folder:
         store = AgentMetricsStore(os.path.join(folder, "metrics.sqlite3"))
@@ -303,9 +303,9 @@ def test_지문없는_사용량은_다른_버전의_비용을_중복집계하지
         assert store.workflow_summary("업무.ams")["economics"]["creation_tokens"] == 100.0
 
 
-def test_대소문자만_다른_Windows워크플로의_사용량은_한곳에_모인다():
+def test_대소문자만_다른_Windows매크로의_사용량은_한곳에_모인다():
     """Windows에서 Work.ams와 work.ams는 같은 파일이다. 호출자가 표기만 바꾸면
-    활동 화면에 두 워크플로로 갈라지고 각 비용도 절반만 보이던 문제를 막는다."""
+    활동 화면에 두 매크로로 갈라지고 각 비용도 절반만 보이던 문제를 막는다."""
     with tempfile.TemporaryDirectory() as folder:
         store = AgentMetricsStore(os.path.join(folder, "metrics.sqlite3"))
         common = {"workflow_fingerprint": "fp-1", "phase": "creation"}
@@ -356,7 +356,7 @@ def test_agent_반복실패는_signature로_복구방법을_축적한다():
         assert updated["success_count"] == 1
 
 
-def test_복구방법은_Windows에서_대소문자만_다른_같은워크플로를_놓치지_않는다():
+def test_복구방법은_Windows에서_대소문자만_다른_같은매크로를_놓치지_않는다():
     """저장 파일은 Work.ams와 work.ams가 같은데 레시피 검색만 다르게 보면,
     이미 해결한 반복 실패에서도 저장된 복구를 못 찾고 AI를 다시 호출한다."""
     with tempfile.TemporaryDirectory() as folder:
@@ -372,8 +372,8 @@ def test_복구방법은_Windows에서_대소문자만_다른_같은워크플로
         assert found["recipes"][0]["recipe_id"] == saved["recipe_id"]
 
 
-def test_복구방법_적용도_대소문자만_다른_같은워크플로를_거절하지_않는다():
-    """검색에서 찾은 동일 파일 레시피를 적용 단계가 '다른 워크플로'라고 막으면
+def test_복구방법_적용도_대소문자만_다른_같은매크로를_거절하지_않는다():
+    """검색에서 찾은 동일 파일 레시피를 적용 단계가 '다른 매크로'라고 막으면
     자동 복구는 발견 직후 항상 실패한다."""
     import backend.server as server
 
@@ -610,7 +610,7 @@ def test_agent_최신지문_계산실패는_heartbeat를_끊지_않고_보수적
         manager._current_bridge_fingerprint = lambda profile: (None, "계산 실패")
 
         heartbeat = manager.heartbeat("codex", "2025-06-18", 37, "a" * 64, "full")
-        assert heartbeat["last_connected_at"], "진단 실패가 heartbeat 저장까지 막았다"
+        assert heartbeat["last_connected_at"], "진단 실패가 heartbeat 저장까지 차단했다"
         status = manager._status_one("codex", heartbeat)
         assert status["state"] == "available"
         assert status["stale_bridge"] is True
@@ -791,7 +791,7 @@ def test_설정_정리에_손대기_전에_토큰이_이미_죽어_있다():
             AgentConnectionManager._atomic_write = staticmethod(original_write)
 
         assert seen.get("token_alive") is False, \
-            f"설정 파일을 고치는 순간에도 토큰이 살아 있었습니다 (순서가 거꾸로입니다): {seen}"
+            f"설정 파일을 수정하는 순간에도 토큰이 살아 있었습니다 (순서가 거꾸로입니다): {seen}"
         assert not manager.accepts_token(token)
         assert result["revoked"] is True
 
@@ -805,9 +805,9 @@ def test_설정_정리_실패는_결과에_담아_알린다():
 
         result = manager.disconnect("claude")
 
-        assert not manager.accepts_token(token), "설정 정리에 걸려 토큰이 안 지워졌습니다"
+        assert not manager.accepts_token(token), "설정 정리에 걸려 토큰이 안 삭제됐습니다"
         assert result["revoked"] is True
-        assert result["config_cleanup_error"], "정리 실패를 조용히 넘겼습니다"
+        assert result["config_cleanup_error"], "정리 실패를 알림 없이 넘겼습니다"
 
 
 def test_멀쩡한_연결_끊기는_설정도_같이_치운다():
@@ -853,4 +853,4 @@ def test_연결정보_저장은_디스크에_확정한_뒤_갈아끼운다():
     body = "\n".join(line for line in body.splitlines()
                      if not line.strip().startswith("#"))   # 주석에 걸리지 않게
     assert "flush()" in body and "fsync(" in body, \
-        "AI 연결 정보 저장이 디스크에 확정되지 않고 이름만 바꿉니다"
+        "AI 연결 정보 저장이 디스크에 확정되지 않고 이름만 변경합니다"

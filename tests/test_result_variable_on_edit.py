@@ -51,9 +51,9 @@ def test_글자_손질의_담을_변수를_고치면_변수가_생긴다():
     engine = _make_then_edit(
         srv, srv.create_text_edit, srv.TextEditCreateRequest,
         dict(var_name="처음", op="upper", source_text="abc"),
-        dict(var_name="바꾼것", op="upper", source_text="abc"))
-    assert "바꾼것" in engine.variables
-    assert "바꾼것" in engine.variable_initial
+        dict(var_name="변경한것", op="upper", source_text="abc"))
+    assert "변경한것" in engine.variables
+    assert "변경한것" in engine.variable_initial
 
 
 def test_명령_실행의_출력_변수를_고치면_변수가_생긴다():
@@ -61,18 +61,18 @@ def test_명령_실행의_출력_변수를_고치면_변수가_생긴다():
     engine = _make_then_edit(
         srv, srv.create_run_command, srv.RunCommandCreateRequest,
         dict(command="echo a", output_var="처음"),
-        dict(command="echo a", output_var="바꾼것"))
-    assert engine.variables.get("바꾼것") == ""
+        dict(command="echo a", output_var="변경한것"))
+    assert engine.variables.get("변경한것") == ""
 
 
 def test_값_담기의_변수를_고쳐도_생긴다():
-    """새 액션만의 문제가 아니었다 - 오래된 값 담기도 같이 빠져 있었다."""
+    """새 액션만의 문제가 아니었다 - 오래된 변수에 값 저장도 같이 빠져 있었다."""
     srv = _srv()
     engine = _make_then_edit(
         srv, srv.create_capture_value, srv.CaptureValueCreateRequest,
         dict(source="clipboard", var_name="처음"),
-        dict(source="clipboard", var_name="바꾼것"))
-    assert "바꾼것" in engine.variables
+        dict(source="clipboard", var_name="변경한것"))
+    assert "변경한것" in engine.variables
 
 
 # ── 처음 값의 종류 ───────────────────────────────────────────────────────
@@ -130,7 +130,7 @@ def test_담을_것이_없는_연산에는_변수를_안_만든다():
         srv = _srv()
         engine = _make_then_edit(srv, getattr(srv, fn_name),
                                  getattr(srv, model_name), made, edited)
-        assert "빈것" not in engine.variables, f"{fn_name}: 담길 일이 없는데 변수를 만들었다"
+        assert "빈것" not in engine.variables, f"{fn_name}: 저장될 일이 없는데 변수를 만들었다"
 
 
 def test_변수와_상관없는_액션에는_안_만든다():
@@ -144,10 +144,10 @@ def test_변수와_상관없는_액션에는_안_만든다():
 def test_이미_있는_변수의_값은_안_건드린다():
     """고쳐서 이미 쓰던 변수를 가리키게 해도, 그 변수에 들어 있던 값이 지워지면 안 된다."""
     srv = _srv()
-    srv.engine.variables["쓰던변수"] = "소중한 값"
-    srv.engine.variable_initial["쓰던변수"] = "소중한 값"
+    srv.engine.variables["사용하던변수"] = "소중한 값"
+    srv.engine.variable_initial["사용하던변수"] = "소중한 값"
     engine = _make_then_edit(
         srv, srv.create_text_edit, srv.TextEditCreateRequest,
         dict(var_name="처음", op="upper", source_text="abc"),
-        dict(var_name="쓰던변수", op="upper", source_text="abc"))
-    assert engine.variables["쓰던변수"] == "소중한 값"
+        dict(var_name="사용하던변수", op="upper", source_text="abc"))
+    assert engine.variables["사용하던변수"] == "소중한 값"

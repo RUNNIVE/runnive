@@ -38,7 +38,7 @@ DEFAULT_MODE = "approve"
 KIND_LABELS = {
     "create": "새로 만들기",
     "overwrite": "덮어쓰기",
-    "patch": "고치기",
+    "patch": "수정",
     "recipe": "복구 방법 적용",
     "trace": "브라우저 기록을 매크로로 저장",
     "condition": "조건 추가",
@@ -49,11 +49,11 @@ KIND_LABELS = {
 # 허락 창 제목·상태 줄(한국어 조사 때문에 '라벨 + 하려고'로 잇지 않고 문장으로 둔다).
 KIND_TITLES = {
     "create": "AI가 새 매크로를 저장하려고 합니다",
-    "overwrite": "AI가 매크로를 통째로 덮어쓰려고 합니다",
-    "patch": "AI가 매크로를 고치려고 합니다",
-    "recipe": "AI가 복구 방법으로 매크로를 고치려고 합니다",
+    "overwrite": "AI가 매크로 전체를 덮어쓰려고 합니다",
+    "patch": "AI가 매크로를 수정하려고 합니다",
+    "recipe": "AI가 복구 방법으로 매크로를 수정하려고 합니다",
     "trace": "AI가 브라우저 기록을 매크로로 저장하려고 합니다",
-    "condition": "AI가 매크로에 조건을 넣으려고 합니다",
+    "condition": "AI가 매크로에 조건을 추가하려고 합니다",
     "recording": "AI가 녹화한 동작을 매크로에 저장하려고 합니다",
     "safety": "AI가 매크로의 안전 설정을 낮추려고 합니다",
 }
@@ -62,11 +62,11 @@ KIND_TITLES = {
 RISK_FIELDS = {
     "commands": "🖥 명령 실행",
     "launch_paths": "▶️ 프로그램 실행",
-    "file_ops": "📁 파일 바꾸기",
+    "file_ops": "📁 파일 변경",
     "scripts": "⚠ 웹페이지 안 스크립트",
     "notifications": "📤 PC 밖으로 알림",
     "kills": "⚠ 프로그램 강제 종료",
-    "credentials": "🔐 비밀 값 사용",
+    "credentials": "🔐 저장한 보안 키 사용",
     "browser_steps": "🌐 웹페이지 동작",
 }
 
@@ -76,7 +76,8 @@ def normalize_mode(value: Any) -> str:
 
 
 def new_risks(before: Optional[Dict[str, Any]], after: Dict[str, Any]) -> Dict[str, List[str]]:
-    """바뀐 뒤에 **새로 생긴** 위험 단계만. 처음 만드는 매크로면 전부가 새것이다."""
+    """바뀐 뒤에 **새로 생긴** 위험 단계만. 처음 만드는 매크로면 전부가 새것이다.
+    잘리지 않은 목록(summarize_macro)끼리 비교한다 - 잘린 목록이면 뒤쪽에 넣은 단계가 새것으로 잡히지 않는다."""
     out: Dict[str, List[str]] = {}
     for field in RISK_FIELDS:
         old = set((before or {}).get(field) or [])
@@ -148,7 +149,7 @@ class AgentWriteApprovalStore:
             self._performers.pop(rid, None)
             self._trial_targets.pop(rid, None)
             entry.update(status="expired", answered_at=now,
-                         message="30분 동안 허락하지 않아 요청이 사라졌습니다. 필요하면 다시 요청하세요.")
+                         message="30분 동안 승인하지 않아 요청이 사라졌습니다. 필요하면 다시 요청하세요.")
             self._done[rid] = entry
         while len(self._done) > self.KEEP_DONE:
             self._done.pop(next(iter(self._done)))
@@ -163,7 +164,7 @@ class AgentWriteApprovalStore:
             if len(self._pending) >= self.MAX_PENDING:
                 raise WriteApprovalError(
                     "write_approval_queue_full",
-                    f"사용자 허락을 기다리는 저장 요청이 이미 {self.MAX_PENDING}개입니다. "
+                    f"사용자 승인 대기 중인 저장 요청이 이미 {self.MAX_PENDING}개입니다. "
                     "사용자가 먼저 처리한 뒤에 다시 요청하세요.", 429)
             rid = str(uuid.uuid4())
             now = self.clock()
@@ -185,19 +186,19 @@ class AgentWriteApprovalStore:
             self._trim_unlocked()
             entry = self._pending.get(request_id)
             if entry is None:
-                raise WriteApprovalError("write_request_not_found", "허락을 기다리는 저장 요청이 없습니다.", 404)
+                raise WriteApprovalError("write_request_not_found", "승인 대기 중인 저장 요청이 없습니다.", 404)
             if self._trial_running(entry):
                 raise WriteApprovalError("trial_running", "이미 시험 실행 중입니다. 끝날 때까지 기다려 주세요.", 409)
             target = self._trial_targets.get(request_id)
             if target is None:
-                raise WriteApprovalError("trial_unavailable", "이 저장 요청은 미리 돌려 볼 수 없습니다.", 409)
+                raise WriteApprovalError("trial_unavailable", "이 저장 요청은 미리 실행해 볼 수 없습니다.", 409)
             return copy.deepcopy(target)
 
     def start_trial(self, request_id: str, run_id: str) -> Dict[str, Any]:
         with self._lock:
             entry = self._pending.get(request_id)
             if entry is None:
-                raise WriteApprovalError("write_request_not_found", "허락을 기다리는 저장 요청이 없습니다.", 404)
+                raise WriteApprovalError("write_request_not_found", "승인 대기 중인 저장 요청이 없습니다.", 404)
             now = self.clock()
             entry["trial"] = {"state": "running", "run_id": str(run_id), "started_at": now}
             entry["last_activity_at"] = now
@@ -239,15 +240,15 @@ class AgentWriteApprovalStore:
             if waiting is not None and self._trial_running(waiting):
                 # 돌려 보는 중에 저장하면 사람이 결과를 보기 전에 답한 셈이 된다.
                 raise WriteApprovalError(
-                    "trial_running", "시험 실행이 끝난 뒤에 답해 주세요(F10으로 멈출 수 있습니다).", 409)
+                    "trial_running", "시험 실행이 끝난 뒤에 답해 주세요(F10으로 정지할 수 있습니다).", 409)
             entry = self._pending.pop(request_id, None)
             perform = self._performers.pop(request_id, None)
             self._trial_targets.pop(request_id, None)
         if entry is None:
-            raise WriteApprovalError("write_request_not_found", "허락을 기다리는 저장 요청이 없습니다.", 404)
+            raise WriteApprovalError("write_request_not_found", "승인 대기 중인 저장 요청이 없습니다.", 404)
         entry["answered_at"] = self.clock()
         if not approved:
-            entry.update(status="denied", message="사용자가 저장을 거절했습니다. 바뀐 것은 없습니다.")
+            entry.update(status="denied", message="사용자가 저장을 거절했습니다. 변경된 내용이 없습니다.")
         else:
             try:
                 result = perform() if perform else {}
@@ -255,9 +256,9 @@ class AgentWriteApprovalStore:
                 entry.update(status="failed", error={
                     "code": getattr(exc, "code", "write_failed"),
                     "message": getattr(exc, "message", None) or str(exc),
-                }, message="허락했지만 저장하지 못했습니다(아무것도 바뀌지 않았습니다).")
+                }, message="승인했지만 저장하지 못했습니다(아무것도 변경되지 않았습니다).")
             else:
-                entry.update(status="applied", result=result, message="사용자가 허락해 저장했습니다.")
+                entry.update(status="applied", result=result, message="사용자가 승인해 저장했습니다.")
         with self._lock:
             self._done[request_id] = entry
             self._trim_unlocked()
@@ -270,5 +271,5 @@ class AgentWriteApprovalStore:
             entry = self._pending.get(request_id) or self._done.get(request_id)
             if entry is None or (connection is not None and connection != "local"
                                  and entry.get("connection") != connection):
-                raise WriteApprovalError("write_request_not_found", "그런 저장 요청이 없습니다.", 404)
+                raise WriteApprovalError("write_request_not_found", "해당 저장 요청이 없습니다.", 404)
             return self._public(entry)

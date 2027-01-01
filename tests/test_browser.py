@@ -298,9 +298,9 @@ def test_리허설에서는_실행하지_않는다():
 SRC = '''
 cycle "웹작업":
     browser "열기" op=goto url="https://example.com"
-    browser "기다리기" op=wait_for selector="#result" timeout=15s
+    browser "대기" op=wait_for selector="#result" timeout=15s
     browser "읽기" op=read selector=".price" into="가격글자"
-    browser "넣기" op=fill selector="#q" value="${검색어}"
+    browser "추가" op=fill selector="#q" value="${검색어}"
     browser "누르기" op=click selector="button[type=submit]" on_error=stop
     browser "세기" op=eval script="document.querySelectorAll('.item').length" into="개수" port=9333 tab="example.com"
 
@@ -321,9 +321,9 @@ def test_스크립트로_읽힌다():
     data = script_format.parse_script(SRC, assets_dir=None)
     acts = {a["name"]: a for a in data["actions"].values()}
     assert acts["열기"]["url"] == "https://example.com"
-    assert acts["기다리기"]["timeout"] == 15.0
+    assert acts["대기"]["timeout"] == 15.0
     assert acts["읽기"]["var_name"] == "가격글자"
-    assert acts["넣기"]["value"] == "${검색어}"
+    assert acts["추가"]["value"] == "${검색어}"
     assert acts["누르기"]["selector"] == "button[type=submit]"
     assert acts["누르기"]["on_error"] == "stop"
     assert acts["세기"]["port"] == 9333
@@ -452,8 +452,8 @@ def test_동작에_없는_칸은_내보내지_않는다():
         'cycle "c":\n    browser "a" op=click selector="#x"\n'
         '\nsequence:\n    run cycle "c"\n', assets_dir=None)
     for action in data["actions"].values():
-        action["script"] = "쓰이지 않는 값"
-        action["url"] = "쓰이지 않는 값"
+        action["script"] = "사용되지 않는 값"
+        action["url"] = "사용되지 않는 값"
     text = script_format.generate_script(data, assets_dir=None)
     assert "script=" not in text and "url=" not in text, text
 
@@ -497,7 +497,7 @@ def test_웹소켓_동기_클라이언트가_패키징_목록에_있다():
     spec = (root / "Ornel.spec").read_text(encoding="utf-8")
     assert "'websockets.sync.client'" in spec, (
         "Ornel.spec의 hiddenimports에 websockets.sync.client가 없습니다 - "
-        "배포본에서 브라우저 액션만 조용히 죽습니다")
+        "배포본에서 브라우저 액션만 알림 없이 죽습니다")
 
 
 def test_uvicorn은_동기_클라이언트를_끌어오지_않는다():
@@ -517,7 +517,7 @@ def test_uvicorn은_동기_클라이언트를_끌어오지_않는다():
 
 
 def test_전체_실행_제한시간이_대기_도중에도_듣는다():
-    """"나타날 때까지 기다리기"는 최대 몇 분씩 붙잡을 수 있다. 찾아 클릭의 "지정 시간
+    """"나타날 때까지 기다리기"는 최대 몇 분씩 붙잡을 수 있다. 화면 인식 클릭의 "지정 시간
     동안 반복"이 이미 지키는 선이고 여기도 같아야 한다."""
     import time
 
@@ -531,7 +531,7 @@ def test_전체_실행_제한시간이_대기_도중에도_듣는다():
     started = time.time()
     try:
         _run(engine, op="wait_for", selector="#영영없음", timeout=60)
-        raise AssertionError("전체 제한시간이 지났는데 계속 기다렸다")
+        raise AssertionError("전체 제한시간이 지났는데 계속 대기했다")
     except macro_core.MacroTriggerException:
         pass
     assert time.time() - started < 15

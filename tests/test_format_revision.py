@@ -18,14 +18,15 @@ import macro_core
 from macro_core import FORMAT_REVISION, MacroEngine
 
 # 개정 번호마다 그때의 아는 칸 목록 지문. 목록을 바꿨다면 FORMAT_REVISION을 1 올리고 새 지문을 여기 더하세요.
-FIELD_FINGERPRINTS = {1: "f34d30c0d2ca0b0b"}  # 출시 전이라 1에 더한다(되돌릴 수 없는 액션 irreversible 2026-12-12, 녹화 클릭 그림 click_snap_slots·녹화 키 recorded_key_input 2026-12-05, 실행 순서 after_loop_wait 2026-11-22, 알림 desktop·조건 search_window 2026-11-22, 시간 조건 요일 weekdays 2026-11-22, 프로그램 실행 wait_window·wait_title 2026-11-14, 갈림길 check_once 2026-11-08, text_match 2026-10-24, 4차 C·D 칸들·B6 takeover_pause·A9 wait_download·자판 ID·D1 yield_to_others·E4 quota_wait 2026-10-25, 🧩 ui_element 2026-11-16)
+FIELD_FINGERPRINTS = {1: "402a8a409ec5191f", 2: "02d25a6b72443ab5"}  # 2: 녹화의 caps_lock(2026-12-26, 시험판을 공개한 뒤라 올림)
+#  # 출시 전이라 1에 더한다(AI에게 일 시키기 ai_task·allow_edits 2026-12-15, 파일 속 글자 바꾸기 replace_all 2026-12-15, 되돌릴 수 없는 액션 irreversible 2026-12-12, 녹화 클릭 그림 click_snap_slots·녹화 키 recorded_key_input 2026-12-05, 실행 순서 after_loop_wait 2026-11-22, 알림 desktop·조건 search_window 2026-11-22, 시간 조건 요일 weekdays 2026-11-22, 프로그램 실행 wait_window·wait_title 2026-11-14, 조건 분기 check_once 2026-11-08, text_match 2026-10-24, 4차 C·D 칸들·B6 takeover_pause·A9 wait_download·자판 ID·D1 yield_to_others·E4 quota_wait 2026-10-25, 🧩 ui_element 2026-11-16)
 
 
 def test_아는_칸_목록이_바뀌면_개정_번호를_올린다():
     from script_known_fields import KNOWN_FIELDS
     now = hashlib.sha256(" ".join(sorted(KNOWN_FIELDS)).encode()).hexdigest()[:16]
     assert FIELD_FINGERPRINTS.get(FORMAT_REVISION) == now, (
-        f"script_known_fields.py가 바뀌었습니다(지문 {now}). macro_core.FORMAT_REVISION을 올리고 "
+        f"script_known_fields.py가 변경됐습니다(지문 {now}). macro_core.FORMAT_REVISION을 올리고 "
         f"이 파일의 FIELD_FINGERPRINTS에 {{{FORMAT_REVISION + 1}: \"{now}\"}}를 더하세요 - 그래야 옛 앱이 "
         f"새 파일을 열 때 알립니다.")
 

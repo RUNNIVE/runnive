@@ -92,17 +92,17 @@ def read(blob: bytes) -> Dict[str, Any]:
     if not blob:
         raise BundleError("empty_bundle", "빈 파일입니다.")
     if len(blob) > MAX_BUNDLE_BYTES:
-        raise BundleError("bundle_too_large", f"꾸러미가 너무 큽니다({MAX_BUNDLE_BYTES // (1024 * 1024)}MB까지).")
+        raise BundleError("bundle_too_large", f"패키지가 너무 큽니다({MAX_BUNDLE_BYTES // (1024 * 1024)}MB까지).")
     try:
         zf = zipfile.ZipFile(io.BytesIO(blob))
     except zipfile.BadZipFile as exc:
-        raise BundleError("not_a_bundle", "RUNNIVE 작업 꾸러미(.ornel)가 아닙니다.") from exc
+        raise BundleError("not_a_bundle", "RUNNIVE 작업 패키지(.ornel)가 아닙니다.") from exc
     with zf:
         infos = [info for info in zf.infolist() if not info.is_dir()]
         if len(infos) > MAX_FILES:
-            raise BundleError("bundle_too_many_files", "꾸러미에 파일이 너무 많습니다.")
+            raise BundleError("bundle_too_many_files", "패키지에 파일이 너무 많습니다.")
         if sum(info.file_size for info in infos) > MAX_UNPACKED_BYTES:
-            raise BundleError("bundle_too_large", "꾸러미를 풀면 너무 큽니다.")
+            raise BundleError("bundle_too_large", "패키지를 풀면 너무 큽니다.")
         names = set()
         for info in infos:
             name = info.filename
@@ -112,27 +112,27 @@ def read(blob: bytes) -> Dict[str, Any]:
                     and name[7:] not in ("..",) and ".." not in name[7:]:
                 pass
             else:
-                raise BundleError("bundle_unexpected_file", f"꾸러미에 받을 수 없는 파일이 있습니다: {name[:80]}")
+                raise BundleError("bundle_unexpected_file", f"패키지에 받을 수 없는 파일이 있습니다: {name[:80]}")
             if name in names:
-                raise BundleError("bundle_unexpected_file", f"꾸러미에 같은 이름의 파일이 두 번 있습니다: {name[:80]}")
+                raise BundleError("bundle_unexpected_file", f"패키지에 같은 이름의 파일이 두 번 있습니다: {name[:80]}")
             names.add(name)
         if MANIFEST not in names or WORKFLOW not in names:
-            raise BundleError("not_a_bundle", "RUNNIVE 작업 꾸러미(.ornel)가 아닙니다(bundle.json·workflow.ams가 없음).")
+            raise BundleError("not_a_bundle", "RUNNIVE 작업 패키지(.ornel)가 아닙니다(bundle.json·workflow.ams가 없음).")
         try:
             manifest = json.loads(zf.read(MANIFEST).decode("utf-8"))
         except (ValueError, UnicodeDecodeError) as exc:
-            raise BundleError("bundle_damaged", "꾸러미 설명(bundle.json)을 읽지 못했습니다.") from exc
+            raise BundleError("bundle_damaged", "패키지 설명(bundle.json)을 읽지 못했습니다.") from exc
         if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
-            raise BundleError("not_a_bundle", "RUNNIVE 작업 꾸러미(.ornel)가 아닙니다.")
+            raise BundleError("not_a_bundle", "RUNNIVE 작업 패키지(.ornel)가 아닙니다.")
         if not isinstance(manifest.get("version"), int) or manifest["version"] > VERSION:
-            raise BundleError("bundle_too_new", "더 새로운 RUNNIVE에서 만든 꾸러미입니다. RUNNIVE를 업데이트한 뒤 가져오세요.")
+            raise BundleError("bundle_too_new", "더 새로운 RUNNIVE에서 만든 패키지입니다. RUNNIVE를 업데이트한 뒤 가져오세요.")
         files = {name: zf.read(name) for name in names if name != MANIFEST}
     expected = manifest.get("sha256") if isinstance(manifest.get("sha256"), dict) else {}
     for name, blob_part in files.items():
         if expected.get(name) != _sha(blob_part):
-            raise BundleError("bundle_damaged", f"꾸러미가 손상되었거나 누가 고쳤습니다(지문이 다름: {name[:80]}).")
+            raise BundleError("bundle_damaged", f"패키지가 손상되었거나 누가 수정했습니다(지문이 다름: {name[:80]}).")
     if set(expected) - set(files):
-        raise BundleError("bundle_damaged", "꾸러미에서 파일이 빠졌습니다.")
+        raise BundleError("bundle_damaged", "패키지에서 파일이 빠졌습니다.")
     try:
         script = files.pop(WORKFLOW).decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -150,7 +150,7 @@ def parse(bundle: Dict[str, Any]) -> Dict[str, Any]:
         try:
             return script_format.parse_script(bundle["script"], assets_dir=tmp)
         except script_format.ScriptParseError as exc:
-            raise BundleError("bundle_invalid_script", f"꾸러미의 작업 글을 읽지 못했습니다: {exc}") from exc
+            raise BundleError("bundle_invalid_script", f"패키지의 작업 내용을 읽지 못했습니다: {exc}") from exc
 
 
 def safety_summary(data: Dict[str, Any], known_credentials: Optional[Iterable[str]] = None) -> Dict[str, Any]:

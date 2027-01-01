@@ -139,7 +139,7 @@ class PromptScheduleStore:
                 f"예약 목록을 읽을 수 없습니다: {exc}") from exc
         raw = payload.get("schedules") if isinstance(payload, dict) else None
         # 담긴 것 하나하나까지 본다. 한 줄이 망가졌다고 나머지 예약까지 잃으면 안 된다
-        # (복구 방법 저장소·워크플로 카탈로그에서 같은 일을 겪었다).
+        # (복구 방법 저장소·매크로 카탈로그에서 같은 일을 겪었다).
         self._cache = [item for item in (raw or []) if isinstance(item, dict)]
         return self._cache
 
@@ -189,7 +189,7 @@ class PromptScheduleStore:
                 raise ValueError
         except (ValueError, IndexError):
             raise PromptScheduleError(
-                "invalid_time", "보낼 시각은 HH:MM 모양이어야 합니다(예: 00:03).") from None
+                "invalid_time", "전송 시각은 HH:MM 형식이어야 합니다(예: 00:03).") from None
 
         date = _clean(payload.get("date"), 10)
         if repeat == "once":
@@ -198,16 +198,16 @@ class PromptScheduleStore:
             except ValueError:
                 raise PromptScheduleError(
                     "invalid_date",
-                    "한 번만 보낼 때는 날짜가 YYYY-MM-DD 모양이어야 합니다.") from None
+                    "한 번만 전송할 때는 날짜가 YYYY-MM-DD 형식이어야 합니다.") from None
 
         via = str(payload.get("via") or "window")
         if via not in VIAS:
-            raise PromptScheduleError("invalid_via", "보내는 방법은 창 또는 터미널 AI여야 합니다.")
+            raise PromptScheduleError("invalid_via", "전송 방법은 창 또는 터미널 AI여야 합니다.")
         folder = _clean(payload.get("folder"), 400)
         # 일을 이어 시킬 때만 폴더가 필요하다(그 폴더의 가장 최근 대화를 잇는다). 한도 켜기는 빈 임시 폴더에서 돈다.
         if via != "window" and kind == "prompt":
             if not folder:
-                raise PromptScheduleError("folder_required", "이어갈 대화가 있는 작업 폴더를 적어야 합니다.")
+                raise PromptScheduleError("folder_required", "이어갈 대화가 있는 작업 폴더를 입력해야 합니다.")
             if not os.path.isdir(folder):
                 raise PromptScheduleError("folder_missing", f"작업 폴더를 찾지 못했습니다: {folder}")
 
@@ -215,24 +215,24 @@ class PromptScheduleStore:
         if not window_title and via == "window":
             raise PromptScheduleError(
                 "window_required",
-                "글을 넣을 창을 골라야 합니다. 열린 창 목록에서 고르면 제목이 채워집니다.")
+                "글을 입력할 창을 선택해야 합니다. 열린 창 목록에서 선택하면 제목이 채워집니다.")
 
         text = str(payload.get("text") or "").strip()
         if not text:
             text = DEFAULT_PRIME_TEXT if kind == "prime" else ""
         if not text:
             raise PromptScheduleError(
-                "text_required", "보낼 내용을 적어야 합니다.")
+                "text_required", "전송 내용을 입력해야 합니다.")
         if len(text) > MAX_PROMPT_TEXT:
             raise PromptScheduleError(
                 "text_too_long",
-                f"보낼 내용은 {MAX_PROMPT_TEXT:,}자까지입니다(지금 {len(text):,}자).")
+                f"전송 내용은 {MAX_PROMPT_TEXT:,}자까지입니다(지금 {len(text):,}자).")
 
         return {
             "name": _clean(payload.get("name"), 60) or (
-                "한도 미리 켜기" if kind == "prime" else "프롬프트 보내기"),
+                "한도 미리 시작" if kind == "prime" else "프롬프트 전송"),
             "kind": kind,
-            "enabled": bool(payload.get("enabled", True)),
+            "enabled": payload.get("enabled") is None or bool(payload["enabled"]),
             "time": f"{hour:02d}:{minute:02d}",
             "repeat": repeat,
             "date": date,
@@ -268,6 +268,8 @@ class PromptScheduleStore:
 
     def update(self, schedule_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         entry = self._validate(payload)
+        if payload.get("enabled") is None:
+            entry.pop("enabled")            # 수정이 켜짐을 말하지 않았으면 그대로 둔다 - 꺼 둔 예약을 고쳤더니 켜졌다(2026-12-31)
         with self._lock:
             schedules = list(self._load_unlocked())
             for index, item in enumerate(schedules):
@@ -281,6 +283,16 @@ class PromptScheduleStore:
                     self._save_unlocked(schedules)
                     return dict(merged)
         raise PromptScheduleError("schedule_not_found", "예약을 찾을 수 없습니다.", 404)
+
+    def set_enabled(self, schedule_id: str, enabled: bool) -> Dict[str, Any]:
+        """목록의 켜기·끄기. 다른 칸은 검사하지 않는다 - 작업 폴더가 없어진 예약도 끌 수 있어야 한다."""
+        fields: Dict[str, Any] = {"enabled": bool(enabled)}
+        if enabled:
+            fields["armed_at"] = time.time()    # 꺼 둔 사이 지난 회차는 놓친 것이 아니다
+        saved = self._merge(schedule_id, fields)
+        if saved is None:
+            raise PromptScheduleError("schedule_not_found", "예약을 찾을 수 없습니다.", 404)
+        return saved
 
     def delete(self, schedule_id: str) -> int:
         with self._lock:
@@ -543,25 +555,25 @@ class PromptScheduler:
                 gap = _dst_gap_seconds(target)
                 if gap and 늦은정도 <= gap + GRACE_SECONDS:
                     # 봄 서머타임: 02:00~03:00이 없는 날의 '02:30'. 시계가 뛰어넘은 바로 뒤를 제 시각으로 본다 - 예전엔
-                    # '30분 지나서 알았습니다 (앱이 꺼져 있었거나…)'로 놓쳤다(r22). 엔진 시간 조건과 같은 규칙.
+                    # '30분 지나서 확인했습니다 (앱이 꺼져 있었거나…)'로 놓쳤다(r22). 엔진 시간 조건과 같은 규칙.
                     늦은정도 -= gap
                     if self._busy_noted.get(schedule_id) != key:
                         self._say(f"⏰ '{schedule.get('name')}' 예약 시각({schedule.get('time')})은 오늘 서머타임 전환으로 "
-                                  "없는 시각이라 지금 보냅니다.")
+                                  "없는 시각이라 지금 전송합니다.")
             if 늦은정도 > GRACE_SECONDS:
                 busy_for_key = self._busy_noted.pop(schedule_id, None) == key
                 busy_reason = self._busy_reason.pop(schedule_id, "")
                 if busy_for_key:
                     # 앱은 켜져 있었고 제 시각에 알았다 - 유예 시간 내내 다른 일이 입력을 쓰고 있었을 뿐이다. 예전엔 아래의
-                    # '앱이 꺼져 있었거나 PC가 잠들어 있었던 것 같습니다'로 덮여, 진짜 까닭(매크로 실행 중 등)이 사라졌다(r20).
+                    # '앱이 꺼져 있었거나 PC가 절전 모드였을 수 있습니다'로 덮여, 진짜 까닭(매크로 실행 중 등)이 사라졌다(r20).
                     # 까닭은 서버의 거절 문구 그대로라 '…먼저 끝내세요.'처럼 마침표로 끝나는 말이 온다 - 괄호 안에 넣는다.
-                    why = busy_reason.strip().rstrip(".。 ") or "다른 일이 키보드를 쓰고 있었습니다"
+                    why = busy_reason.strip().rstrip(".。 ") or "다른 일이 키보드를 사용하고 있었습니다"
                     self.store.note_result(
                         schedule_id, "missed",
-                        f"{schedule.get('time')}부터 {GRACE_SECONDS / 60:.0f}분 동안 보낼 수 없어 보내지 않았습니다"
-                        f" (까닭: {why}).", occurrence=key)
-                    self._say(f"⏰ '{schedule.get('name')}'을(를) 보내지 않았습니다 — {GRACE_SECONDS / 60:.0f}분 동안 "
-                              f"보낼 수 없었습니다(까닭: {why}).")
+                        f"{schedule.get('time')}부터 {GRACE_SECONDS / 60:.0f}분 동안 전송할 수 없어 전송하지 않았습니다"
+                        f" (이유: {why}).", occurrence=key)
+                    self._say(f"⏰ '{schedule.get('name')}'을(를) 전송하지 않았습니다 — {GRACE_SECONDS / 60:.0f}분 동안 "
+                              f"전송할 수 없었습니다(이유: {why}).")
                     결과.append({"id": schedule_id, "result": "missed"})
                     continue
                 if _armed_after(schedule, target, now):
@@ -572,10 +584,10 @@ class PromptScheduler:
                 # 넘어가면 사용자는 나간 줄 알고 아침에 빈손으로 돌아온다.
                 self.store.note_result(
                     schedule_id, "missed",
-                    f"{schedule.get('time')} 예약을 {_how_late(늦은정도)} 지나서 알았습니다"
-                    f" (앱이 꺼져 있었거나 PC가 잠들어 있었던 것 같습니다).", occurrence=key)
+                    f"{schedule.get('time')} 예약을 {_how_late(늦은정도)} 지나서 확인했습니다"
+                    f" (앱이 꺼져 있었거나 PC가 절전 모드였을 수 있습니다).", occurrence=key)
                 self._say(f"⏰ '{schedule.get('name')}' 예약을 놓쳤습니다"
-                          f" — 제 시각에서 {GRACE_SECONDS / 60:.0f}분이 지나 보내지 않았습니다.")
+                          f" — 제 시각에서 {GRACE_SECONDS / 60:.0f}분이 지나 전송하지 않았습니다.")
                 결과.append({"id": schedule_id, "result": "missed"})
                 continue
             if self._busy_noted.get(schedule_id) != key and _armed_after(schedule, target, now):
@@ -604,7 +616,7 @@ class PromptScheduler:
         occurrence(정한 회차)가 있으면 **보내기 전에** 그 회차를 다뤘다고 파일에 남긴다."""
         if not self._send_lock.acquire(blocking=False):
             return {"id": str(schedule.get("id") or ""), "result": "skipped_busy",
-                    "detail": "다른 예약을 보내는 중입니다."}
+                    "detail": "다른 예약을 전송하는 중입니다."}
         try:
             return self._fire_locked(schedule, quiet, occurrence)
         finally:
@@ -617,14 +629,14 @@ class PromptScheduler:
 
         # 터미널로 보내면 키보드를 안 쓴다 - 매크로가 도는 중이어도, 화면이 잠겨 있어도 된다.
         if (schedule.get("via") or "window") != "window":
-            return self._fire_terminal(schedule)
+            return self._fire_terminal(schedule, 이름, occurrence)
 
         막는것 = self.busy_callback() if self.busy_callback else None
         if 막는것:
             if not quiet:                   # 다시 해 볼 때마다 같은 말을 되풀이하지 않는다
                 self.store.note_result(schedule_id, "skipped_busy", str(막는것))
-                self._say(f"⏰ '{이름}'을(를) 아직 보내지 못했습니다 — {막는것}. "
-                          f"{GRACE_SECONDS / 60:.0f}분 안에 끝나면 그때 보냅니다.")
+                self._say(f"⏰ '{이름}'을(를) 아직 전송하지 못했습니다 — {막는것}. "
+                          f"{GRACE_SECONDS / 60:.0f}분 안에 끝나면 그때 전송합니다.")
             return {"id": schedule_id, "result": "skipped_busy", "detail": str(막는것)}
         try:
             return self._send_claimed(schedule, schedule_id, 이름, occurrence)
@@ -635,15 +647,32 @@ class PromptScheduler:
                 except Exception:
                     pass
 
+    def _claim_occurrence(self, schedule_id: str, 이름: str, occurrence: Optional[str],
+                          running: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """보내기 전에 이 회차를 다뤘다고 파일에 남긴다. 못 남기면 '못 보냄' 결과를 돌려준다 - 부르는 쪽은 보내지 않는다.
+        **창으로 보내는 길과 터미널로 보내는 길이 모두 여기를 거친다** - 터미널 길만 빠져 있어, 보낸 직후 앱을 다시 켜면
+        같은 글이 또 나갔다(2026-12-31). '지금 바로 전송'(occurrence=None)은 회차가 아니라 남기지 않는다.
+
+        running(터미널 길): 목록에 보일 '실행 중' 글. 회차와 **한 번에** 저장한다 - 따로 저장하다 둘째만 실패하면
+        보내지 않았는데 목록에는 어제의 '전송됨'이 그대로 남았다."""
+        if occurrence is None and running is None:
+            return None
+        try:
+            if running is None:
+                self.store.mark_handled(schedule_id, occurrence)
+            elif self.store.note_result(schedule_id, "running", running, occurrence=occurrence) is None:
+                raise PromptScheduleError("schedule_not_found", "예약을 찾을 수 없습니다.", 404)
+        except Exception as exc:
+            # 남기지 못한 채 보내면, 다시 켰을 때 같은 글이 또 나갈 수 있다 - 안 보낸다.
+            self._say(f"⏰ '{이름}'을(를) 전송하지 않았습니다 — 전송한 기록을 저장할 수 없습니다: {exc}")
+            return {"id": schedule_id, "result": "failed", "detail": f"전송한 기록을 저장할 수 없습니다: {exc}"}
+        return None
+
     def _send_claimed(self, schedule: Dict[str, Any], schedule_id: str, 이름: str,
                       occurrence: Optional[str]) -> Dict[str, Any]:
-        if occurrence is not None:
-            try:
-                self.store.mark_handled(schedule_id, occurrence)
-            except Exception as exc:
-                # 남기지 못한 채 보내면, 다시 켰을 때 같은 글이 또 나갈 수 있다 - 안 보낸다.
-                self._say(f"⏰ '{이름}'을(를) 보내지 않았습니다 — 보낸 기록을 남길 수 없습니다: {exc}")
-                return {"id": schedule_id, "result": "failed", "detail": f"보낸 기록을 남길 수 없습니다: {exc}"}
+        failed = self._claim_occurrence(schedule_id, 이름, occurrence)
+        if failed:
+            return failed
 
         try:
             결과 = self.sender(
@@ -652,34 +681,45 @@ class PromptScheduler:
                 text=schedule.get("text") or "")
         except Exception as exc:
             self.store.note_result(schedule_id, "failed", f"{type(exc).__name__}: {exc}")
-            self._say(f"⏰ '{이름}'을(를) 보내지 못했습니다: {exc}")
+            self._say(f"⏰ '{이름}'을(를) 전송하지 못했습니다: {exc}")
             return {"id": schedule_id, "result": "failed", "detail": str(exc)}
 
         상태 = "sent" if 결과.get("sent") else "failed"
         상세 = str(결과.get("detail") or "")
         self.store.note_result(schedule_id, 상태, 상세)
-        self._say(f"⏰ '{이름}'을(를) 보냈습니다." if 상태 == "sent"
-                  else f"⏰ '{이름}'을(를) 보내지 못했습니다 — {상세}")
+        self._say(f"⏰ '{이름}'을(를) 전송했습니다." if 상태 == "sent"
+                  else f"⏰ '{이름}'을(를) 전송하지 못했습니다 — {상세}")
         return {"id": schedule_id, "result": 상태, "detail": 상세}
 
-    def _fire_terminal(self, schedule: Dict[str, Any]) -> Dict[str, Any]:
+    def _fire_terminal(self, schedule: Dict[str, Any], 이름: str,
+                       occurrence: Optional[str]) -> Dict[str, Any]:
         """터미널 AI로 보낸다. 일이 몇 시간 걸릴 수 있어 따로 돌리고 바로 돌아온다."""
         from .headless_judge import _Job
 
         schedule_id = str(schedule.get("id") or "")
         if not self.terminal_sender:
-            detail = "터미널로 보내는 길이 연결되지 않았습니다."
+            detail = "터미널로 전송하는 기능이 연결되지 않았습니다."
             self.store.note_result(schedule_id, "failed", detail)
             return {"id": schedule_id, "result": "failed", "detail": detail}
         job = _Job()
         with self._lock:
             if schedule_id in self._running:
-                return {"id": schedule_id, "result": "skipped_running", "detail": "지난 차례가 아직 도는 중입니다."}
+                return {"id": schedule_id, "result": "skipped_running", "detail": "이전 실행이 아직 실행 중입니다."}
             self._running[schedule_id] = job
-        self.store.note_result(schedule_id, "running", "보냈습니다. 끝나면 결과가 여기에 보입니다.")
+        try:
+            failed = self._claim_occurrence(schedule_id, 이름, occurrence,
+                                            running="전송했습니다. 끝나면 결과가 여기에 보입니다.")
+        except Exception:
+            with self._lock:                # 시작하지 못했는데 '실행 중'으로 남으면 다음 회차도 못 나간다
+                self._running.pop(schedule_id, None)
+            raise
+        if failed:
+            with self._lock:
+                self._running.pop(schedule_id, None)
+            return failed
         threading.Thread(target=self._terminal_work, args=(schedule, job), daemon=True,
                          name="ornel-prompt-terminal").start()
-        return {"id": schedule_id, "result": "running", "detail": "보냈습니다. 끝나면 결과가 목록에 보입니다."}
+        return {"id": schedule_id, "result": "running", "detail": "전송했습니다. 끝나면 결과가 목록에 보입니다."}
 
     @staticmethod
     def _quota_wait(exc: Exception, rounds: int) -> Optional[float]:
@@ -698,7 +738,7 @@ class PromptScheduler:
                     break
                 except Exception as exc:
                     if job.cancelled.is_set():
-                        state, detail = "cancelled", "도중에 멈췄습니다."
+                        state, detail = "cancelled", "도중에 정지했습니다."
                         break
                     state, detail = "failed", str(getattr(exc, "message", "") or exc)
                     wait = self._quota_wait(exc, rounds)
@@ -706,10 +746,10 @@ class PromptScheduler:
                         break
                     rounds += 1
                     again = datetime.fromtimestamp(time.time() + wait).strftime("%H:%M")
-                    self.store.note_result(schedule_id, "waiting", f"사용 한도가 아직 안 풀렸습니다. {again}에 다시 보냅니다.")
-                    self._say(f"⏰ '{이름}' — 사용 한도가 아직 안 풀려 {again}에 다시 보냅니다.")
+                    self.store.note_result(schedule_id, "waiting", f"사용 한도가 아직 안 풀렸습니다. {again}에 다시 전송합니다.")
+                    self._say(f"⏰ '{이름}' — 사용 한도가 아직 안 풀려 {again}에 다시 전송합니다.")
                     if job.cancelled.wait(wait):
-                        state, detail = "cancelled", "한도를 기다리다 멈췄습니다."
+                        state, detail = "cancelled", "한도를 기다리다 정지했습니다."
                         break
         finally:
             # 결과를 먼저 적고 '도는 중'에서 뺀다 - 거꾸로면 그 사이 새로 시작한 차례의 '도는 중'을 옛 결과가 덮는다.
@@ -719,8 +759,8 @@ class PromptScheduler:
                 with self._lock:
                     self._running.pop(schedule_id, None)
                 self._set_awake(False)
-        self._say({"sent": f"⏰ '{이름}'을(를) 끝냈습니다.", "cancelled": f"⏰ '{이름}'을(를) 멈췄습니다."}.get(
-            state, f"⏰ '{이름}'을(를) 끝내지 못했습니다 — {detail}"))
+        self._say({"sent": f"⏰ '{이름}'을(를) 완료했습니다.", "cancelled": f"⏰ '{이름}'을(를) 정지했습니다."}.get(
+            state, f"⏰ '{이름}'을(를) 완료하지 못했습니다 — {detail}"))
 
 
 def _quota_wait_seconds(exc: Exception, rounds: int, now: float) -> Optional[float]:
@@ -787,15 +827,15 @@ def send_to_window(*, window_title: str, process_name: str = "",
         제목들 = ", ".join(f"\"{w['title']}\"" for w in 맞는창[:3])
         return {"sent": False,
                 "detail": f"조건에 맞는 창이 {len(맞는창)}개입니다({제목들}). "
-                          f"창 제목을 더 자세히 적어 하나만 남기세요."}
+                          f"창 제목을 더 자세히 입력해 하나만 남기세요."}
 
     hwnd = 맞는창[0]["hwnd"]
     if window_utils.is_minimized(hwnd):
         window_utils.restore_window(hwnd)
     if not window_utils.focus_window(hwnd):
         return {"sent": False,
-                "detail": "Windows가 창을 앞으로 가져오는 것을 막았습니다"
-                          " (그 순간 사용자가 다른 창을 쓰고 있으면 일어납니다)."}
+                "detail": "Windows가 창을 앞으로 가져오는 것을 차단했습니다"
+                          " (그 순간 사용자가 다른 창을 사용하고 있으면 일어납니다)."}
     # 포커스는 비동기로 옮겨간다. 옮겨갔는지 **확인하고** 친다.
     for _ in range(20):
         if window_utils.foreground_window() == hwnd:
@@ -816,12 +856,12 @@ def send_to_window(*, window_title: str, process_name: str = "",
     try:
         # 맨 앞을 확인한 뒤로 사람이 다른 창을 눌렀을 수 있다 - 치기 직전마다 다시 본다.
         if window_utils.foreground_window() != hwnd:
-            return {"sent": False, "detail": "보내기 직전에 다른 창이 맨 앞으로 왔습니다. 아무것도 입력하지 않았습니다."}
+            return {"sent": False, "detail": "전송하기 직전에 다른 창이 맨 앞에 표시됐습니다. 아무것도 입력하지 않았습니다."}
         keyboard.press_and_release("ctrl+v")
         time.sleep(0.15)      # 붙여넣기가 창에 반영될 틈
         if window_utils.foreground_window() != hwnd:
-            return {"sent": False, "detail": "붙여넣은 뒤 다른 창이 맨 앞으로 왔습니다. Enter를 치지 않았으니 그 창의 입력칸을 확인하세요."}
+            return {"sent": False, "detail": "붙여넣은 뒤 다른 창이 맨 앞에 표시됐습니다. Enter를 누르지 않았으니 대상 창의 입력란을 확인하세요."}
         keyboard.press_and_release("enter")
     finally:
         _restore_clipboard_later(MacroEngine, saved, own_sequence)
-    return {"sent": True, "detail": f"\"{맞는창[0]['title']}\" 창에 보냈습니다."}
+    return {"sent": True, "detail": f"\"{맞는창[0]['title']}\" 창에 전송했습니다."}

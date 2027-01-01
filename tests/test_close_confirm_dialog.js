@@ -37,6 +37,19 @@ function setup({ dirty = true, relays = 0, saveResult = true, running = false, r
 const tick = () => new Promise(r => setTimeout(r, 5));
 
 (async () => {
+    // even a clean macro can have a minimized draft.
+    context.RecordTimeline = { dirty: () => true };
+    const draft = setup({ dirty: false });
+    let asked = 0;
+    draft.client.confirmDialog = async msg => { assert(msg.includes('녹화 편집')); asked++; return false; };
+    await draft.client.confirmAppClose();
+    assert.strictEqual(asked, 1);
+    assert.deepStrictEqual(draft.client.posts, []);
+    draft.client.confirmDialog = async () => true;
+    await draft.client.confirmAppClose();
+    assert.deepStrictEqual(draft.client.posts, ['app/close']);
+    delete context.RecordTimeline;
+
     // 수정 있음 → 저장하고 닫기(저장 성공) → 닫는다
     let t = setup();
     await t.client.confirmAppClose();
@@ -78,12 +91,12 @@ const tick = () => new Promise(r => setTimeout(r, 5));
     assert.deepStrictEqual(t.client.posts, ['app/close']);
 
     // 실행 중·녹화 중·녹화 검토 중이면 저장할 것이 없어도 묻는다(2026-11-26 디버깅 - 예전엔 바로 닫았다)
-    for (const [state, title, word] of [[{ running: true }, '매크로가 실행 중입니다', '실행을 멈추고'],
+    for (const [state, title, word] of [[{ running: true }, '매크로가 실행 중입니다', '실행을 정지하고'],
                                         [{ recording: true }, '녹화 중입니다', '버립니다'],
-                                        [{ pending_record: 7 }, '녹화한 동작을 아직 넣지 않았습니다', '7개']]) {
+                                        [{ pending_record: 7 }, '녹화한 동작을 아직 추가하지 않았습니다', '7개']]) {
         t = setup({ dirty: false, ...state });
         await t.client.confirmAppClose();
-        assert.deepStrictEqual(t.client.posts, [], `${title}인데 묻지 않고 닫았습니다`);
+        assert.deepStrictEqual(t.client.posts, [], `${title}인데 확인하지 않고 닫았습니다`);
         assert.strictEqual(t.els['close-confirm-modal'].style.display, 'flex');
         assert.strictEqual(t.els['close-confirm-title'].textContent, title);
         assert.strictEqual(t.els['close-confirm-busy'].hidden, false);

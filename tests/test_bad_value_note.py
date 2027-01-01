@@ -36,7 +36,7 @@ def test_범위가_틀린_값은_그_값을_보여준다():
         E.e._recording_playback_speed({"id": "A", "name": "녹화1", "playback_speed": 0})
     안내 = [m for m in E.말한것 if "배속" in m]
     assert 안내, "배속 0인데 아무 말도 안 했습니다"
-    assert "0" in 안내[0], "잘못된 값을 안 보여줍니다: %s" % 안내[0]
+    assert "0" in 안내[0], "잘못된 값을 표시하지 않습니다: %s" % 안내[0]
     assert "invalid int" not in 안내[0], (
         "타입 이름만 말합니다 - 사용자가 타입을 의심하게 됩니다: %s" % 안내[0])
 

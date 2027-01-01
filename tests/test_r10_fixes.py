@@ -3,7 +3,7 @@
 """처음 쓰는 사람 시험 10차(2026-11-22)에서 나온 것들을 지키는 시험.
 
 - r10b#1 되풀이 사이클 뒤에 줄을 넣을 길: ＋ 이 사이클 뒤에 새 사이클(cycle/add_after) - 도는 순서는 그대로
-- r10b#2·3 ⏳ N초 기다리기: 더하지 않고 그 시간으로 정한다 / 되풀이가 다 끝난 뒤 한 번(after_loop_wait)
+- r10b#2·3 ⏳ 대기 시간 설정: 더하지 않고 그 시간으로 정한다 / 되풀이가 다 끝난 뒤 한 번(after_loop_wait)
 - after_loop_wait는 엔진·리허설·저장(v1·v2)·실행 비교가 모두 안다
 """
 import copy
@@ -39,7 +39,7 @@ def test_두_군데서_쓰는_사이클_뒤에는_넣지_않고_까닭을_말한
     srv = _server([{"actions": [step("a")]}], [run(0), run(0)])
     n = len(srv.engine.cycles)
     res = srv.add_cycle_after(srv.CycleAddAfterRequest(cycle_index=0))
-    assert res["status"] == "error" and "두 군데" in res["message"]
+    assert res["status"] == "error" and "두 곳 이상" in res["message"]
     assert len(srv.engine.cycles) == n
 
 
@@ -144,7 +144,7 @@ def test_리허설은_되풀이가_끝난_뒤_대기를_말한다():
     engine._log_and_notify = lambda *_a, **_k: None
     engine._sleep_with_check = lambda *_a, **_k: None
     engine._macro_loop()
-    assert any("되풀이가 다 끝난 뒤 2초 대기" in m for m in logs), logs
+    assert any("반복이 다 끝난 뒤 2초 대기" in m for m in logs), logs
 
 
 def test_실행_순서_편집은_틀린_값을_받지_않는다():

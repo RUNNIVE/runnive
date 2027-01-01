@@ -80,6 +80,8 @@ class AgentAuthoringRuntime:
         self._active_recording_id: Optional[str] = None
         self._observations: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
         self._assets: Dict[str, Dict[str, Any]] = {}
+        # RUNNIVE 본 창을 누른 클릭을 녹화에서 빼는 확인(server가 준다) - 사람 녹화 엔진과 같은 것.
+        self.own_window_check: Optional[Callable[..., bool]] = None
 
     @staticmethod
     def _now() -> float:
@@ -200,7 +202,7 @@ class AgentAuthoringRuntime:
                 json.dump(data, file, ensure_ascii=False, default=str)
                 path = file.name
             if not engine.load_from_file(path):
-                raise AuthoringError("invalid_workflow", "워크플로를 녹화용 엔진에 불러오지 못했습니다.")
+                raise AuthoringError("invalid_workflow", "매크로를 녹화용 엔진에 불러오지 못했습니다.")
         finally:
             if path:
                 try:
@@ -281,6 +283,7 @@ class AgentAuthoringRuntime:
                 "error": None,
             }
             session["engine"].current_cycle_idx = cycle_index
+            session["engine"].own_window_cover_callback = self.own_window_check
             self._sessions[session_id] = session
             self._active_recording_id = session_id
         if user_approved:
@@ -443,6 +446,19 @@ class AgentAuthoringRuntime:
             session["recording_paused"] = paused        # AI가 녹화 상태를 물으면 멈춘 줄 안다(만료 시각은 그대로)
             return paused
 
+    def drop_recorded_hotkey(self, combo: str):
+        """'키 하나 더'(ctrl+alt+키)로 멈추거나 끝낼 때 그 조합키가 AI가 요청한 녹화에 남지 않게 한다."""
+        with self._lock:
+            session = self._sessions.get(self._active_recording_id) if self._active_recording_id else None
+            engine = session["engine"] if session and session.get("state") == "recording" else None
+        if engine is not None:
+            engine.drop_recorded_hotkey(combo)
+
+    def last_recording_notice(self) -> str:
+        with self._lock:
+            session = self._sessions.get(self._active_recording_id) if self._active_recording_id else None
+            return str((session or {}).get("notice") or "")
+
     def discard_active(self) -> bool:
         """🛑 모든 AI 연결 끊기 - 진행 중인 AI 녹화 요청(허락 대기·준비·녹화·저장 전 미리보기)을 버린다."""
         with self._lock:
@@ -523,6 +539,8 @@ class AgentAuthoringRuntime:
                 current["events"] = copy.deepcopy(events)
                 current["preview_steps"] = preview_steps
                 current["error"] = preview_warning
+                if getattr(engine, "_record_skipped_buttons", False):
+                    current["notice"] = "마우스 옆 버튼(뒤로·앞으로)은 녹화할 수 없어 제외했습니다."
                 current["updated_at"] = self._now()
                 result = self._public_session(current)
                 discarded = False
@@ -641,7 +659,7 @@ class AgentAuthoringRuntime:
             if current["fingerprint"] != expected:
                 raise WorkflowStoreError(
                     "fingerprint_conflict",
-                    "녹화를 시작한 뒤 워크플로가 변경되었습니다. 새 상태에서 다시 녹화하세요.",
+                    "녹화를 시작한 뒤 매크로가 변경되었습니다. 새 상태에서 다시 녹화하세요.",
                     409,
                 )
             reviewed = session.get("_reviewed") or {}
@@ -656,7 +674,7 @@ class AgentAuthoringRuntime:
                 to_save = engine.macro_data_dict()
             with self._lock:
                 # 취소와 저장 중 먼저 이 잠금을 잡은 쪽만 효력이 있다. 취소가 먼저면
-                # 격리 엔진에서 만든 액션을 실제 워크플로에 절대 게시하지 않는다.
+                # 격리 엔진에서 만든 액션을 실제 매크로에 절대 게시하지 않는다.
                 if session.get("state") != "preview":
                     raise AuthoringError(
                         "recording_cancelled", "녹화 적용 전에 세션이 취소되었습니다.", 409)
@@ -845,7 +863,7 @@ class AgentAuthoringRuntime:
                 dir=os.path.dirname(path), delete=False,
             ) as file:
                 file.write(raw)
-                # 디스크에 밀어 넣은 뒤 바꿔치기한다. 반쪽만 남은 PNG는 '찾아 클릭'이
+                # 디스크에 밀어 넣은 뒤 바꿔치기한다. 반쪽만 남은 PNG는 '화면 인식 클릭'이
                 # 영영 못 맞추는 조건이 된다 - 사용자에게는 "갑자기 버튼을 못 찾는다"로만 보인다.
                 file.flush()
                 os.fsync(file.fileno())
@@ -998,7 +1016,7 @@ class AgentAuthoringRuntime:
         snapshot = self.workflow_store.get_data(workflow_id)
         if snapshot["fingerprint"] != expected_fingerprint:
             raise WorkflowStoreError(
-                "workflow_conflict", "워크플로가 조회 후 변경되었습니다. 다시 읽고 수정해 주세요.", 409)
+                "workflow_conflict", "매크로가 조회 후 변경되었습니다. 다시 읽고 수정해 주세요.", 409)
         data = copy.deepcopy(snapshot["data"])
         conditions = data.setdefault("conditions", [])
         final_name = self._unique_condition_name(conditions, name)
@@ -1081,7 +1099,7 @@ class AgentAuthoringRuntime:
             resolved_variable = str(variable_name or "").strip()
             if resolved_variable not in (data.get("variables") or {}):
                 raise AuthoringError(
-                    "variable_not_found", f"워크플로에 없는 변수입니다: {resolved_variable}")
+                    "variable_not_found", f"매크로에 없는 변수입니다: {resolved_variable}")
             if isinstance(variable_value, bool):
                 raise AuthoringError(
                     "invalid_variable_value", "변수 조건의 비교값은 유한한 숫자여야 합니다.")
@@ -1141,7 +1159,7 @@ class AgentAuthoringRuntime:
             # 전체 실행의 대기 자리에는 돌고 있는 사이클이 없다 - 화면·서버(update_global_sequence)와 같은 규칙.
             raise AuthoringError(
                 "invalid_after_trigger",
-                "'현재 사이클 중단'(break_cycle)은 전체 실행의 대기(포그라운드) 트리거에서 쓸 수 없습니다.")
+                "'이 사이클 중단'(break_cycle)은 전체 실행의 대기(포그라운드) 트리거에서 사용할 수 없습니다.")
         resolved_timeout = 0.0
         if attach_to in {"cycle", "global"}:
             resolved_timeout = self._bounded_number(

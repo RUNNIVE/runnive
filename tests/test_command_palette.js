@@ -19,11 +19,11 @@ const html = fs.readFileSync('frontend/index.html', 'utf8');
 
 // ── 화면 쪽이 붙어 있는가 ────────────────────────────────────────────────────
 check(html.includes('id="command-palette-modal"'), '명령 팔레트 창이 없습니다.');
-check(html.includes('id="command-palette-input"'), '검색 입력칸이 없습니다.');
+check(html.includes('id="command-palette-input"'), '검색 입력란이 없습니다.');
 check(/ctrlKey \|\| e\.metaKey/.test(source) && /'k' \|\| e\.key === 'K'/.test(source),
     'Ctrl+K로 여는 길이 없습니다.');
 check(source.includes("'ArrowDown'") && source.includes("'ArrowUp'"),
-    '방향키로 고르는 길이 없습니다.');
+    '방향키로 선택하는 길이 없습니다.');
 
 // ── 명령 목록을 실제로 꺼내서 본다 ──────────────────────────────────────────
 // main.js를 통째로 평가하지 않고 commandPaletteItems만 떼어내 부른다. 이 메서드는
@@ -46,7 +46,7 @@ check(Array.isArray(items) && items.length >= 15,
 for (const item of items) {
     check(typeof item.label === 'string' && item.label.trim(), `label이 없는 명령: ${JSON.stringify(item)}`);
     check(typeof item.keywords === 'string' && item.keywords.trim(),
-        `keywords가 없는 명령: "${item.label}" — 이름을 정확히 아는 사람만 찾을 수 있게 됩니다.`);
+        `keywords가 없는 명령: "${item.label}" — 이름을 정확히 아는 사용자만 찾을 수 있게 됩니다.`);
     check(typeof item.run === 'function', `run이 없는 명령: "${item.label}"`);
 }
 
@@ -71,8 +71,8 @@ for (const query of ['저장', '불러', '되돌', '다시', '전체 삭제']) {
 
 // 사용자가 실제로 쓰는 말로도 찾혀야 한다. 기능 이름은 '클립보드'지만 사람은 '복사'라고
 // 친다. 뜻이 통하는 말을 keywords에 안 넣으면 그 기능은 이름을 아는 사람만 쓴다.
-for (const [query, expected] of [['복사', '값을 변수에 담기'], ['붙여넣기', '값을 변수에 담기'],
-                                 ['날짜', '값을 변수에 담기'], ['실수', '실행 취소'],
+for (const [query, expected] of [['복사', '변수에 값 저장'], ['붙여넣기', '변수에 값 저장'],
+                                 ['날짜', '변수에 값 저장'], ['실수', '실행 취소'],
                                  ['초기화', '전체 삭제']]) {
     const hit = items.find(item =>
         `${item.label} ${item.keywords}`.toLowerCase().includes(query.toLowerCase()));

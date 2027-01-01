@@ -166,12 +166,21 @@ class Translator:
         if key in self.text:
             return self.text[key]
         lines = str(raw).strip()
+        best, best_left = None, None            # 여러 틀이 맞으면 한국어가 가장 덜 남는 것(i18n.js와 같다)
         for regex, to in self.patterns:
             m = regex.search(key)
             if m is None and lines != key:
                 m = regex.search(lines)
-            if m is not None:
-                return self._fill(to, m)
+            if m is None:
+                continue
+            out = self._fill(to, m)
+            left = len(HANGUL.findall(out))
+            if best is None or left < best_left:
+                best, best_left = out, left
+            if not left:
+                break
+        if best is not None:
+            return best
         lead = _lead_symbols(key)
         if lead and len(lead) < len(key):
             inner = self.line(key[len(lead):], True)

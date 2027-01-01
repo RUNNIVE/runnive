@@ -18,7 +18,7 @@ SCRIPT = '''version 2
 variable "목록" text=""
 variable "항목" text=""
 cycle "입력" each="목록" as="항목":
-    paste "넣기" text "${항목}"
+    paste "추가" text "${항목}"
 sequence repeat 1:
     run cycle "입력"
 '''
@@ -51,11 +51,11 @@ def test_실행_중_진행_기록이_파일에_남고_정상으로_끝나면_지
     eng, seen, _ = _engine(folder)
     written = []
     original = eng._write_resume_point
-    eng._write_resume_point = lambda point: (written.append(dict(point)), original(point))
+    eng._write_resume_point = lambda point, **how: (written.append(dict(point)), original(point, **how))
     _run(eng)
     assert seen == ["1행", "2행", "3행", "4행", "5행"]
     assert any(p.get("interrupted") and p.get("cycle_row") == 3 for p in written), written
-    assert not os.path.exists(eng.resume_point_path), "끝까지 돌았는데 멈춘 자리가 남았다"
+    assert not os.path.exists(eng.resume_point_path), "끝까지 실행됐는데 정지한 위치가 남았다"
 
 
 def test_꺼진_뒤_다시_켜면_멈춘_행부터_이어_갈_수_있다():
@@ -77,7 +77,7 @@ def test_꺼진_뒤_다시_켜면_멈춘_행부터_이어_갈_수_있다():
     point = fresh.load_resume_point()
     assert point["interrupted"] is True and "처리 중" in point["label"], point
     assert point["cycle_row"] == 2 and "3/5번째 항목부터" in point["label"], point
-    assert fresh.valid_stop_point() is not None, "같은 매크로를 열면 이어서 하기가 떠야 한다"
+    assert fresh.valid_stop_point() is not None, "같은 매크로를 열면 이어서 하기가 표시돼야 한다"
     _run(fresh, resume_from_stop=True, restore_variables=True)
     assert seen == ["3행", "4행", "5행"], seen
 
@@ -95,7 +95,7 @@ def test_일지는_끝나지_못한_실행을_다음_시작_때_남긴다():
     assert again.recover_interrupted() is None, "한 번만 남긴다"
     digest = build_digest(start=0, end=10000, human_runs=again.entries(0, 10000))
     assert digest["runs"]["interrupted"] == 1
-    assert "끝나지 못함 1" in digest_text(digest)
+    assert "완료되지 않음 1" in digest_text(digest)
     assert any("끝나지 못한 실행" in s for s in digest["suggestions"])
 
 

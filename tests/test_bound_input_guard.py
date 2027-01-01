@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ORNel
 # SPDX-License-Identifier: GPL-3.0-only
-"""🪟 창에 묶인 사이클의 입력은 정말 그 창으로 가야 한다.
+"""🪟 창에 연결된 사이클의 입력은 정말 그 창으로 가야 한다.
 
 창 묶기는 좌표의 기준점만 정했고, 보통 입력은 Windows가 정한 곳(키=맨 앞 창, 클릭=그 자리의 창)으로 갔다.
 묶은 창이 뒤에 있으면 글자·Enter·비밀번호가 AI 대화창·메신저로 들어갔다.
@@ -101,7 +101,7 @@ def test_가린_자리는_클릭하지_않는다(engine, monkeypatch):
 def test_키_액션과_녹화_키도_확인한다(engine, monkeypatch):
     _Screen(front=200).install(monkeypatch)
     with pytest.raises(MacroTriggerException):
-        engine._execute_single_action({"type": "key_down", "key": "enter", "name": "보내기"})
+        engine._execute_single_action({"type": "key_down", "key": "enter", "name": "전송"})
     engine.is_running = True
     with pytest.raises(MacroTriggerException):
         engine._press_replay_key("a")

@@ -57,4 +57,4 @@ def test_리허설_질문에_지금_회차를_붙이고_다음_줄에_남기지_
     engine._dry_run_ask_condition({"cond_type": "variable", "var_name": "x", "var_operator": "==", "var_value": 1})
     assert said[-1].startswith("[전체 실행: 3번까지 계산 3번 · 2/3회차]"), said[-1]
     engine._dry_run_round_marker(("global", 0), "전체 반복", "count", 1, 3)
-    assert engine._dry_run_last_round.startswith("전체 실행"), "전체 반복 표시는 질문 앞 '[전체 반복 N바퀴째]'가 맡는다"
+    assert engine._dry_run_last_round.startswith("전체 실행"), "전체 반복 표시는 질문 앞 '[전체 반복 N회차]'가 맡는다"

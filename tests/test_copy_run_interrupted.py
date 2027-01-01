@@ -43,8 +43,8 @@ def _lines(journal):
     return [(e["outcome"], e["initiator"]) for e in journal.entries(0, time.time() + 10)]
 
 
-@pytest.mark.parametrize("initiator,label", [("hotkey", "사람(단축키)"),
-                                             ("schedule_resume", "사람(로그인 뒤 예약 다시 켜기)")])
+@pytest.mark.parametrize("initiator,label", [("hotkey", "사용자(단축키)"),
+                                             ("schedule_resume", "사용자(로그인 뒤 예약 다시 켜기)")])
 def test_도는_중에_앱이_꺼지면_다음에_켤_때_끝나지_못함으로_남는다(server, initiator, label):
     srv, journal, said, folder = server
     srv._on_agent_lifecycle("started", _run(initiator))
@@ -67,7 +67,7 @@ def test_정상으로_끝나면_표시를_지우고_다음에_켜도_거짓_안�
     srv._on_agent_lifecycle("finished", _run("hotkey", "completed", finished_at=time.time()))
     assert not os.path.exists(journal.copies_path)
     assert RunJournal(str(folder)).recover_interrupted_copies() == []
-    assert _lines(journal) == [("done", "사람(단축키)")]
+    assert _lines(journal) == [("done", "사용자(단축키)")]
 
 
 def test_Windows_종료로_닫히면_직접_정지가_아니라_끝나지_못함이다(server):
@@ -76,24 +76,24 @@ def test_Windows_종료로_닫히면_직접_정지가_아니라_끝나지_못함
     srv.prepare_for_session_end()
     # 닫기 정리가 이어서 실행을 멈춘다 - 그 '정지' 보고가 일지를 덮으면 안 된다
     srv._on_agent_lifecycle("finished", _run("hotkey", "stopped", finished_at=time.time()))
-    assert _lines(journal) == [("interrupted", "사람(단축키)")]
+    assert _lines(journal) == [("interrupted", "사용자(단축키)")]
     with open(srv.SESSION_END_NOTE_PATH, encoding="utf-8") as handle:
         note = json.load(handle)
     assert note["macro"] == "주문 입력" and note["resumable"] is False
     said.clear()
     srv._announce_quiet_launch()
-    assert any("주문 입력" in line and "멈춘 자리를 남기지 않습니다" in line for line in said), said
+    assert any("주문 입력" in line and "정지한 위치를 저장하지 않습니다" in line for line in said), said
 
 
 def test_다음에_켤_때_확인보다_새_실행이_먼저_시작돼도_지난번_것이_남는다(server):
     srv, journal, said, folder = server
     srv._on_agent_lifecycle("started", _run("hotkey", run_id="old0000001"))
     reopened = RunJournal(str(folder))                     # 꺼졌다 켜짐
-    reopened.begin_copy("new0000002", "아침 예약", initiator="사람(로그인 뒤 예약 다시 켜기)")
+    reopened.begin_copy("new0000002", "아침 예약", initiator="사용자(로그인 뒤 예약 다시 켜기)")
     recovered = reopened.recover_interrupted_copies()
     assert [e["macro"] for e in recovered] == ["주문 입력"]
     assert [e["macro"] for e in reopened.open_copies()] == ["아침 예약"]
-    assert os.path.exists(reopened.copies_path), "지금 도는 실행의 표시까지 지웠다"
+    assert os.path.exists(reopened.copies_path), "지금 진행 중인 실행의 표시까지 삭제했다"
 
 
 def test_리허설은_표시하지_않는다(server):
@@ -106,7 +106,7 @@ def test_시작하지_못하고_끝난_실행도_예전처럼_한_줄_남는다(
     srv, journal, said, folder = server
     srv._on_agent_lifecycle("finished", _run("hotkey", "failed", failure={"message": "창 없음"},
                                              finished_at=time.time()))
-    assert _lines(journal) == [("failed", "사람(단축키)")]
+    assert _lines(journal) == [("failed", "사용자(단축키)")]
 
 
 def test_재생_실행은_예전처럼_멈춘_자리부터_이어_가기를_권한다(server):
@@ -115,4 +115,4 @@ def test_재생_실행은_예전처럼_멈춘_자리부터_이어_가기를_권�
     srv.prepare_for_session_end()
     said.clear()
     srv._announce_quiet_launch()
-    assert any("▶를 누르면 멈춘 자리부터" in line for line in said), said
+    assert any("▶를 누르면 정지한 위치부터" in line for line in said), said

@@ -121,12 +121,12 @@ function testMarkersStayReadable() {
     const shapes = R.buildMarkers(events, groups, { mode: 'important' });
     const count = k => shapes.filter(s => s.kind === k).length;
     assert.strictEqual(count('path'), 3);
-    assert.strictEqual(count('dot'), 0, '중요 행동 보기에서 이동 점을 하나하나 찍으면 안 됩니다');
+    assert.strictEqual(count('dot'), 0, '중요 행동 보기에서 이동 점을 하나하나 캡처하면 안 됩니다');
     assert.strictEqual(count('scroll'), 2);
     assert.strictEqual(count('click'), 3);
     assert.strictEqual(count('drag'), 1);
     assert(shapes.length <= 12, `표시가 ${shapes.length}개 - 100개 녹화에서도 읽을 수 있어야 합니다`);
-    assert(shapes.every(s => !s.number), '아무것도 고르지 않았는데 번호가 붙었습니다');
+    assert(shapes.every(s => !s.number), '아무것도 선택하지 않았는데 번호가 붙었습니다');
     assert.strictEqual(shapes.find(s => s.kind === 'scroll').count, 12);
     assert(shapes.find(s => s.kind === 'click' && s.double), '더블클릭이 클릭과 구분되지 않습니다');
 
@@ -137,7 +137,7 @@ function testMarkersStayReadable() {
     assert.strictEqual(hit.length, 1);
     assert.strictEqual(hit[0].number, String(click.first + 1));
     assert(sel.filter(s => s !== hit[0]).every(s => s.emphasis === 'dim'));
-    assert.strictEqual(sel[sel.length - 1], hit[0], '고른 표시가 맨 위에 그려져야 가려지지 않습니다');
+    assert.strictEqual(sel[sel.length - 1], hit[0], '선택한 표시가 맨 위에 그려져야 가려지지 않습니다');
 
     // "고른 것만"은 고른 것만.
     assert.strictEqual(R.buildMarkers(events, groups, { mode: 'selected', selected: new Set(click.indices) }).length, 1);
@@ -147,7 +147,7 @@ function testMarkersStayReadable() {
     // 실제 화면 표시로 보낼 때: 눌러 고를 수 있는 번호는 경로가 아닌 표시만.
     const payload = R.overlayPayload(shapes);
     assert.strictEqual(payload.shapes.length, shapes.length);
-    assert(!payload.interactive.includes(groups[0].first), '이동 경로는 눌러 옮기는 점이 아닙니다');
+    assert(!payload.interactive.includes(groups[0].first), '이동 경로는 눌러 이동하는 점이 아닙니다');
     assert(payload.interactive.includes(click.first));
 
     const svg = R.markerSvg(shapes, R.markerBounds(events, {}), { pxWidth: 320 });
@@ -155,7 +155,7 @@ function testMarkersStayReadable() {
 }
 
 function testActionTimelineKeepsStoredUnits() {
-    // 저장된 화면녹화는 대기시간을 '초'(옛 표기)로 들고 있다. 시각을 되살릴 때 초로 읽어야 한다.
+    // 저장된 화면 녹화는 대기시간을 '초'(옛 표기)로 들고 있다. 시각을 되살릴 때 초로 읽어야 한다.
     const action = {
         type: 'record',
         coords: [[1, 1], [2, 2], [3, 3], [4, 4]],
@@ -194,15 +194,15 @@ function testSmallMovesDoNotSplitScrollOrTyping() {
     assert.strictEqual(groups[0].meta, '×6 · 사이 이동 2');
     assert.deepStrictEqual(groups[0].indices, [0, 1, 2, 3, 4, 5, 6, 7], '흡수해도 원본 번호는 전부 그대로 남아야 합니다');
     const shape = R.buildMarkers(R.eventsFromPending(scrollRun), groups).find(s => s.kind === 'scroll');
-    assert.strictEqual(shape.count, 6, '위치판의 ×N은 스크롤 횟수만 셉니다');
+    assert.strictEqual(shape.count, 6, '위치 보기의 ×N은 스크롤 횟수만 셉니다');
 
     // 경계는 그대로: 멀리 간 이동 / 반대 방향 / 사이의 클릭 / 긴 쉼
     const split = (mid, after = ev('scroll_down', 0.6)) => R.groupEvents(R.eventsFromPending(idx([
         ev('scroll_down', 0), ev('scroll_down', 0.1), ...mid, after]))).length;
     assert.strictEqual(split([ev('move', 0.3, { x: 700, y: 700 })]), 3, '멀리 간 이동까지 스크롤로 삼켰습니다');
-    assert.strictEqual(split([ev('move', 0.3, { x: 505, y: 500 })], ev('scroll_up', 0.6)), 3, '반대 방향 스크롤을 합쳤습니다');
-    assert.strictEqual(split([ev('left', 0.3, { duration_ms: 50 })]), 3, '클릭을 넘어 스크롤을 합쳤습니다');
-    assert.strictEqual(split([ev('move', 0.3, { x: 505, y: 500 })], ev('scroll_down', 2.5)), 3, '긴 쉼을 넘어 합쳤습니다');
+    assert.strictEqual(split([ev('move', 0.3, { x: 505, y: 500 })], ev('scroll_up', 0.6)), 3, '반대 방향 스크롤을 병합했습니다');
+    assert.strictEqual(split([ev('left', 0.3, { duration_ms: 50 })]), 3, '클릭을 넘어 스크롤을 병합했습니다');
+    assert.strictEqual(split([ev('move', 0.3, { x: 505, y: 500 })], ev('scroll_down', 2.5)), 3, '긴 쉼을 넘어 병합했습니다');
     // 이동으로 끝나면(뒤에 스크롤이 안 오면) 흡수하지 않는다 - 스크롤 뒤 커서를 옮긴 것일 수 있다.
     assert.strictEqual(R.groupEvents(R.eventsFromPending(idx([ev('scroll_down', 0), ev('move', 0.1, { x: 505, y: 500 })]))).length, 2);
 
@@ -294,7 +294,7 @@ function testToolbarChipsAndColumnHeader() {
     assert(chips.every(c => /data-act="pick-/.test(c)));
     const pressed = chips.filter(c => c.includes('aria-pressed="true"'));
     assert.strictEqual(pressed.length, 1);
-    assert(pressed[0].includes('pick-scroll'), '스크롤만 고른 상태가 칩에 보이지 않습니다');
+    assert(pressed[0].includes('pick-scroll'), '스크롤만 선택한 상태가 칩에 보이지 않습니다');
     assert(toolbar.innerHTML.includes('>종류별 선택</span>'));
     assert(/<select[^>]*data-role="pick"/.test(toolbar.innerHTML), '좁은 창에서 접을 선택칸이 없습니다');
     assert(/<option value="scroll" selected>스크롤 18<\/option>/.test(toolbar.innerHTML));
@@ -320,7 +320,7 @@ function testPathWarpKeepsShape() {
     assert.deepStrictEqual(e[0], [0, 0]);
     assert.deepStrictEqual(e[3], [260, 40]);
     assert.deepStrictEqual(R.shiftPath(pts, 5, -5), [[5, -5], [105, -5], [105, 95], [205, 95]]);
-    assert.strictEqual(s.length, pts.length, '원본 점 개수가 바뀌면 안 됩니다(저장 형식·시각 보존)');
+    assert.strictEqual(s.length, pts.length, '원본 점 개수가 변경되면 안 됩니다(저장 형식·시각 보존)');
     const mid = R.pathMidpoint(pts);
     assert.deepStrictEqual([Math.round(mid.x), Math.round(mid.y)], [100, 50]);
     assert(Math.abs(R.endAngle(pts)) < 1e-9, '끝 방향은 오른쪽(0 rad)');
@@ -334,10 +334,10 @@ function testSelectedPathsShowStartEndAndDirection() {
     const shapes = R.buildMarkers(events, groups, { mode: 'important', selected: new Set([...move.indices, ...drag.indices]) });
     const path = shapes.find(s => s.kind === 'path' && s.group === move.id);
     const dragShape = shapes.find(s => s.kind === 'drag');
-    assert(path.ends && dragShape.ends, '고른 경로에 시작·끝 표시가 없습니다');
+    assert(path.ends && dragShape.ends, '선택한 경로에 시작·끝 표시가 없습니다');
     const svg = R.markerSvg(shapes, R.markerBounds(events, {}), { pxWidth: 320 });
     assert((svg.match(/>시작</g) || []).length === 2 && (svg.match(/>끝</g) || []).length === 2,
-        '이동·드래그 모두 "시작"·"끝" 글자로 구분돼야 합니다(색만으로 구분 금지)');
+        '이동·드래그 모두 "시작"·"끝" 텍스트로 구분돼야 합니다(색만으로 구분 금지)');
     assert(svg.includes('rm-start') && svg.includes('rm-finish'), '시작(원)과 끝(네모)은 모양도 달라야 합니다');
     assert((svg.match(/rm-arrow/g) || []).length >= 4, '모든 경로에 방향 화살표가 있어야 합니다');
     // 고르지 않은 경로도 끝 화살촉으로 방향은 보인다.

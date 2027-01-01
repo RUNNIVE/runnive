@@ -22,7 +22,7 @@ def test_이미_켜져_있나를_보기_전에는_무거운_부품을_부르지_
     guard = source.index("if not _claim_single_instance() and not _wait_for_running_instance():")
     before = source[:guard]
     for heavy in ("\nimport uvicorn", "\nimport webview", "\nfrom webview", "\nimport backend.server"):
-        assert heavy not in before, f"{heavy.strip()}를 '이미 켜져 있나' 확인보다 먼저 부릅니다 - 다시 열 때마다 기다립니다"
+        assert heavy not in before, f"{heavy.strip()}를 '이미 켜져 있나' 확인보다 먼저 부릅니다 - 다시 열 때마다 대기합니다"
     # 서버 스레드가 uvicorn을 스스로 부른다
     start_server = source.split("def start_server(", 1)[1].split("\ndef ", 1)[0]
     assert "import uvicorn" in start_server
@@ -34,7 +34,7 @@ def test_창_부품은_서버를_기다리는_동안_미리_불러_둔다():
     started = main.index("server_thread.start()")
     preload = main.index("target=_preload_window_parts")
     wait = main.index("if not _wait_for_our_server():")
-    assert started < preload < wait, "창 부품은 서버 스레드를 띄운 뒤, 서버를 기다리기 전에 불러 두어야 합니다"
+    assert started < preload < wait, "창 부품은 서버 스레드를 표시한 뒤, 서버를 기다리기 전에 불러 두어야 합니다"
     body = main.split("def _preload_window_parts():", 1)[1].split("threading.Thread(", 1)[0]
     assert "import webview.platforms.winforms" in body
     # 미리 부르기가 실패해도 시작을 막지 않는다 - 진짜 오류는 webview.start()가 같은 import로 알린다

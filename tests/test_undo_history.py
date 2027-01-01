@@ -75,8 +75,8 @@ def test_사이클_탭의_실행_취소는_액션_탭에서_한_일을_되돌리
     m.edit("action", lambda s: _delete_action(s, "a1"))
 
     assert m.undo("cycle")["status"] == "ok"
-    assert m.state["cycles"][1]["name"] == "사이클 2", "사이클 탭의 이름 바꾸기가 안 되돌아갔다"
-    assert "a1" not in m.state["actions"], "사이클 탭의 실행 취소가 액션 탭에서 지운 액션을 되살렸다"
+    assert m.state["cycles"][1]["name"] == "사이클 2", "사이클 탭의 이름 변경이 안 되돌아갔다"
+    assert "a1" not in m.state["actions"], "사이클 탭의 실행 취소가 액션 탭에서 삭제한 액션을 복원했다"
 
 
 def test_액션을_지운_것을_되돌리면_사이클_속_자리까지_돌아온다():
@@ -101,7 +101,7 @@ def test_다른_탭에서_다른_자리를_바꾼_것은_그대로_남는다():
 
 def test_다시_실행은_같은_탭_안에서만():
     m = _Macro()
-    m.edit("condition", lambda s: s["conditions"].append({"name": "글자", "cond_type": "text"}))
+    m.edit("condition", lambda s: s["conditions"].append({"name": "텍스트", "cond_type": "text"}))
     m.edit("global", lambda s: s.update(global_loop_count=3))
     assert m.undo("condition")["status"] == "ok"
     assert len(m.state["conditions"]) == 1
@@ -118,7 +118,7 @@ def test_같은_탭에서_새로_편집하면_그_탭의_다시_실행만_사라
     m.undo("action")
     m.edit("cycle", lambda s: s["cycles"][1].update(name="C"))
     assert not m.history.can_redo("cycle")
-    assert m.history.can_redo("action"), "사이클 편집이 액션 탭의 다시 실행까지 지웠다"
+    assert m.history.can_redo("action"), "사이클 편집이 액션 탭의 다시 실행까지 삭제했다"
 
 
 # ── 겹칠 때는 말없이 덮어쓰지 않는다 ─────────────────────────────────────────
@@ -138,7 +138,7 @@ def test_같은_목록을_다른_탭이_더_고쳐도_겹치지_않으면_합쳐
     res = m2.undo("cycle")
     assert res["status"] == "ok", res
     assert [c["name"] for c in m2.state["cycles"]] == ["사이클 1", "사이클 2"]
-    assert m2.state["cycles"][0]["actions"] == [{"action_id": "a1"}], "나중에 액션 탭에서 한 일이 지워졌다"
+    assert m2.state["cycles"][0]["actions"] == [{"action_id": "a1"}], "나중에 액션 탭에서 한 일이 삭제됐다"
 
 
 def test_그_뒤에_다른_탭이_같은_자리를_바꿨으면_멈추고_알린다():
@@ -150,7 +150,7 @@ def test_그_뒤에_다른_탭이_같은_자리를_바꿨으면_멈추고_알린
     assert res["status"] == "conflict", res
     assert res["fields"] == ["cycles"] and res["later_scopes"] == ["cycle"], res
     assert "a1" not in m.state["actions"], "충돌인데 일부만 되돌렸다"
-    assert m.history.can_undo("action"), "충돌로 멈췄는데 기록이 사라졌다"
+    assert m.history.can_undo("action"), "충돌로 정지했는데 기록이 사라졌다"
 
     # 사용자가 그래도 하겠다고 하면: 겹친 칸은 그 편집 직전 모습으로
     res = m.undo("action", force=True)
@@ -280,7 +280,7 @@ def test_이미_끊겨_있던_참조는_되돌리기를_막지_않는다():
     """손으로 고친 파일이나 예전 사고로 이미 끊긴 것까지 막으면 되돌리기가 영영 안 된다."""
     m = _Macro()
     m.state["cycles"][0]["actions"].append({"action_id": "처음부터없음"})
-    m.edit("action", lambda s: s["actions"]["a1"].update(name="이름 바꿈"))
+    m.edit("action", lambda s: s["actions"]["a1"].update(name="이름 변경함"))
 
     res = m.undo("action")
     assert res["status"] == "ok", res

@@ -31,9 +31,9 @@ def _sched_data(loop="infinite", time_mode="daily", check_once=False, front="tri
 
 def test_모양이_맨_앞_매일_기다리기와_무한_반복일_때만_켠다():
     assert server._schedule_resume_shape_problem(_sched_data()) is None
-    assert "기다리기" in server._schedule_resume_shape_problem(_sched_data(front="cycle"))       # 켜자마자 누른다
-    assert "기다리기" in server._schedule_resume_shape_problem(_sched_data(check_once=True))     # 기다리지 않고 한 번 확인
-    assert "기다리기" in server._schedule_resume_shape_problem(_sched_data(time_mode="once"))
+    assert "대기" in server._schedule_resume_shape_problem(_sched_data(front="cycle"))       # 켜자마자 누른다
+    assert "대기" in server._schedule_resume_shape_problem(_sched_data(check_once=True))     # 기다리지 않고 한 번 확인
+    assert "대기" in server._schedule_resume_shape_problem(_sched_data(time_mode="once"))
     assert "중지할 때까지" in server._schedule_resume_shape_problem(_sched_data(loop="count"))
     assert server._schedule_resume_shape_problem(None)
     # 백그라운드 감시는 건너뛰고 본다
@@ -76,9 +76,9 @@ def test_켜면_안_되는_까닭(saves, monkeypatch):
     assert "없습니다" in server._schedule_resume_problem("없음.json")
     assert server._schedule_resume_problem("../아침.json")
     assert server._schedule_resume_problem("아침.txt")
-    assert "기다리기" in server._schedule_resume_problem("바로.json")
+    assert "대기" in server._schedule_resume_problem("바로.json")
     monkeypatch.setattr(server, "_ai_changes_unseen", lambda name, sha=None: [{"sha": "x"}])
-    assert "AI가 바꾼 뒤" in server._schedule_resume_problem("아침.json")
+    assert "AI가 변경한 뒤" in server._schedule_resume_problem("아침.json")
 
 
 def _settings(monkeypatch, start=None):
@@ -96,7 +96,7 @@ def test_앱_창에서만_켜고_그_자리에서_모양을_본다(saves, monkey
     assert store["cfg"]["schedule_resume"] == ""
     monkeypatch.setattr(server, "_not_desktop_window", lambda request: None)
     bad = server.set_schedule_resume(server.ScheduleResumeRequest(macro="바로.json"), _Req())
-    assert bad["status"] == "error" and "기다리기" in bad["message"] and store["cfg"]["schedule_resume"] == ""
+    assert bad["status"] == "error" and "대기" in bad["message"] and store["cfg"]["schedule_resume"] == ""
     ok = server.set_schedule_resume(server.ScheduleResumeRequest(macro="아침.json"), _Req())
     assert ok["status"] == "ok" and ok["macro"] == "아침.json" and store["cfg"]["schedule_resume"] == "아침.json"
     # 다른 매크로를 끄라고 해도 정해 둔 것은 그대로, 비우거나 같은 이름이면 끈다
@@ -219,9 +219,9 @@ def test_못_켜면_까닭을_알리고_켜지_않는다(saves, quiet, monkeypat
     assert saves.started == [] and "다시 켜지 않았습니다" in statuses[-1] and "다시 켜지 않았습니다" in toasts[-1][0]
     # 켜기 직전의 충돌: 다른 실행·녹화·AI가 바꾼 뒤
     for setup, word in (
-            (lambda: setattr(saves, "active", True), "이미 돌고"),
+            (lambda: setattr(saves, "active", True), "이미 진행 중"),
             (lambda: monkeypatch.setattr(server, "_recording_active_or_starting", lambda: True), "녹화"),
-            (lambda: monkeypatch.setattr(server, "_ai_changes_unseen", lambda n, sha=None: [{}]), "AI가 바꾼 뒤")):
+            (lambda: monkeypatch.setattr(server, "_ai_changes_unseen", lambda n, sha=None: [{}]), "AI가 변경한 뒤")):
         _free(monkeypatch)
         saves.active = False
         monkeypatch.setattr(server, "_ai_changes_unseen", lambda n, sha=None: [])
@@ -246,7 +246,7 @@ def test_켠_실행은_사람_실행으로_일지에_남고_F10_안내를_한다
     server._on_agent_lifecycle("started", run)
     assert "다시 켜 두었습니다" in statuses[-1] and "F10" in statuses[-1] and toasts
     server._on_agent_lifecycle("finished", run)
-    assert journal == ["사람(로그인 뒤 예약 다시 켜기)"] and "다시 켜 둔 예약" in statuses[-1]
+    assert journal == ["사용자(로그인 뒤 예약 다시 켜기)"] and "다시 켜 둔 예약" in statuses[-1]
     import inspect
     from backend.agent_runtime import AgentRuntime
     assert '"schedule_resume": "사용자(로그인 뒤 예약 다시 켜기)"' in inspect.getsource(AgentRuntime._make_engine)

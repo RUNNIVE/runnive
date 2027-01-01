@@ -34,6 +34,7 @@ ref_id·tab: Claude 앱 안 브라우저의 요소 번호(ref_N)와 탭 번호. 
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Optional
 
 IR_VERSION = "0.4"
@@ -41,8 +42,27 @@ IR_VERSION = "0.4"
 # 화면을 바꾸지 않는 사건 종류(관찰). 여기에 없는 action은 화면을 바꾸려는 동작이다.
 OBSERVE_KINDS = frozenset({"screenshot", "zoom", "window_state", "window_list", "app_list", "docs", "cursor",
                            "clipboard.read", "browser.read", "access.list"})
-SECRET_WORDS = ("password", "passwd", "비밀번호", "암호", "token", "토큰", "secret", "api key", "api_key", "apikey",
-                "cookie", "authorization", "otp", "인증번호", "카드번호", "card number", "cvc", "cvv", "pin")
+# 입력란의 이름·설명이 이렇게 보이면 그 값은 비밀이다. 검토 화면·다시 요청 초안·값 보기와 변환기가 같은 판정을 쓴다.
+SECRET_HINT = re.compile(
+    r"(?i)(password|passwd|passcode|비밀번호|암호(?!화)|otp|인증\s*번호|인증\s*코드|token|토큰|"
+    r"secret|api[\s_-]?key|cookie|authorization|(?<![a-z])(?:pin|cvc|cvv)(?![a-z])|카드\s*번호|card\s*number|계좌)")
+_EDIT_ROLE = re.compile(r"(?i)편집|입력|문서|콤보|edit|text|document|combo|search|spin")
+_MOVES_FOCUS = re.compile(r"(?i)\b(?:tab|enter|return)\b")
+
+
+def typed_field(events: List[Dict[str, Any]], i: int, names_of, key_of) -> tuple:
+    """events[i]의 글이 들어간 칸 → (칸 이름, 어느 칸인지 아나, 그 칸을 고른 동작). 커서 자리에 친 글이면 마지막으로 고른 칸까지
+    거슬러 본다 - 사이의 ctrl+a 같은 키 누르기는 칸을 바꾸지 않는다. Tab·Enter 뒤와 좌표로 누른 곳은 모르는 칸이다
+    (좌표로 눌렀으면 그 동작은 돌려준다 - '비밀번호 입력란 클릭'이라는 AI의 설명이 유일한 단서다)."""
+    for k in range(i, -1, -1):
+        e = events[k]
+        role, names = names_of(e)
+        if names:
+            return names, k == i or not role or bool(_EDIT_ROLE.search(role)), e
+        if k < i and (e.get("kind") == "key.press" and _MOVES_FOCUS.search(str(key_of(e) or ""))
+                      or e.get("kind") not in ("key.press", "text.input", "pointer.scroll", "wait.explicit")):
+            return "", False, e if e.get("kind") == "pointer.click" else None
+    return "", False, None
 SURFACES = ("desktop", "browser", "shell", "file", "mcp", "other")
 OPS = ("act", "observe", "control", "script")
 # 이름이 이렇게 시작하는 도구는 읽기만 한다(MCP 도구 이름 관례 - Claude·Codex 공통).
@@ -84,8 +104,11 @@ class TraceIR:
         self.turn_order: List[str] = []
         self.calls: Dict[str, Dict[str, Any]] = {}
         self.plans: List[Dict[str, Any]] = []          # {at, items:[{text, status}]} - AI가 스스로 쓴 계획
+        self.secrets: set = set()                       # 비밀로 본 입력 값(메모리) - AI에게 보일 글에서 뺀다
         self.observed: List[tuple] = []                # (seq, 글) - 앞선 결과에 보인 글(값 출처 계산용, 메모리)
         self.by_native: Dict[str, Dict[str, Any]] = {}
+        # 사건이 되지 않은 도구 호출. 조용히 버리지 않고 이유와 함께 남긴다(computer_use/replay.py의 약속).
+        self.skipped: List[Dict[str, Any]] = []
         self.stats = {"lines": 0, "bytes": 0, "skipped_thinking": 0, "skipped_huge": 0, "copies_dropped": 0}
         self._seq = 0
 
@@ -122,6 +145,14 @@ class TraceIR:
         self.turn(turn_id, at)
         return ev
 
+    def skip(self, native_id: str, tool: str, reason: str, cls: str = "skip", turn_id: str = None):
+        """사건으로 만들지 않는 도구 호출. cls는 재생 갈래(replay.CLASSES) - 기본은 '재생할 필요 없음'."""
+        self.skipped.append({"native_id": native_id, "turn_id": turn_id or (self.turn_order[-1] if self.turn_order else None),
+                             "tool": str(tool)[:60], "reason": reason, "class": cls})
+
+    def unreadable(self, native_id: str, tool: str, turn_id: str = None):
+        self.skip(native_id, tool, "기록의 형식을 읽지 못해 무엇을 했는지 알 수 없습니다.", "impossible", turn_id)
+
     def observe_text(self, text: Any):
         if isinstance(text, str) and text.strip():
             self.observed.append((self._seq, text[:200_000]))
@@ -133,6 +164,7 @@ class TraceIR:
             return
         gone = set(dropped)
         self.events = [e for e in self.events if e["turn_id"] not in gone]
+        self.skipped = [r for r in self.skipped if r["turn_id"] not in gone]
         self.turn_order = [t for t in self.turn_order if t not in gone]
         for t in gone:
             self.turns.pop(t, None)

@@ -24,16 +24,17 @@ from backend.agent_write_approvals import AgentWriteApprovalStore
 
 # 화면을 찍는 자리와 그 사진이 어디로 가는지. {파일: (자리 수, 이유)}
 SCREEN_GRABS = {
-    "backend/screen_capture.py": (3, "찍는 함수 자체와 사람이 영역을 고르는 도구 - 밖으로 보내지 않는다"),
-    "backend/notifier.py": (3, "알림·판단 사진 - 찍은 뒤 paint_hidden_areas를 거친다. 창만 찍기(_window_only_image)는 "
-                               "그 창의 그림뿐이고, 가릴 프로그램의 창이면 찍지 않는다"),
+    "backend/recording_media.py": (1, "사용자가 선택한 화면 하나, 계정 전용 장면 저장소"),
+    "backend/screen_capture.py": (3, "캡처하는 함수 자체와 사용자가 영역을 선택하는 도구 - 외부로 전송하지 않는다"),
+    "backend/notifier.py": (3, "알림·판단 스크린샷 - 캡처한 뒤 paint_hidden_areas를 거친다. 창만 캡처(_window_only_image)는 "
+                               "그 창의 이미지뿐이고, 가릴 프로그램의 창이면 캡처하지 않는다"),
     "backend/agent_authoring.py": (1, "AI가 보는 화면 - self.capture는 server의 _MaskedScreenCapture"),
-    "backend/diagnostics.py": (1, "자가 진단 - 크기·OCR 확인만, 사진을 담지 않는다"),
-    "backend/server.py": (1, "화면 탐색 도구의 픽셀 색·주변 글자 - 앱 안에만 보인다"),
+    "backend/diagnostics.py": (1, "자가 진단 - 크기·OCR 확인만, 스크린샷을 저장하지 않는다"),
+    "backend/server.py": (1, "화면 탐색 도구의 픽셀 색·주변 텍스트 - 앱 안에만 보인다"),
 }
 GRAB = re.compile(r"(?<!def )(?<!\bmasked_)\b(?:grab_screen|_grab_screen|grab_window_image)\(|ImageGrab\.grab\(")
 # 인터넷으로 보내는 자리가 있는 파일 - 모두 '밖으로 보낸 기록'을 남겨야 한다.
-SENDERS = re.compile(r"requests\.(?:post|put)\(|\"sendPhoto\"|/sendPhoto")
+SENDERS = re.compile(r'\.request\("POST"|HTTPSConnection\(' + "|" + r"requests\.(?:post|put)\(|\"sendPhoto\"|/sendPhoto")
 
 
 def _backend_files():
@@ -59,14 +60,14 @@ def test_화면을_찍는_자리가_늘면_가리기를_따져_보게_한다():
             found[rel] = count
     expected = {rel: count for rel, (count, _why) in SCREEN_GRABS.items()}
     assert found == expected, (
-        "화면을 찍는 자리가 바뀌었습니다. 그 사진이 밖으로 나가면 notifier.masked_grab_screen을 쓰고, "
-        "이 표에 이유를 적으세요.")
+        "화면을 캡처하는 위치가 변경됐습니다. 그 스크린샷이 밖으로 나가면 notifier.masked_grab_screen을 사용하고, "
+        "이 표에 이유를 입력하세요.")
 
 
 def test_인터넷으로_보내는_파일은_보낸_기록을_남긴다():
     for rel, text in _backend_files():
         if SENDERS.search(_code_only(text)):
-            assert "outbound_log.record(" in text, f"{rel}: 보내면서 기록을 남기지 않습니다"
+            assert "outbound_log.record(" in text, f"{rel}: 전송하면서 기록을 저장하지 않습니다"
 
 
 # 텔레그램을 부르는 자리(2026-11-23 자리 조사, 17차 🔎 chat id 찾기를 넣으며). 글·사진을 **보내는** 자리는 모두
@@ -90,7 +91,7 @@ def test_텔레그램을_부르는_자리가_늘면_보낸_기록을_따져_보�
         for method in TELEGRAM_CALL.findall(_code_only(text)):
             found[(rel, method)] = found.get((rel, method), 0) + 1
     assert found == {k: n for k, (n, _rec) in TELEGRAM_SITES.items()}, (
-        f"텔레그램을 부르는 자리가 바뀌었습니다: {found}. 보내는 자리면 outbound_log.record를 남기고 이 표를 고치세요.")
+        f"텔레그램을 부르는 위치가 변경됐습니다: {found}. 전송하는 위치면 outbound_log.record를 남기고 이 표를 수정하세요.")
     # 보내는 자리는 그 함수 안에서 기록을 남긴다.
     for (rel, method), (_n, must_record) in TELEGRAM_SITES.items():
         if not must_record:
@@ -101,7 +102,7 @@ def test_텔레그램을_부르는_자리가_늘면_보낸_기록을_따져_보�
             start = max(start, text.rfind("\ndef ", 0, match.start()))
             end_candidates = [i for i in (text.find("\n    def ", match.end()), text.find("\ndef ", match.end())) if i != -1]
             body = text[start:min(end_candidates) if end_candidates else len(text)]
-            assert "outbound_log.record(" in body, f"{rel}의 {method} 자리가 밖으로 보낸 기록을 남기지 않습니다"
+            assert "outbound_log.record(" in body, f"{rel}의 {method} 위치가 외부 전송 기록을 저장하지 않습니다"
 
 # 앱이 브라우저·메일·탐색기·다른 프로그램으로 무언가를 여는 자리(2026-11-26 전수 조사).
 # 여는 것은 Ornel이 보내는 것이 아니다 - 다만 **주소에 앱의 자료를 담아 여는 자리**는 그 자료가 밖으로 나가므로
@@ -109,10 +110,10 @@ def test_텔레그램을_부르는_자리가_늘면_보낸_기록을_따져_보�
 EXTERNAL_OPENS = {
     "backend/server.py": (6, "① 실패 보고서·폴더(이 PC의 파일) "
                              "② 📂 데이터 폴더 열기(이 PC) ③ 실행 로그 폴더 열기(이 PC) "
-                             "④ 오류 보고 메일 창(mailto: 본문은 사용자가 보고 직접 보낸다) "
-                             "⑤ 오류 보고 문의 창(CONTACT 주소, 담는 것 없음 - 보고 글은 클립보드로) "
+                             "④ 오류 보고 메일 창(mailto: 본문은 사용자가 보고 직접 전송한다) "
+                             "⑤ 오류 보고 문의 창(CONTACT 주소, 저장하는 것 없음 - 보고 글은 클립보드로) "
                              "⑥ 앱 브라우저 페이지를 기본 브라우저로(사용자가 보던 주소)"),
-    "backend/ai_app_restart.py": (1, "연결 뒤 AI 앱(Claude·Codex)을 다시 켜기 - shell:AppsFolder, 담는 것 없음"),
+    "backend/ai_app_restart.py": (1, "연결 뒤 AI 앱(Claude·Codex)을 다시 켜기 - shell:AppsFolder, 저장하는 것 없음"),
     "backend/computer_use/library.py": (1, "탐색기에서 이 PC의 파일 위치 보이기"),
     "macro_core.py": (1, "매크로의 '프로그램 실행' 단계 - 사용자가 적은 경로"),
     "main_app.py": (3, "충돌 보고서 폴더 열기(이 PC)"),
@@ -133,8 +134,8 @@ def test_밖을_여는_자리가_늘면_보낸_기록을_따져_보게_한다():
             found[os.path.relpath(path, ROOT).replace(os.sep, "/")] = count
     expected = {rel: count for rel, (count, _why) in EXTERNAL_OPENS.items()}
     assert found == expected, (
-        "앱이 밖(브라우저·메일·다른 프로그램)을 여는 자리가 바뀌었습니다. 주소에 앱의 자료가 담기면 "
-        "outbound_log.record로 남기고, 이 표에 이유를 적으세요.")
+        "앱이 밖(브라우저·메일·다른 프로그램)을 여는 위치가 변경됐습니다. 주소에 앱의 자료가 저장하기면 "
+        "outbound_log.record로 저장하고, 이 표에 이유를 입력하세요.")
 
 
 def test_사람_없이_도는_터미널_호출은_권한을_넓히지_않는다():
@@ -145,10 +146,10 @@ def test_사람_없이_도는_터미널_호출은_권한을_넓히지_않는다(
         for word in ("--dangerously", "bypassPermissions", "--full-auto", "danger-full-access"):
             assert word not in code, f"{rel}: {word}"
         if rel.replace(os.sep, "/") != "backend/headless_judge.py":
-            assert "continue_args(" not in code, rel
+            assert "continue_args(" not in code and "task_args(" not in code, rel
     claude, codex = hj.continue_args("claude_cli"), hj.continue_args("codex_cli")
     assert claude[claude.index("--permission-mode") + 1] == "dontAsk"
-    assert 'sandbox_mode="read-only"' in codex, "기본은 아무것도 못 고친다"
+    assert 'sandbox_mode="read-only"' in codex, "기본은 아무것도 못 수정한다"
     for args in (codex, hj.continue_args("codex_cli", True)):
         assert 'approval_policy="never"' in args, "사용자 설정의 자동 승인이 샌드박스를 넘게 하면 안 된다"
     edits_claude, edits_codex = hj.continue_args("claude_cli", True), hj.continue_args("codex_cli", True)
@@ -159,6 +160,11 @@ def test_사람_없이_도는_터미널_호출은_권한을_넓히지_않는다(
         assert not any(a.startswith(("--allowedTools", "--allowed-tools", "--add-dir", "--settings")) for a in args), args
     assert 'sandbox_mode="workspace-write"' in edits_codex
     assert "sandbox_workspace_write.exclude_tmpdir_env_var=true" in edits_codex
+    # 🤖 AI에게 일 시키기(새 대화)는 이어가기와 권한이 같다 - 지난 대화를 잇는 인자만 빠진다.
+    for provider in hj.TASK_PROVIDERS:
+        for edits in (False, True):
+            dropped = set(hj.continue_args(provider, edits)) - set(hj.task_args(provider, edits))
+            assert dropped <= {"--continue", "resume", "--last"} and dropped, (provider, edits)
 
 
 def test_판단_사진의_종류는_한_곳에서_적는다():
@@ -298,7 +304,7 @@ def test_AI가_매크로를_시작하는_길은_모두_실행_허락을_지난�
     # 단축키(사람)·_start_run_keeping_approval(AI 두 길이 허락 뒤에 부름)·허락 전 시험(앱 창의 사람)·
     # AI 기록 리허설(앱 창의 사람)·
     # 로그인 뒤 예약 다시 켜기(사람이 앱 창에서 켜 둔 매크로 하나 - _start_schedule_resume, 안전 장치는 server.py 그 위 주석).
-    assert len(starts) == 5, f"서버의 실행 시작 자리가 {len(starts)}곳이 됐다 - 새 길이 AI 실행이면 허락을 거치게 할 것"
+    assert len(starts) == 5, f"서버의 실행 시작 위치가 {len(starts)}곳이 됐다 - 새 길이 AI 실행이면 승인을 거치게 할 것"
     assert len(re.findall(r"(?<!def )_require_run_approval\(", text)) == 2
     assert len(re.findall(r"(?<!def )_start_run_keeping_approval\(", text)) == 2
 
@@ -313,25 +319,26 @@ def test_진짜_이름_판단은_한_곳뿐이다():
 # 상태줄 한 줄만 남기는 _log_and_notify를 그대로 써도 되는 함수 - 화면 표시·훅·전송·정리처럼 사용자 단계의 결과가 아닌 일.
 # 여기 없는 함수에서 부르면 같은 블록에서 실패나 경고도 남겨야 한다(_step_failed / _warn_step / _record_failure 등).
 STATUS_ONLY_FUNCS = {
-    "_write_resume_point": "멈춘 자리 파일 - 실행 결과가 아니다",
-    "_mouse_up_safely": "끝낼 때 눌린 버튼 놓기",
-    "_release_held_inputs": "끝낼 때 눌린 키 놓기",
-    "_finalize_started_run": "끝낼 때 화면 표시·콜백 정리",
+    "_finish_action_run": "화면의 '소요 시간' 평균을 적는 일 - 못 적어도 실행 결과와 상관없다",
+    "_write_resume_point": "정지한 위치 파일 - 실행 결과가 아니다",
+    "_mouse_up_safely": "종료할 때 눌린 버튼 놓기",
+    "_release_held_inputs": "종료할 때 눌린 키 놓기",
+    "_finalize_started_run": "종료할 때 화면 표시·콜백 정리",
     "start_recording": "녹화(실행이 아니다)",
     "stop_recording": "녹화(실행이 아니다)",
-    "_close_recording_resources": "녹화 훅·안내문 정리 - stop_recording·start_recording에서 옮겨 온 것(실행이 아니다)",
+    "_close_recording_resources": "녹화 훅·안내문 정리 - stop_recording·start_recording에서 이동해 온 것(실행이 아니다)",
     "_current_cycle_record_origin": "녹화(실행이 아니다)",
     "_start_macro_locked": "실행 표시창·작업 스레드 - 시작 못 하면 시작 실패로 따로 나온다",
-    "_stop_macro_locked": "끝낼 때 화면 표시 정리",
-    "_show_stopped_early": "끝낼 때 콜백",
+    "_stop_macro_locked": "종료할 때 화면 표시 정리",
+    "_show_stopped_early": "종료할 때 콜백",
     "_record_failure": "실패 기록 자체의 화면 전송",
     "_report_execution_status": "화면 전송",
     "_publish_pause_state": "화면 전송",
     "pause_macro": "화면 표시",
     "resume_macro": "화면 표시",
     "_await_step_gate": "한 단계씩 실행의 화면 표시",
-    "toggle_recording_pause": "녹화 잠시 멈춤의 화면 위 안내문 - 기록 멈춤 자체는 이미 끝났다",
-    "_kill_process_tree": "명령 제한 시간 뒤 정리 - 시간 초과는 _store_command_result가 실패로 남긴다",
+    "toggle_recording_pause": "녹화 잠시 멈춤의 화면 위 안내문 - 기록 정지 자체는 이미 끝났다",
+    "_kill_process_tree": "명령 제한 시간 뒤 정리 - 시간 초과는 _store_command_result가 실패로 저장한다",
     "_store_command_result": "시간 초과 알림 - 바로 아래에서 실패로 기록한다",
     "_record_judgment": "AI 판단 기록 파일",
     "test_run_action": "편집 창의 한 액션 시험(실행이 아니다)",
@@ -378,7 +385,7 @@ def test_상태줄만_남기는_실패는_정해진_뒤편_일뿐이다():
                       if isinstance(getattr(parents[stmt], f, None), list) and stmt in getattr(parents[stmt], f)), [stmt])
         if not reporters(block):
             loose.append(f"{func} {node.lineno}행")
-    assert not loose, "상태줄만 남기는 새 실패 자리: " + ", ".join(loose)
+    assert not loose, "상태줄만 남기는 새 실패 위치: " + ", ".join(loose)
 
 
 # ---------------------------------------------------------------- 멈춘 뒤에는 입력이 나가지 않는다(라운드 4, 2026-11-05)
@@ -463,7 +470,7 @@ _WS_SENDERS_WITHOUT_ENGINE_TEXT = {
     "broadcast_ui_command": "정해진 화면 명령 이름",
     "websocket_endpoint": "연결 인사·인증",
     "broadcast_event": "좌표 편집기의 점 이동",
-    "_send": "broadcast_event 안의 보내기",
+    "_send": "broadcast_event 안의 전송",
 }
 
 
@@ -484,7 +491,7 @@ def test_화면으로_보내는_곳은_가리거나_엔진_글을_싣지_않는�
         if "scrub_secrets" in names or node.name in _WS_SENDERS_WITHOUT_ENGINE_TEXT:
             continue
         loose.append(f"{node.name} {node.lineno}행")
-    assert not loose, "가리지 않고 화면으로 보내는 곳: " + ", ".join(loose)
+    assert not loose, "가리지 않고 화면으로 전송하는 곳: " + ", ".join(loose)
 
 
 def test_AI_실행_기록은_가리는_문으로만_나간다():
@@ -510,11 +517,39 @@ def test_AI_실행_기록은_가리는_문으로만_나간다():
     assert 0 <= scrub_at < resolver_at, "AI 실행에 가리기를 먼저 연결해야 자격증명을 풀 수 있다"
 
 
+# ---------------------------------------------------------------- 녹화로 친 비밀 값은 '바뀐 점'으로도 AI에게 나가지 않는다(2026-12-25)
+# 앞뒤를 견준 글은 "키 'F' → '●'"처럼 옛 글자를 적는다. 견주는 자리마다 누가 보는 글인지 적는다. AI가 받는 글이면
+# _masked_change로 가린 사본을 견준다. 출구마다 실제 값으로 해 보는 시험은 tests/test_typed_secret_exits.py.
+_DIFF_CALLERS = {
+    ("backend/agent_workflows.py", "review_write"): "사용자가 보는 승인 창 - AI가 질문하는 결과(agent_get_workflow_write)에서는 제외한다",
+    ("backend/agent_workflows.py", "review_data"): "위와 같다",
+    ("backend/agent_workflows.py", "preview_patch"): "AI도 받는다 - 가린 사본을 비교한다",
+    ("backend/server.py", "preview_macro_version"): "사용자가 보는 버전 비교",
+    ("backend/server.py", "validate_script"): "앱 창의 스크립트 편집기",
+    ("backend/server.py", "patch_script"): "앱 창의 스크립트 편집기",
+}
+
+
+def test_바뀐_점을_쓰는_자리는_누가_보는지_정해져_있다():
+    import ast
+
+    found = set()
+    for rel in ("backend/agent_workflows.py", "backend/agent_authoring.py", "backend/agent_repair.py",
+                "backend/agent_runtime.py", "backend/agent_write_approvals.py", "backend/server.py"):
+        with open(os.path.join(ROOT, *rel.split("/")), encoding="utf-8-sig") as handle:
+            tree = ast.parse(handle.read())
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+                    isinstance(call, ast.Call) and getattr(call.func, "attr", "") == "diff_states" for call in ast.walk(node)):
+                found.add((rel, node.name))
+    assert found == set(_DIFF_CALLERS)
+
+
 # ---------------------------------------------------------------- 예약은 한 회차에 한 번(라운드 6, 2026-11-05)
 # 어느 회차를 보냈는지가 메모리에만 있어, 보낸 직후 앱이 다시 켜지면(업데이트·충돌) 같은 글이 또 나갔다.
 _PROMPT_FIRE_CALLERS = {
-    ("backend/prompt_scheduler.py", "tick"): "정한 회차 - occurrence를 넘겨 보내기 전에 파일에 남긴다",
-    ("backend/server.py", "local_send_prompt_schedule_now"): "사람이 누른 '지금 보내기' - 회차가 아니다",
+    ("backend/prompt_scheduler.py", "tick"): "정한 회차 - occurrence를 넘겨 전송하기 전에 파일에 저장한다",
+    ("backend/server.py", "local_send_prompt_schedule_now"): "사용자가 누른 '지금 바로 전송' - 회차가 아니다",
 }
 
 
@@ -544,15 +579,19 @@ def test_예약_글은_회차를_남긴_뒤에만_나간다():
                     callers[(rel, fn.name)] = call
                 if name in ("self.sender", "send_to_window"):
                     senders.append((rel, fn.name, call.lineno))
-    assert set(callers) == set(_PROMPT_FIRE_CALLERS), f"예약 보내기를 부르는 곳이 바뀌었다: {sorted(callers)}"
+    assert set(callers) == set(_PROMPT_FIRE_CALLERS), f"예약 전송을 부르는 곳이 변경됐다: {sorted(callers)}"
     assert any(kw.arg == "occurrence" for kw in callers[("backend/prompt_scheduler.py", "tick")].keywords)
     assert [(rel, fn) for rel, fn, _ in senders] == [("backend/prompt_scheduler.py", "_send_claimed")], senders
 
     with open(os.path.join(ROOT, "backend", "prompt_scheduler.py"), encoding="utf-8") as handle:
         tree = ast.parse(handle.read())
-    body = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_send_claimed")
-    lines = {ast.unparse(c.func): c.lineno for c in ast.walk(body) if isinstance(c, ast.Call)}
-    assert lines["self.store.mark_handled"] < lines["self.sender"], "보내기 전에 회차를 남겨야 한다"
+    calls = {n.name: {ast.unparse(c.func): c.lineno for c in ast.walk(n) if isinstance(c, ast.Call)}
+             for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    assert "self.store.mark_handled" in calls["_claim_occurrence"]
+    # 보내는 길은 둘이다(창·터미널). 터미널 길이 빠져 있어 다시 켜면 같은 글이 또 나갔다(2026-12-31) - 둘 다 보내기 전에 남긴다.
+    for sender, start in (("_send_claimed", "self.sender"), ("_fire_terminal", "threading.Thread")):
+        assert calls[sender]["self._claim_occurrence"] < calls[sender][start], f"{sender}: 전송하기 전에 회차를 남겨야 한다"
+    assert {name for name, found in calls.items() if "self.terminal_sender" in found} == {"_terminal_work"}
 
 
 # ---------------------------------------------------------------- 일시정지는 그 자리에서, 재개하면 남은 일 그대로(라운드 7, 2026-11-05)
@@ -561,8 +600,8 @@ def test_예약_글은_회차를_남긴_뒤에만_나간다():
 _PAUSABLE_LOOPS_ON_RAW_CLOCK = {
     "_wait_for_readable_screen": "0.05초 쉬기 조각의 끝 - 일시정지는 바깥 반복이 본다",
     "_condition_monitor_loop": "감시 주기(다음 확인 시각) - 제한 시간이 아니다",
-    "_sleep_with_check": "멈춘 시간만큼 시작 시각을 민다",
-    "_macro_loop": "빈 바퀴 막기(0.01초)",
+    "_sleep_with_check": "정지한 시간만큼 시작 시각을 민다",
+    "_macro_loop": "빈 회차 차단(0.01초)",
 }
 
 
@@ -586,7 +625,7 @@ def test_일시정지에_걸리는_기다림은_일시정지를_뺀_시계로_�
             if isinstance(loop, ast.While) and called(loop) & pausing and raw.search(ast.unparse(loop)):
                 if name not in _PAUSABLE_LOOPS_ON_RAW_CLOCK:
                     loose.append(f"{name} {loop.lineno}행")
-    assert not loose, "일시정지한 시간까지 세는 기다림: " + ", ".join(sorted(set(loose)))
+    assert not loose, "일시정지한 시간까지 세는 대기: " + ", ".join(sorted(set(loose)))
 
 
 def test_웹_단계는_일시정지에_붙잡히고_붙잡힌_시간을_제한_시간에서_뺀다():
@@ -613,9 +652,9 @@ def test_웹_단계는_일시정지에_붙잡히고_붙잡힌_시간을_제한_�
 # 엔진 사본 실행(AgentRuntime.start_run)의 시작 주체마다 기록 갈래가 있어야 한다. 갈래가 없으면 AI 실행으로 떨어진다 -
 # ⌨ 단축키(사람)가 그렇게 'AI 에이전트'로 보이고 AI 통계에 세였다.
 _RUN_INITIATORS = {
-    "hotkey": "사람(단축키) - 실행 일지·실패 알림, AI 통계 아님",
-    "write_trial": "사람이 허락 창에서 누른 시험 - 확인 기록과 허락 창",
-    "schedule_resume": "사람이 켜 둔 로그인 뒤 예약 다시 켜기 - 실행 일지·실패 알림, AI 통계 아님",
+    "hotkey": "사용자(단축키) - 실행 일지·실패 알림, AI 통계 아님",
+    "write_trial": "사용자가 승인 창에서 누른 시험 - 확인 기록과 승인 창",
+    "schedule_resume": "사용자가 켜 둔 로그인 뒤 예약 다시 켜기 - 실행 일지·실패 알림, AI 통계 아님",
 }
 
 
@@ -631,7 +670,7 @@ def test_엔진_사본_실행의_시작_주체마다_기록_갈래가_있다():
                 for kw in call.keywords:
                     if kw.arg == "initiator" and isinstance(kw.value, ast.Constant):
                         found.add(kw.value.value)
-    assert found == set(_RUN_INITIATORS), f"시작 주체가 바뀌었다: {sorted(found)} - 기록 갈래와 이 표를 맞추세요"
+    assert found == set(_RUN_INITIATORS), f"시작 주체가 변경됐다: {sorted(found)} - 기록 갈래와 이 표를 맞추세요"
 
     with open(os.path.join(ROOT, "backend", "server.py"), encoding="utf-8") as handle:
         tree = ast.parse(handle.read())
@@ -645,7 +684,7 @@ def test_엔진_사본_실행의_시작_주체마다_기록_갈래가_있다():
 # 실제 입력을 쓰는 실행을 시작하는 서버 함수는 '다른 입력 세션'(편집기·영역 선택·로그인 Edge·AI 이어가기 보내기)을 봐야 한다.
 _STARTS_WITHOUT_INPUT_CHECK = {
     "_begin_record_after_countdown": "녹화 - 카운트다운 전 toggle_record가 보고, 세는 동안은 '녹화 시작 중'이라 다른 시작이 비킨다",
-    "_start_run_keeping_approval": "허락을 돌려주는 감싸개 - 부르는 agent_run_workflow·agent_start_run이 본다",
+    "_start_run_keeping_approval": "승인을 돌려주는 감싸개 - 부르는 agent_run_workflow·agent_start_run이 본다",
     "cu_review_rehearse": "AI 기록 리허설 - 실제 입력을 내지 않는다",
 }
 
@@ -668,7 +707,7 @@ def test_실행을_시작하는_곳은_다른_입력_세션을_본다():
         if fn.name not in _STARTS_WITHOUT_INPUT_CHECK:
             loose.append(f"{fn.name} {fn.lineno}행")
     assert not loose, "다른 입력 세션을 보지 않고 실행을 시작하는 곳: " + ", ".join(loose)
-    assert set(_STARTS_WITHOUT_INPUT_CHECK) <= starters, "표에 없어진 자리가 있다 - 표를 정리하세요"
+    assert set(_STARTS_WITHOUT_INPUT_CHECK) <= starters, "표에 없어진 위치가 있다 - 표를 정리하세요"
 
 
 # ---------------------------------------------------------------- AI 브라우저 작업과 겹치지 않는다(r18, 2026-11-27)
@@ -753,9 +792,9 @@ def test_안전_모드가_끄는_기능은_안전_모드가_아닐_때만_켠다
 
 # 실행 중에 매크로 구조를 바꾸는 요청(실행 취소 스냅숏을 남기는 엔드포인트)은 잠금 목록에 있어야 한다.
 _EDITS_ALLOWED_WHILE_RUNNING = {
-    "/api/variables/add": "변수 값 고치기를 겸한다 - 실행 중 값 손보기는 정당한 쓰임(EDIT_LOCKED_PATHS 주석)",
-    "/api/engine/stop": "■ 정지 - 좌표 잡기 중이면 ESC처럼 끝내며 모은 다중 클릭 좌표를 넣는다(r26). 잡기와 실행은 함께 일어나지 "
-                        "않아 실행 중 편집이 아니고, 정지 자체는 실행 중에 막을 수 없다",
+    "/api/variables/add": "변수 값 수정을 겸한다 - 실행 중 값 손보기는 정당한 쓰임(EDIT_LOCKED_PATHS 주석)",
+    "/api/engine/stop": "■ 정지 - 좌표 지정 중이면 ESC처럼 종료하며 모은 다중 클릭 좌표를 추가한다(r26). 잡기와 실행은 함께 일어나지 "
+                        "않아 실행 중 편집이 아니고, 정지 자체는 실행 중에 차단할 수 없다",
 }
 
 
@@ -780,7 +819,7 @@ def test_매크로를_바꾸는_요청은_실행_중_편집_잠금_목록에_있
                 path = deco.args[0].value
                 if name in edits and path not in EDIT_LOCKED_PATHS and path not in _EDITS_ALLOWED_WHILE_RUNNING:
                     loose.append(path)
-    assert not loose, "실행 중에도 매크로를 바꿀 수 있는 요청: " + ", ".join(loose)
+    assert not loose, "실행 중에도 매크로를 변경할 수 있는 요청: " + ", ".join(loose)
 
 
 # ---------------------------------------------------------------- 백업에는 이 PC에 묶인 것·로그인이 없다(라운드 11, 2026-11-05)
@@ -790,10 +829,10 @@ _BACKED_UP_ON_PURPOSE = {
     "saves": "매크로와 앱·알림 설정(알림 비밀은 비움, 앱 창 전용 설정은 기본값으로)",
     "versions": "🕘 버전 기록", "backups": "업데이트 전 매크로 사본",
     "agent_workflows.json": "AI 작업 목록", "agent_recovery_recipes.json": "복구 방법",
-    "prompt_schedules.json": "AI 이어가기 예약 - 꺼진 채로 넣는다", "headless_judge.json": "창 없이 묻기 - 꺼서 넣는다",
-    "web_servers.json": "웹 서버 설정 - 꺼서 넣는다", "behavior_notices.json": "본 안내", "bundle_registry.json": "꾸러미 판",
+    "prompt_schedules.json": "AI 이어가기 예약 - 꺼진 채로 추가한다", "headless_judge.json": "창 없이 질문 - 꺼서 추가한다",
+    "web_servers.json": "웹 서버 설정 - 꺼서 추가한다", "behavior_notices.json": "본 안내", "bundle_registry.json": "패키지 판",
     "judgment_history.json": "판단 기록", "run_journal.jsonl": "실행 일지", "workflow_verifications.json": "확인 기록",
-    "ai_changes_unseen.json": "확인 안 한 AI 변경", "resume_point.json": "멈춘 자리(이어 하기)",
+    "ai_changes_unseen.json": "확인 안 한 AI 변경", "resume_point.json": "정지한 위치(이어 하기)",
     "hybrid_traces": "AI 브라우저 작업 기록(값 원문 없음)", "trace_imports": "가져온 AI 기록", "computer_use": "AI 재생 기록",
     "ornel-mcp.json": "MCP 설정 안내(연결 이름만, 토큰 없음)",
 }
@@ -817,7 +856,7 @@ def test_데이터_폴더의_이름마다_백업에_넣을지_정해_두었다()
                     and isinstance(call.args[1].value, str)):
                 found.add(call.args[1].value)
     undecided = sorted(n for n in found if n.lower() not in EXCLUDE_TOP and n not in _BACKED_UP_ON_PURPOSE)
-    assert not undecided, "백업에 넣을지 정하지 않은 데이터 폴더 이름: " + ", ".join(undecided)
+    assert not undecided, "백업에 추가할지 정하지 않은 데이터 폴더 이름: " + ", ".join(undecided)
     assert "browser_profile" in EXCLUDE_TOP and "browser_profile" in found
 
 
@@ -851,14 +890,14 @@ def test_변수를_바꾸는_문은_이번_실행의_비밀번호를_가린다()
     assert "run_secret_values" in mask and "_resolved_secrets" in mask
 
 
-# 🔐 비밀값은 변수에 담을 수 없다(도움말 ⚙️ 설정 → 🔐 비밀번호·API 키 다루기, r26 2026-11-28). 통째 같은 값은 위 문이 가리지만,
-# 펼친 비밀을 **손질해** 담는 길(잘라내기·대문자…)은 모양이 바뀌어 가려지지 않는다 - ✂️ 글자 손질이 그랬다. 그래서 변수에 넣는
+# 🔐 비밀값은 변수에 담을 수 없다(도움말 ⚙️ 설정 → 🔐 비밀 값 — 비밀번호·API 키 저장, r26 2026-11-28). 통째 같은 값은 위 문이 가리지만,
+# 펼친 비밀을 **손질해** 담는 길(잘라내기·대문자…)은 모양이 바뀌어 가려지지 않는다 - ✂️ 텍스트 가공이 그랬다. 그래서 변수에 넣는
 # 엔진 함수가 비밀을 펼치면(allow_secrets=False 없이 _expand_placeholders) 거절 검사를 거치거나, 아래 표에 까닭이 있어야 한다.
 _SECRET_EXPANDING_VARIABLE_SETTERS = {
-    "_browser_control": "펼친 값은 웹 입력·주소에만 쓴다. 변수엔 페이지에서 읽은 값 - 되돌아온 비밀은 위 문이 가린다",
-    "_process_control": "변수엔 있다/없다 숫자(1·0)만 넣는다",
+    "_browser_control": "펼친 값은 웹 입력·주소에만 사용한다. 변수엔 페이지에서 읽은 값 - 되돌아온 비밀은 위 문이 가린다",
+    "_process_control": "변수엔 있다/없다 숫자(1·0)만 추가한다",
     "_save_screenshot": "변수엔 저장한 파일 경로 - 펼친 값을 손질하지 않아 통째 같은 값은 위 문이 가린다",
-    "_file_operation": "펼친 값은 경로에만 쓴다. 변수엔 파일 목록·내용 - 되돌아온 비밀은 위 문이 가린다",
+    "_file_operation": "펼친 값은 경로에만 사용한다. 변수엔 파일 목록·내용 - 되돌아온 비밀은 위 문이 가린다",
 }
 
 
@@ -884,15 +923,15 @@ def test_비밀을_펼쳐_변수에_넣는_엔진_함수는_거절하거나_까�
         refuses = any(isinstance(n, ast.Call) and ast.unparse(n.func) == "self._refuses_secret_into_variable" for n in nodes)
         if not refuses and fn.name not in _SECRET_EXPANDING_VARIABLE_SETTERS:
             loose.append(f"{fn.name} {fn.lineno}행")
-    assert not loose, "비밀을 펼쳐 변수에 넣는데 거절 검사도 까닭도 없는 곳: " + ", ".join(loose)
-    assert set(_SECRET_EXPANDING_VARIABLE_SETTERS) <= seen, "표에 없어진 자리가 있다 - 표를 정리하세요"
+    assert not loose, "비밀을 펼쳐 변수에 추가하는데 거절 검사도 이유도 없는 곳: " + ", ".join(loose)
+    assert set(_SECRET_EXPANDING_VARIABLE_SETTERS) <= seen, "표에 없어진 위치가 있다 - 표를 정리하세요"
 
 
 # 🧮 AI 질문 상한(2026-11-24, tests/test_ai_call_cap.py): 실행 중 AI에게 판단을 내보내는 자리는 하나이고 그 앞에 관문이 있다.
 def test_AI에게_판단을_내보내는_자리는_하나다():
     code = _code_only(open(os.path.join(ROOT, "macro_core.py"), encoding="utf-8").read())
     sends = [m.start() for m in re.finditer(r"self\._publish_agent_checkpoint\((?!None)", code)]
-    assert len(sends) == 1, "판단을 AI에게 내보내는 자리가 늘었다 - 🧮 상한 관문을 거치는지 보고 이 시험을 고치세요"
+    assert len(sends) == 1, "판단을 AI에게 내보내는 위치가 늘었다 - 🧮 상한 관문을 거치는지 보고 이 시험을 수정하세요"
     gate = code.rfind("def _ask_judgment_executor", 0, sends[0])
     body = code[gate:sends[0]]
     assert "self._ai_call_allowed()" in body, "내보내기 전에 상한 관문을 거치지 않는다"
@@ -904,7 +943,7 @@ def test_AI에게_판단을_내보내는_자리는_하나다():
 # 동작 녹화를 빠뜨려, 허락한 뒤로는 F8·F10·🛑 전부 끊기 어느 것으로도 끝낼 수 없었다.
 # '실행 중'·'녹화 중' 판정이 보는 주인 이름을 모아, F10의 '멈출 것이 있나'도 그 이름을 보는지 맞댄다.
 _F10_SEES_THROUGH = {
-    "_ACTION_TEST_ACTIVE": "액션 시험은 사람 엔진의 is_running을 켜고 돈다(engine.test_run_action) - 그것으로 보인다",
+    "_ACTION_TEST_ACTIVE": "액션 시험은 사용자 엔진의 is_running을 켜고 돈다(engine.test_run_action) - 그것으로 보인다",
 }
 
 
@@ -928,7 +967,7 @@ def test_F10은_입력을_쥔_주인을_전부_본다():
     assert {"agent_runtime", "hybrid_sessions", "_agent_authoring_input_active", "is_recording"} <= held  # 모으기가 잡는지
     seen = owners("_something_to_stop")
     missing = sorted(held - seen - set(_F10_SEES_THROUGH))
-    assert not missing, f"F10이 보지 않는 입력 주인: {missing} - _something_to_stop과 on_f10에 넣거나 표에 까닭을 적으세요"
+    assert not missing, f"F10이 보지 않는 입력 주인: {missing} - _something_to_stop과 on_f10에 추가하거나 표에 이유를 입력하세요"
     src = open(os.path.join(ROOT, "backend", "server.py"), encoding="utf-8").read()
     f10 = src[src.index("    def on_f10():"):src.index("    def on_f9(by_extra=False):")]
     for stop in ("agent_runtime.stop_active()", "hybrid_sessions.stop_active()", '_end_agent_recording("F10")',
@@ -940,10 +979,10 @@ def test_F10은_입력을_쥔_주인을_전부_본다():
 # 판단을 따로 적었고, 둘 다 AI가 요청한 녹화를 몰라 멈춘 줄 알고 친 것이 그대로 녹화됐다. 둘 다 한 길을 부르는지,
 # 그 길이 F10과 같은 주인을 보는지(일시정지가 없는 것은 까닭을 적어) 맞댄다.
 _PAUSE_SEES_THROUGH = {
-    "_ACTION_TEST_ACTIVE": "액션 시험은 사람 엔진의 is_running으로 돈다 - engine.toggle_pause()가 본다",
+    "_ACTION_TEST_ACTIVE": "액션 시험은 사용자 엔진의 is_running으로 돈다 - engine.toggle_pause()가 본다",
     "is_running": "engine.toggle_pause()가 안에서 본다",
-    "_record_starting": "녹화 준비(카운트다운) 중엔 멈출 기록이 아직 없다",
-    "hybrid_sessions": "AI 브라우저 작업은 일시정지가 없다 - F10·■ 정지로 멈춘다",
+    "_record_starting": "녹화 준비(카운트다운) 중엔 정지할 기록이 아직 없다",
+    "hybrid_sessions": "AI 브라우저 작업은 일시정지가 없다 - F10·■ 정지로 정지한다",
 }
 
 
@@ -968,7 +1007,7 @@ def test_Pause는_한_길에서_입력을_쥔_주인을_본다():
     held = (owners("_any_macro_running") | owners("_recording_active_or_starting")) - {
         "engine", "bool", "getattr", "str", "include_agent_authoring", "main_recording"}
     missing = sorted(held - owners("_toggle_pause_for_owner") - set(_PAUSE_SEES_THROUGH))
-    assert not missing, f"Pause가 보지 않는 입력 주인: {missing} - _toggle_pause_for_owner에 넣거나 표에 까닭을 적으세요"
+    assert not missing, f"Pause가 보지 않는 입력 주인: {missing} - _toggle_pause_for_owner에 추가하거나 표에 이유를 입력하세요"
 
     # 누구를 멈출지 정하는 곳은 한 곳뿐: 다른 함수가 토글을 직접 부르면 그 길만 주인을 빠뜨린다.
     direct = sorted({fn.name for fn in funcs.values() for c in ast.walk(fn) if isinstance(c, ast.Call)
@@ -984,9 +1023,9 @@ def test_Pause는_한_길에서_입력을_쥔_주인을_본다():
 # 예전엔 ▶만 '시작했다'를 디스크에 적어, 🎹 단축키·⏰ 실행은 정전 때 흔적이 없고 Windows 종료 땐 '직접 정지'로 남았다.
 # server.py가 엔진 사본 실행에 붙이는 시작 주체(initiator)마다 어느 기록에 남는지 적는다 - 새 주체가 생기면 실패한다.
 _RUN_INITIATORS = {
-    "hotkey": "사람 실행 일지 - 시작할 때 begin_copy",
-    "schedule_resume": "사람 실행 일지 - 시작할 때 begin_copy",
-    "write_trial": "허락 창의 시험 실행 - 결과는 확인 기록과 허락 창에만(사람 일지 아님)",
+    "hotkey": "사용자 실행 일지 - 시작할 때 begin_copy",
+    "schedule_resume": "사용자 실행 일지 - 시작할 때 begin_copy",
+    "write_trial": "승인 창의 시험 실행 - 결과는 확인 기록과 승인 창에만(사용자 일지 아님)",
 }
 
 
@@ -998,8 +1037,8 @@ def test_엔진_사본_실행의_시작_주체마다_꺼짐_기록이_정해져_
         tree = ast.parse(handle.read())
     found = {k.value.value for n in ast.walk(tree) if isinstance(n, ast.Call)
              for k in n.keywords if k.arg == "initiator" and isinstance(k.value, ast.Constant)}
-    assert found == set(_RUN_INITIATORS), (f"시작 주체가 바뀌었다: 새로 {sorted(found - set(_RUN_INITIATORS))}, "
-                                           f"사라짐 {sorted(set(_RUN_INITIATORS) - found)} - 꺼질 때 일지에 남는지 보고 표를 고치세요")
+    assert found == set(_RUN_INITIATORS), (f"시작 주체가 변경됐다: 새로 {sorted(found - set(_RUN_INITIATORS))}, "
+                                           f"사라짐 {sorted(set(_RUN_INITIATORS) - found)} - 꺼질 때 일지에 남는지 보고 표를 수정하세요")
     import backend.server as server
     from backend.run_journal import RunJournal
 
@@ -1034,8 +1073,8 @@ def test_닫기_전에_묻는_두_길이_같은_칸을_본다():
     start = js.index("async confirmAppClose()")
     body = js[start:js.index("\n    }\n", start) if "\n    }\n" in js[start:] else js.index("\r\n    }\r\n", start)]
     for key in sorted(keys):
-        assert f'state["{key}"]' in notice, f"기본 확인창이 {key} 를 묻지 않는다"
-        assert f"st.{key}" in body, f"화면 안 대화상자가 {key} 를 묻지 않는다 - 그 경우 묻지 않고 닫힌다"
+        assert f'state["{key}"]' in notice, f"기본 확인창이 {key} 를 확인하지 않는다"
+        assert f"st.{key}" in body, f"화면 안 대화상자가 {key} 를 확인하지 않는다 - 그 경우 확인하지 않고 닫힌다"
 
 
 # 🔐 비밀값은 키보드로 맨 앞 창에 넣기 직전에 그 창을 본다(2026-11-30, tests/test_bound_input_guard.py). 묶지 않은 사이클은 맨 앞 창을
@@ -1067,8 +1106,8 @@ def test_비밀을_맨_앞_창에_키보드로_넣는_엔진_함수는_창을_�
         found.add(fn.name)
         if not any(isinstance(n, ast.Call) and ast.unparse(n.func) == "self._guard_secret_paste" for n in nodes):
             loose.append(f"{fn.name} {fn.lineno}행")
-    assert not loose, "비밀을 펼쳐 맨 앞 창에 키보드로 넣는데 창을 보지 않는 곳: " + ", ".join(loose)
-    assert found == _SECRET_KEYBOARD_SITES, f"자리가 달라졌다 - 새 자리면 _guard_secret_paste를 거치게 하고 표를 고치세요: {found}"
+    assert not loose, "비밀을 펼쳐 맨 앞 창에 키보드로 추가하는데 창을 보지 않는 곳: " + ", ".join(loose)
+    assert found == _SECRET_KEYBOARD_SITES, f"위치가 달라졌다 - 새 위치면 _guard_secret_paste를 거치게 하고 표를 수정하세요: {found}"
 
 
 # 엔진 밖에서 맨 앞 창에 Ctrl+V를 보내는 곳. {파일: (자리 수, 이유)}
@@ -1095,16 +1134,16 @@ def test_엔진_밖에서_붙여넣는_자리는_표에_있다():
             if n:
                 counts[rel] = n
     expected = {path: n for path, (n, _why) in _PASTE_OUTSIDE_ENGINE.items()}
-    assert counts == expected, f"엔진 밖 붙여넣기 자리가 달라졌다 - 비밀이 갈 수 있는지 보고 표를 고치세요: {counts}"
+    assert counts == expected, f"엔진 밖 붙여넣기 위치가 달라졌다 - 비밀이 갈 수 있는지 보고 표를 수정하세요: {counts}"
 # AI가 길을 정한 뒤 되돌릴 수 없는 액션 앞에서 멈춘다(2026-12-12, tests/test_irreversible_guard.py).
 # 두 쪽 모두 한 자리여야 빠지는 길이 없다: ① AI가 답을 정하는 곳(_request_judgment)이 표시를 남기고
 # ② 액션의 실제 동작 함수는 관문(_guard_irreversible)을 지난 _execute_single_action 안에서만 불린다.
 # 리허설(dry_run)은 실제로 하지 않으니 그 함수들은 표에 이유와 함께 둔다.
 _ACTION_WORKERS = ("_run_command", "_file_operation", "_browser_control", "_window_control", "_process_control",
-                   "_ui_element_action", "_launch_program", "_notify_action")
+                   "_ui_element_action", "_launch_program", "_notify_action", "_run_ai_task")
 _ACTION_WORKER_CALLERS = {
     "_execute_single_action": "관문을 지난 뒤 액션 종류별로 부른다",
-    "_dry_run_browser_step": "리허설 - dry_run이라 관문 대상이 아니다(읽기 단계만, '모두'로 둔 웹 리허설은 사용자가 고른 것)",
+    "_dry_run_browser_step": "리허설 - dry_run이라 관문 대상이 아니다(읽기 단계만, '모두'로 둔 웹 리허설은 사용자가 선택한 것)",
 }
 
 
@@ -1119,7 +1158,7 @@ def test_AI가_답을_정하는_자리는_길을_정했다고_적는다():
                         and node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value == "decided"):
                     decided[fn.name] = decided.get(fn.name, 0) + 1
     assert decided == {"_request_judgment": 1, "_use_fixed_judgment": 1}, (
-        f"판단을 '정함'으로 끝내는 자리가 달라졌다 - AI가 정한 것이면 self._ai_steered를 남기게 하고 표를 고치세요: {decided}")
+        f"판단을 '정함'으로 종료하는 위치가 달라졌다 - AI가 정한 것이면 self._ai_steered를 남기게 하고 표를 수정하세요: {decided}")
     src = ast.get_source_segment(open(os.path.join(ROOT, "macro_core.py"), encoding="utf-8").read(),
                                  next(f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name == "_request_judgment"))
     assert src.index("self._ai_steered =") < src.index('judgment.result("decided"')
@@ -1142,8 +1181,434 @@ def test_액션의_실제_동작은_되돌릴_수_없는_액션_관문을_지난
                     if isinstance(arg, ast.Attribute) and arg.attr in _ACTION_WORKERS and fn.name not in _ACTION_WORKERS:
                         callers.setdefault(fn.name, set()).add(arg.attr)
     unknown = sorted(set(callers) - set(_ACTION_WORKER_CALLERS))
-    assert not unknown, f"액션 동작을 _execute_single_action 밖에서 부르는 곳: {unknown} - 관문을 거치게 하거나 표에 이유를 적으세요"
+    assert not unknown, f"액션 동작을 _execute_single_action 밖에서 부르는 곳: {unknown} - 관문을 거치게 하거나 표에 이유를 입력하세요"
     run = next(f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name == "_execute_single_action")
     body = ast.get_source_segment(text, run)
     assert "self._guard_irreversible(action)" in body
     assert body.index("self._guard_irreversible(action)") < body.index("atype = action[\"type\"]"), "관문은 동작보다 먼저"
+
+# 🤖 AI에게 일을 보내는 자리(2026-12-15 자리 조사, ai_task를 넣으며). 창 없는 AI에게 **일(도구를 켠 채)**을 보내는 곳은
+# headless_judge 안의 두 함수뿐이다. 판단·말로 만들기(claude_json·codex_json)는 도구를 다 끈 길이라 여기 없다.
+# 매크로가 보내는 길(run_task)은 엔진 _run_ai_task 하나에서만 열리고, 거기서는 **보내기 전에 실행마다 사람에게** 묻는다 -
+# 물을 사람이 없으면 보내지 않는다. 자리가 늘면 이 표를 고치면서 묻는 관문을 지나는지 따져 본다.
+_AI_WORK_SENDERS = {
+    "continue_work": "⏰ 예약 이어가기 - 사용자가 예약을 만들 때 전송할 프롬프트를 정했고, 예약 화면에서만 만든다",
+    "run_task": "🤖 AI에게 작업 요청 - 엔진 _run_ai_task가 전송하기 직전에 사용자에게 질문한다(engine.ai_task_runner)",
+}
+
+
+def test_AI에게_일을_보내는_자리는_정해져_있고_매크로는_보내기_전에_묻는다():
+    import ast
+    src = open(os.path.join(ROOT, "backend", "headless_judge.py"), encoding="utf-8").read()
+    senders = set()
+    for fn in ast.walk(ast.parse(src)):
+        if isinstance(fn, ast.FunctionDef):
+            names = {ast.unparse(c.func) for c in ast.walk(fn) if isinstance(c, ast.Call)}
+            if "_run" in names and names & {"continue_args", "task_args"}:
+                senders.add(fn.name)
+    assert senders == set(_AI_WORK_SENDERS), f"AI에게 일을 전송하는 위치가 변경됐다: {sorted(senders)}"
+    # 매크로 엔진 밖에서 일 시키기를 바로 부르는 곳이 없다(엔진 창구로만 열린다)
+    for rel, text in _backend_files():
+        if rel != "backend/headless_judge.py":
+            code = _code_only(text)
+            assert "run_task(" not in code and "start_task(" not in code, rel
+    core = open(os.path.join(ROOT, "macro_core.py"), encoding="utf-8").read()
+    uses = [m.start() for m in re.finditer(r"self\.ai_task_runner\b(?!\s*=)", _code_only(core))]
+    assert len(uses) == 1, "엔진에서 작업 요청 창구를 사용하는 위치가 늘었다 - 전송하기 전에 확인하는지 보고 이 시험을 수정하세요"
+    tree = ast.parse(core)
+    body = ast.get_source_segment(core, next(f for f in ast.walk(tree)
+                                             if isinstance(f, ast.FunctionDef) and f.name == "_run_ai_task"))
+    assert "self.ai_task_runner" in body
+    assert body.index("self.human_judgment_callback is None") < body.index("self._request_judgment(") \
+        < body.index("self._ai_call_allowed()") < body.index("run = runner("), "확인·상한 관문은 전송하기보다 먼저"
+    assert '"remote_exclude": [self.AI_TASK_SEND]' in body, "휴대폰으로는 전송을 선택하지 못한다"
+    assert "self._SECRET_REF.search(raw)" in body and "self._uses_secret_input(raw)" in body, "비밀 값은 전송하지 않는다"
+
+# 자료가 흘러갈 수 있는 경계. 새 호출은 같은 함수에 하나 더 넣어도 검사한다.
+def _media_boundaries():
+    import ast
+    from pathlib import Path
+    root = Path(ROOT)
+    calls = set("""
+        macro_data_dict save_to_file load_from_file generate_script canonical_for_storage
+        ZipFile writestr make_archive copytree copy2 _tool_result snapshot write_autosave build_diagnostic_bundle
+        write_failure_package send_all_configured_alerts send_all_configured_alerts_sync
+        _send_notify_alert send_discord_alert send_telegram_alert capture_alert_png
+        capture_judgment_png masked_grab_screen masked_grab_judgment grab_window_image
+        grab_screen _grab_screen grab screenshot capture_region_base64 _grab_click_snap
+        start_recording _toggle_record_locked get_full_state _state_patch broadcast_json
+        get_pending_record_events FileResponse StaticFiles _NoCacheStaticFiles
+        get_recording_progress save_snapshot_version _backup_saves_before_update
+        _guard_secret_paste replace_data save_simple build_diagnostics_bundle
+        _snapshot_current _snapshot_current_target
+    """.split())
+    class Inventory(ast.NodeVisitor):
+        caller = "module"
+
+        def visit_FunctionDef(self, node):
+            before, self.caller = self.caller, node.name
+            self.generic_visit(node)
+            self.caller = before
+
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+        def visit_Call(self, node):
+            name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+            if (name in calls or any(k.arg == "secret_inputs" for k in node.keywords)
+                    or (name in ("build", "restore") and ast.unparse(node.func) in {"data_backup.build", "data_backup.restore", "failure_package.build", "workflow_bundle.build"})
+                    or name in ("send_json", "send_text", "send_bytes", "rglob")):
+                found.append(f"{self.caller}>{name}")
+            self.generic_visit(node)
+
+    paths = [*root.glob("*.py"), *root.glob("backend/**/*.py"), *root.glob("mcp*/**/*.py")]
+    for path in sorted(paths):
+        found = []
+        Inventory().visit(ast.parse(path.read_text(encoding="utf-8-sig")))
+        if found:
+            yield path.relative_to(root).as_posix(), " ".join(sorted(found))
+
+
+def test_recording_media_exit_inventory():
+    expected = {
+        # 문서 변경과 비밀 참조를 로컬에서만 검사한다.
+        "backend/rehearsal_scene_generation.py": "document_check>macro_data_dict",
+        "agent_cli.py": "handle>_tool_result",
+        "backend/agent_authoring.py": (
+            '_build_engine>load_from_file _start_after_countdown>start_recording '
+            'commit_recording>macro_data_dict commit_recording>macro_data_dict commit_recording>replace_data '
+            'observe_screen>grab_screen publish_condition>replace_data review_recording>macro_data_dict '
+            'review_recording>macro_data_dict stop_recording>get_pending_record_events '
+            'stop_recording>get_pending_record_events '
+        ).strip(),
+        "backend/agent_runtime.py": (
+            '_load_requested_target>_snapshot_current_target _make_engine>load_from_file '
+            '_snapshot_current>macro_data_dict _snapshot_current>macro_data_dict '
+            'list_macros>_snapshot_current_target snapshot_unlocked>macro_data_dict '
+        ).strip(),
+        "backend/agent_workflows.py": (
+            '_ams_text>generate_script _mask_source>generate_script compile_simple>generate_script '
+            'get_source>generate_script '
+        ).strip(),
+        "backend/app_browser.py": (
+            'work>screenshot '
+        ).strip(),
+        "backend/data_backup.py": (
+            'build>ZipFile build>writestr build>writestr inspect>ZipFile restore>ZipFile '
+        ).strip(),
+        "backend/diagnostics.py": (
+            '_self_checks>_grab_screen build_diagnostic_bundle>ZipFile build_diagnostic_bundle>macro_data_dict '
+            'build_diagnostic_bundle>writestr build_diagnostic_bundle>writestr build_diagnostic_bundle>writestr '
+            'build_diagnostic_bundle>writestr build_diagnostic_bundle>writestr build_diagnostic_bundle>writestr '
+            'build_diagnostic_bundle>writestr '
+        ).strip(),
+        "backend/hybrid_trace_compiler.py": (
+            'preview>generate_script save>save_simple '
+        ).strip(),
+        "backend/nl_builder.py": (
+            'draft_create>generate_script save_create>save_simple '
+        ).strip(),
+        "backend/notifier.py": (
+            '_alert_image>grab _window_only_image>grab_window_image _work>send_all_configured_alerts_sync '
+            'capture_judgment_png>masked_grab_screen masked_grab_judgment>masked_grab_screen '
+            'masked_grab_screen>grab_screen send_all_configured_alerts_sync>capture_alert_png '
+            'send_all_configured_alerts_sync>send_discord_alert '
+            'send_all_configured_alerts_sync>send_telegram_alert '
+        ).strip(),
+        "backend/recording_media.py": "run>grab_screen",
+        "backend/rehearsal_workspace.py": (
+            'preview_scene>snapshot preview_scene>snapshot workspace>snapshot '
+        ).strip(),
+        "backend/screen_capture.py": (
+            'capture_region_base64>grab grab_screen>grab grab_screen>grab module>capture_region_base64 '
+        ).strip(),
+        "backend/server.py": (
+            '_adopt_legacy_catalog_inputs>macro_data_dict _ai_contract_warning>macro_data_dict '
+            '_alert_run_failure>_send_notify_alert _alert_timeout_stop>_send_notify_alert _autosave_loop>write_autosave '
+            '_backup_saves_before_update>copy2 _begin_record_after_countdown>start_recording _end_human_input_session>_toggle_record_locked '
+            '_engine_state_for_script>macro_data_dict _judgment_capture>capture_judgment_png '
+            '_migrate_legacy_saves>copytree _note_refused_start>_send_notify_alert '
+            '_report_run_issues>_send_notify_alert _scene_command>_toggle_record_locked _send>send_text '
+            '_send_notify_alert>send_all_configured_alerts '
+            '_start_release_bookkeeping>_backup_saves_before_update agent_notify>_send_notify_alert '
+            'agent_save_simple_workflow>save_simple api_get_state>get_full_state '
+            'app_browser_screenshot>screenshot autosave_recover>load_from_file backup_create>build '
+            'backup_restore>restore broadcast_dry_run_event>send_text broadcast_execution_failure>build '
+            'broadcast_execution_failure>send_text broadcast_execution_status>send_text '
+            'broadcast_state_update>_state_patch broadcast_state_update>get_full_state '
+            'broadcast_state_update>send_text broadcast_status>send_text broadcast_ui_command>send_text '
+            'bundle_export>build bundle_import>generate_script delete_variable>macro_data_dict '
+            'download_diagnostics>build_diagnostic_bundle export_script>generate_script '
+            'export_script_to_file>generate_script get_full_state>get_recording_progress '
+            'get_pending_record>get_pending_record_events get_script_guide>FileResponse '
+            # import_script>generate_script: 가린 글(●)을 붙여 적용하면 앱 안 글 편집기에 되돌린 글을 다시 보여 준다. AI에게는 안 간다.
+            'grab_screen>masked_grab_judgment import_script>generate_script import_script>load_from_file inspect_point>_grab_screen '
+            'load_macro>load_from_file make_error_report>build_diagnostic_bundle module>_NoCacheStaticFiles '
+            'new_macro>macro_data_dict patch_script>generate_script patch_script>load_from_file '
+            'prepare_for_session_end>write_autosave restore_macro_version>canonical_for_storage '
+            'restore_macro_version>load_from_file save_macro>save_to_file save_script_guide>FileResponse '
+            'serve_frontend>FileResponse snapshot_version>snapshot test_notify>send_all_configured_alerts_sync '
+            'toggle_record>_toggle_record_locked variable_usage>macro_data_dict '
+            'websocket_endpoint>get_full_state websocket_endpoint>send_text '
+            'weekly_digest_send>send_all_configured_alerts_sync write_autosave>macro_data_dict '
+        ).strip(),
+        "backend/trace_conversion.py": (
+            'preview>generate_script save>save_simple '
+        ).strip(),
+        "backend/workflow_bundle.py": (
+            'build>ZipFile build>generate_script build>writestr build>writestr read>ZipFile '
+        ).strip(),
+        "macro_core.py": (
+            '_apply_file_op>copy2 _apply_file_op>copytree _browser_control>_expand_placeholders _capture_for_conditions>_grab_screen '
+            '_crop_for_screenshot>_grab_screen _expand_command>_expand_placeholders '
+            '_find_all_matches>_grab_screen _grab_screen>grab _grab_screen>grab '
+            '_grab_screen>screenshot _launch_program>_expand_placeholders _launch_program>_expand_placeholders '
+            '_on_mouse_recorded_event_locked>_grab_click_snap _paste_text>_expand_placeholders '
+            '_paste_text>_guard_secret_paste _private_checked_snap>grab _read_screen_code>_grab_screen _read_screen_text>_grab_screen '
+            '_structure_fingerprint>macro_data_dict _ui_element_action>_expand_placeholders '
+            '_verify_recorded_click>grab _wait_for_readable_screen>grab load_from_file>macro_data_dict '
+            'macro_fingerprint>macro_data_dict save_to_file>macro_data_dict '
+        ).strip(),
+        "main_app.py": (
+            '_capture>_grab_screen module>build_diagnostic_bundle '
+        ).strip(),
+    }
+    assert dict(_media_boundaries()) == expected
+
+
+# 새 접근 경로는 위의 내보내기 목록과 함께 검토한다.
+def _scene_access_inventory():
+    from collections import Counter
+    from pathlib import Path
+    import re
+    root = Path(ROOT)
+    paths = [*root.glob("*.py"), *root.glob("backend/**/*.py"), *root.glob("frontend/**/*.js"),
+             *root.glob("integrations/**/*.js"), *root.glob("native/**/*.[ch]"), *root.glob("native/**/*.cpp")]
+    # 저장소, 전용 API, UI, 기존 모든 외부 출력 호출
+    pattern = re.compile(r"\b(?:RecordSceneTools|sceneCall|wait_region_allowed|rehearsal_scene_generation|ApiSceneProvider|LocalSceneProvider|CandidateImage|SceneGenerationRequest|RehearsalGeneration|gen_send|gen_accept|capture_scene_candidates|SceneReview|SceneTabs|edge_approve|rehearsal_compare|rehearsal_store|rehearsal_assets|rehearsal_api|practice_links|RehearsalData|recording_media|recording_video(?:_store)?|_scenes|_scene_capture|scene_choice|"
+                         r"IGraphicsCaptureItemInterop_CreateForMonitor|IGraphicsCaptureItemInterop_CreateForWindow|ornel_record_video|_start_scenes|"
+                         r"_scene_command|_scene_session|_tool_result|keep_scenes)\b|/record/scenes|/api/rehearsal/(?:scenarios|runs|apply)\b|\.practice\b")
+    for path in sorted(paths):
+        hits = Counter(pattern.findall(path.read_text(encoding="utf-8-sig")))
+        if hits:
+            yield path.relative_to(root).as_posix(), " ".join(f"{name}={hits[name]}" for name in sorted(hits))
+
+
+# 합성 예시만, 고정 제공자에 한 번. 새 연결·POST·엔드포인트는 재검토한다.
+def test_generation_transport_inventory():
+    pattern = re.compile(r'HTTPSConnection\(|\.request\("POST"|api\.openai\.com|/v1/images/generations')
+    hits = {rel: pattern.findall(_code_only(text)) for rel, text in _backend_files() if pattern.search(_code_only(text))}
+    assert hits == {"backend/rehearsal_scene_generation.py": [
+        "HTTPSConnection(", "api.openai.com", '.request("POST"', "/v1/images/generations"]}
+
+
+# 썸네일과 본 화면 두 곳만 같은 표로 읽는다.
+def test_timeline_frames_stay_in_the_scene_lease():
+    from pathlib import Path
+    front = Path(ROOT) / "frontend"
+    scenes = (front / "record_scenes.js").read_text(encoding="utf8")
+    timeline = (front / "record_timeline.js").read_text(encoding="utf8")
+    assert scenes.count("request('read'") == 2
+    assert "session.sample=request('read',{...context,page,key,index:at,ticket:session.ticket})" in scenes
+    assert "Promise.allSettled([session.read, session.sample])" in scenes
+    assert "timeline?.clear()" in scenes and "thumbs=[]" in timeline
+    assert not re.search(r"fetch\(|toDataURL\(|localStorage|sessionStorage|indexedDB|toBlob\(", timeline)
+    assert re.findall(r"\.post\('([^']+)'", timeline) == ["settings/app"]
+
+
+def test_scene_access_is_confined_to_desktop_and_its_private_worker():
+    assert dict(_scene_access_inventory()) == {
+        "agent_cli.py": "_tool_result=2",
+        "backend/data_backup.py": "recording_media=1 recording_video=2",
+        "backend/failure_package.py": "recording_media=1",
+        "backend/notifier.py": "recording_media=3",
+        # 디버깅 6(2026-12-25): 자동 저장본의 연결을 되살리기 전에 recording_video 폴더가 있는지만 본다(1곳).
+        "backend/recording_media.py": "recording_video=6 recording_video_store=1",
+        "backend/recording_video.py": "ornel_record_video=1 recording_media=1 recording_video=2 recording_video_store=1",
+        "backend/screen_capture.py": "recording_media=1",
+        "backend/recording_video_store.py": ".practice=7 rehearsal_store=1",
+        "backend/rehearsal_store.py": "practice_links=5",
+        "backend/managed_browser.py": "SceneReview=2 SceneTabs=1 capture_scene_candidates=1 edge_approve=1 rehearsal_assets=1",
+        "backend/rehearsal_assets.py": "SceneReview=1 capture_scene_candidates=4",
+        # Claude Code (2026-12-20): 사진 검사를 잠금 안 준비(원본 바이트 읽기)와 잠금 밖 비교로 나눴다.
+        # 늘어난 rehearsal_assets 3곳은 크기 한도(MAX_INPUT·MAX_PIXELS) 읽기와 영상 프레임 approve뿐, 밖으로 보내지 않는다.
+        "backend/rehearsal_compare.py": "rehearsal_assets=5 wait_region_allowed=2",
+        "backend/rehearsal_scene_generation.py": (".practice=1 ApiSceneProvider=1 CandidateImage=4 LocalSceneProvider=2 "
+                                                  "SceneGenerationRequest=2 gen_accept=1 gen_send=2 rehearsal_assets=1"),
+        # 디버깅 6: '이 사용처에만'이 줄·입력 번호로 바로 가리킨다(propose_input 1곳). 좌표와 허락 표만 돌려주고 사진은 안 읽는다.
+        "backend/rehearsal_api.py": (".practice=2 /api/rehearsal/apply=1 /api/rehearsal/runs=1 /api/rehearsal/scenarios=1 "
+                                     "ApiSceneProvider=1 SceneTabs=2 _scene_session=1 _scenes=1 edge_approve=2 recording_media=1 rehearsal_assets=4 rehearsal_compare=7 rehearsal_scene_generation=1"),
+        "frontend/rehearsal_compare.js": "RehearsalData=2",
+        "frontend/rehearsal_workspace.js": "RehearsalData=1 RehearsalGeneration=1 edge_approve=1",
+        "frontend/rehearsal_generation.js": "RehearsalGeneration=1 gen_accept=1 gen_send=1",
+        "frontend/rehearsal_data.js": "/api/rehearsal/apply=1 /api/rehearsal/runs=1 /api/rehearsal/scenarios=1 RehearsalData=1 sceneCall=2",
+        # Claude Code (2026-12-22): _scenes 3곳(자르기·복제·간단 모드 복제)이 늘었다. 이 PC 안의 장면 연결표만 옮기고 사진은 읽지 않는다.
+        # 디버깅 3: 창 기준 바꾸기 1곳, 버전 되돌리기 2곳이 더 늘었다. 같은 연결표만 옮긴다.
+        # 디버깅 5(2026-12-24): 자동 저장본 되살리기 2곳과 AI가 고쳐 쓴 뒤 1곳. 역시 연결표만 옮기고 사진은 읽지 않는다.
+        # 디버깅 6 재검토: 바꾸기 직전 연결을 적는 note 3곳·연 번호 비교 2곳이 늘고, 지운 장면 빼기가 forget 한 줄로 줄었다. 사진은 안 읽는다.
+        "backend/server.py": ("/api/rehearsal/apply=1 /record/scenes=2 _scene_capture=1 _scene_command=2 _scene_session=2 _scenes=57 "
+                              "_start_scenes=2 keep_scenes=3 recording_media=17 recording_video=5 rehearsal_api=1 rehearsal_assets=2 scene_choice=5"),
+        "frontend/main.js": "keep_scenes=1",
+        "frontend/record_scenes.js": "/record/scenes=1 RehearsalData=1 sceneCall=1",
+        "frontend/record_scene_tools.js": "RecordSceneTools=1",
+        "frontend/record_timeline.js": "RecordSceneTools=1",
+        "backend/session_secret.py": "recording_media=2",
+        # 디버깅 6: 키를 뗀 순간을 장면에 표시하던 자리가 미룬 뗌·바로 적는 뗌 두 갈래로 나뉘었다(4곳). 새 출구가 아니다.
+        "macro_core.py": "_scene_capture=18 recording_media=6",
+        "main_app.py": "_scenes=1",
+    }
+
+def test_record_practice_is_local_data_only():
+    from pathlib import Path
+    code = (Path(ROOT) / 'frontend/record_practice.js').read_text(encoding='utf8')
+    assert not re.search(r'fetch|clipboard|dispatchEvent|XMLHttpRequest|WebSocket|navigator|document|window|storage|postMessage|\.post\(|\.send\(|pywebview', code, re.I)
+
+def test_timeline_region_has_no_pixel_or_export_sink():
+    from pathlib import Path
+    code = (Path(ROOT)/'frontend/record_scene_tools.js').read_text(encoding='utf8')
+    assert not re.search(r'fetch|clipboard|toDataURL|toBlob|drawImage|getImageData|image_b64|_conditionImages|storage|postMessage|WebSocket|XMLHttpRequest|\.send\(',code,re.I)
+    # even splitting is forbidden before condition save.
+    assert '.post(' not in code and 'saveActionEdit(' not in code
+    assert "app.openConditionModal(null,true,'image',area)" in code
+    assert sorted(re.findall(r"source\.call\('([^']+)'",code))==['context','context','draft','draft','scan','scan']
+    assert "const pending={edit,cycle_index:cycle,step_index:step,at:i,action_id:edit.actionId}" in code
+    main=(Path(ROOT)/'frontend/main.js').read_text(encoding='utf8')
+    assert main.count('body.record_wait') == 1
+    assert "body.record_wait = {...context, cycle_index, step_index, action_id, at}" in main
+
+
+# ── AI 연결의 권한: 경로마다 필요한 권한 (디버깅 2026-12-31) ─────────────────────
+# {(방식, 경로): 필요한 권한들}. 새 경로를 만들면 여기 적어야 한다. 저장된 매크로를 바꾸는 길은 반드시 author를 요구한다.
+AGENT_PERMISSIONS = {
+    ("GET", "/capabilities"): "read", ("GET", "/authoring-guide"): "read", ("GET", "/info"): "read",
+    ("GET", "/health"): "read", ("GET", "/macros"): "read",
+    ("POST", "/connections/heartbeat"): "",             # 브리지가 살아 있다는 신호 - 권한과 상관없다
+    ("POST", "/usage"): "usage", ("GET", "/workflows/{workflow_id}/metrics"): "usage",
+    ("GET", "/failures"): "read", ("GET", "/failures/{failure_id}"): "read",
+    ("POST", "/failures/{failure_id}/repair"): "author",
+    ("POST", "/authoring/recordings"): "record", ("GET", "/authoring/recordings/{session_id}"): "record",
+    ("POST", "/authoring/recordings/{session_id}/approval"): "record",
+    ("POST", "/authoring/recordings/{session_id}/stop"): "record",
+    ("DELETE", "/authoring/recordings/{session_id}"): "record",
+    ("POST", "/authoring/recordings/{session_id}/commit"): "record author",      # 녹화를 매크로에 저장한다
+    ("POST", "/authoring/observe"): "capture", ("POST", "/authoring/assets"): "capture",
+    ("POST", "/authoring/conditions"): "author", ("POST", "/authoring/conditions/test"): "capture",
+    ("POST", "/hybrid/sessions"): "run", ("GET", "/hybrid/sessions/{session_id}"): "read",
+    ("POST", "/hybrid/sessions/{session_id}/observe"): "capture",
+    ("POST", "/hybrid/sessions/{session_id}/decide"): "capture",
+    ("POST", "/hybrid/sessions/{session_id}/answer"): "run",
+    ("POST", "/hybrid/sessions/{session_id}/actions"): "run", ("POST", "/hybrid/sessions/{session_id}/stop"): "run",
+    ("GET", "/hybrid/traces/{trace_id}"): "read", ("POST", "/hybrid/traces/{trace_id}/preview"): "author",
+    ("POST", "/hybrid/traces/{trace_id}/save"): "author",
+    ("GET", "/workflow-writes/{request_id}"): "read",
+    ("GET", "/recovery/recipes"): "recovery", ("POST", "/recovery/recipes"): "recovery",
+    ("POST", "/recovery/recipes/{recipe_id}/apply"): "recovery author",          # 매크로를 바꾼다(preview는 recovery만)
+    ("GET", "/workflows"): "read", ("POST", "/workflows"): "author", ("POST", "/workflows/simple"): "author",
+    ("POST", "/workflows/validate"): "author", ("GET", "/workflows/{workflow_id}/source"): "read",
+    ("POST", "/workflows/{workflow_id}/patch"): "author", ("POST", "/workflows/{workflow_id}/metadata"): "author",
+    ("POST", "/workflows/run"): "run", ("POST", "/runs"): "run", ("GET", "/runs/active"): "run",
+    ("GET", "/runs/{run_id}"): "run", ("POST", "/runs/{run_id}/stop"): "run", ("POST", "/runs/{run_id}/decision"): "run",
+    ("POST", "/runs/{run_id}/checkpoint-view"): "capture",
+    ("POST", "/notify"): "run", ("POST", "/signals"): "run",
+}
+
+
+def test_AI_경로의_권한은_표와_같다():
+    """매크로 이름 자리에 다른 경로의 낱말을 넣어도 같은 권한이어야 한다 - 예전엔 'usage.ams'의 수정이 usage 권한으로 통과했다."""
+    import backend.server as server
+    found = {(method, route.path[len("/api/agent"):]) for route in server.app.routes
+             if getattr(route, "path", "").startswith("/api/agent/") for method in route.methods - {"HEAD"}}
+    assert found == set(AGENT_PERMISSIONS), "새 AI 경로는 필요한 권한을 정해 표에 적는다"
+    names = ["x", "usage", "metrics", "recovery", "runs", "run", "test", "observe", "hybrid", "checkpoint-view", "a#b.ams"]
+    for (method, path), needs in AGENT_PERMISSIONS.items():
+        for name in names if "{" in path else ["x"]:
+            real = "/api/agent" + re.sub(r"\{\w+\}", name, path)
+            if method == "GET" and path.endswith("}"):
+                real = "/api/agent" + re.sub(r"\{\w+\}", "x", path)     # 이름이 끝에 오는 읽기는 고정된 자리로만 본다
+            assert (server._required_agent_permission(real, method) or "") == needs.split(" ")[0] if needs else \
+                server._required_agent_permission(real, method) is None, (method, real)
+
+
+def test_author가_더_필요한_경로는_그것_없이는_거절한다(monkeypatch):
+    """미들웨어까지 진짜로 지난다. 권한을 하나만 빼도 막히고, 매크로 이름으로 다른 권한인 척할 수 없다."""
+    from starlette.testclient import TestClient
+    import backend.server as server
+    allowed = set()
+    monkeypatch.setattr(server.agent_connections, "connection_for_token", lambda token: "codex-1")
+    monkeypatch.setattr(server.agent_connections, "permissions_for_token", lambda token: set(allowed))
+    monkeypatch.setattr(server.agent_connections, "note_direct_call", lambda connection_id: None)
+    monkeypatch.setattr(server.recovery_recipe_store, "get", lambda *a, **k: {"workflow_id": "", "patch": "x"})
+
+    class Store:                                  # 여기까지 왔으면 문을 지난 것이다 - 아무것도 쓰지 않는다
+        def preview_patch(self, *a, **k):
+            return {"valid": True, "reached": True}
+    monkeypatch.setattr(server, "workflow_store", Store())
+    client = TestClient(server.app, raise_server_exceptions=False)
+
+    def call(path, body, permissions):
+        allowed.clear()
+        allowed.update(permissions)
+        response = client.post("/api/agent" + path, json=body, headers={
+            "Authorization": "Bearer test-connection", "Host": f"127.0.0.1:{server.APP_PORT}"})
+        return response.status_code, response.json()
+    everything = set(server._AGENT_ALL_PERMISSIONS)
+    apply_body = {"workflow_id": "t.ams", "expected_fingerprint": "f", "preview": False}
+    patch_body = {"patch": "x", "expected_fingerprint": "f"}
+    for path, body in (("/recovery/recipes/r/apply", apply_body), ("/authoring/recordings/s/commit", {}),
+                       ("/workflows/usage.ams/patch", patch_body), ("/workflows/metrics/patch", patch_body),
+                       ("/workflows/recovery.ams/metadata", {"metadata": {}}), ("/workflows/runs.ams/patch", patch_body),
+                       ("/workflows/run%23x.ams/patch", patch_body)):
+        code, answer = call(path, body, everything - {"author"})
+        assert (code, answer["code"]) == (403, "permission_denied") and "'author'" in answer["message"], (path, answer)
+    assert call("/recovery/recipes/r/apply", apply_body, {"author"})[0] == 403
+    assert call("/recovery/recipes/r/apply", dict(apply_body, preview=True), {"recovery"})[1]["reached"], "미리보기는 바꾸지 않는다"
+
+
+# 상태줄·실패 자료에 **값**을 보이는 엔진의 자리와, 밖으로 나갈 때 그 값을 어떻게 하는지. 이 PC의 화면에는 그대로 보인다.
+# 새 자리가 생기면 backend/value_mask.py에 모양을 넣고 tests/test_debug_1231_ai_approvals.py SHOWN_VALUES에 보기 글을 더한다.
+ENGINE_SHOWS_VALUES = {
+    "_capture_value": "가림", "_text_edit": "가림", "_file_operation": "가림", "_apply_for_each_item": "가림",
+    "_run_command": "가림(명령문·결과)", "_store_command_result": "가림(결과 첫 줄)", "_run_ai_task": "가림(답)",
+    "_browser_control": "주소는 사이트 이름만 남기고 가림, 누를 대상의 이름은 남김",
+    "_describe_action_for_dry_run": "가림(붙여넣을 글·명령·알림·AI 작업)", "_dry_run_browser_step": "가림",
+    "_rehearsal_computed_label": "가림", "_warn_rehearsal_stale_variable": "가림", "_dry_run_check_trigger": "가림",
+    "_rehearsal_error_text": "오류 이유 - 값이 아니다", "_note_run_issue": "이미 찍은 줄의 이유 - 같은 가리기를 지난다",
+    "_evaluate_single_condition": "비교에만 쓴다 - 찍지 않는다", "_runtime_text": "글에 끼워 넣는 모양 - 찍지 않는다",
+}
+
+
+def test_엔진이_값을_보이는_자리가_늘면_가리기를_따져_보게_한다():
+    import ast
+    with open(os.path.join(ROOT, "macro_core.py"), encoding="utf-8") as handle:
+        tree = ast.parse(handle.read())
+    found = set()
+    for method in [n for cls in tree.body if isinstance(cls, ast.ClassDef) for n in cls.body
+                   if isinstance(n, ast.FunctionDef)]:
+        for node in ast.walk(method):
+            if isinstance(node, ast.Call) and (getattr(node.func, "attr", "") or getattr(node.func, "id", "")) in {
+                    "shown_text", "format_variable_value"}:
+                found.add(method.name)
+    assert found == set(ENGINE_SHOWS_VALUES)
+
+
+def test_화면_글에_찾아_바꾸기의_찌꺼기가_남지_않는다():
+    r"""'\2'를 그대로 붙여 넣으면 파이썬·JS는 제어 문자로 읽는다 - 승인 오류에 '중인 \x02 요청'이 그대로 나갔다."""
+    import ast
+    import subprocess
+    listed = subprocess.run(["git", "ls-files", "*.py", "frontend/*.js", "frontend/*.html"], cwd=ROOT,
+                            capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL).stdout.split("\n")
+    junk = re.compile(r"(?:[가-힣][ '\"(]?)[\x01-\x08]|[\x01-\x08](?:[ '\")]?[가-힣])")
+    source = re.compile(r"[가-힣] ?(?:\\u000[1-8]|(?<!\\)\\[1-9])|(?:\\u000[1-8]|(?<!\\)\\[1-9]) ?[가-힣]")
+    bad = []
+    for name in filter(None, listed):
+        path = os.path.join(ROOT, name)
+        if name.startswith("tests/") or not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8-sig") as handle:
+            text = handle.read()
+        if name.endswith(".py"):
+            bad += [f"{name}:{node.lineno}" for node in ast.walk(ast.parse(text))
+                    if isinstance(node, ast.Constant) and isinstance(node.value, str) and junk.search(node.value)]
+        else:
+            bad += [f"{name}:{i}" for i, line in enumerate(text.splitlines(), 1)
+                    if source.search(line) and "찾은 괄호 안의 텍스트" not in line and "\\1 \\2" not in line]
+    assert not bad, bad

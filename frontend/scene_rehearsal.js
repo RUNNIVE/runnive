@@ -19,13 +19,13 @@
         condition_met: '목록 대기 완료', condition_timeout: '대기 한도에 도달',
         unsupported: '모의 환경에서 확인하지 못한 동작', action_failed: '실패한 동작',
         wait: '고정 대기', example_clipboard: '예시 클립보드 값 제공',
-        picture_location_only: '그림 확인은 실제 화면에서만 · 모의로는 위치만 확인',
+        picture_location_only: '이미지 확인은 실제 화면에서만 · 모의로는 위치만 확인',
     };
 
     function stateAt(initial, trace, index) {
         const state = {
-            window: initial.active_window, cells: new Map(initial.cells), page: 'idle',
-            focus: null, clipboard: initial.clipboard, selectedOrder: false,
+            window: initial.active_window, cells: new Map(initial.cells), page: initial.page || 'idle',
+            focus: initial.focus ?? null, clipboard: initial.clipboard, selectedOrder: initial.selectedOrder ?? false,
         };
         for (let i = 0; i <= index && i < trace.length; i += 1) {
             const event = trace[i];
@@ -109,8 +109,8 @@
             retry_rule: '재시도 설정이 있는 동작은 미확인',
             background_input: '배경 입력은 장면에서 미확인',
             window_binding: '특정 창에 지정된 사이클은 장면에서 미확인',
-            cycle_repeat: '여러 번 도는 사이클은 장면에서 미확인',
-            click_verification: '화면 확인용 그림을 사용하는 클릭은 장면에서 미확인',
+            cycle_repeat: '여러 번 실행되는 사이클은 장면에서 미확인',
+            click_verification: '화면 확인용 이미지를 사용하는 클릭은 장면에서 미확인',
             coordinates: '저장된 좌표를 확인하지 못한 동작',
             recorded_path: '저장된 드래그 경로를 확인하지 못한 동작',
             query_not_started: '주문 조회 없이 대기 한도에 도달',
@@ -169,7 +169,7 @@
         id('verdict').textContent = verdicts[outcome.verdict] || '확인하지 못함';
         // 확인 그림이 있는 클릭은 위치만 봤다. 그림까지 확인됐다고 읽히지 않게 판정 옆에 적는다.
         const locationOnly = Number(outcome.location_only_checks) || 0;
-        if (locationOnly > 0) id('verdict').textContent += ' · 그림 ' + locationOnly + '곳 위치만';
+        if (locationOnly > 0) id('verdict').textContent += ' · 이미지 ' + locationOnly + '곳 위치만';
         id('verdict').dataset.verdict = outcome.verdict;
         id('failure').hidden = !outcome.first_difference;
         if (outcome.first_difference) {
@@ -233,7 +233,7 @@
                     draft.layout[field.dataset.target] = parseRect(field);
                 }
             }
-            id('status').textContent = '모의 상태를 계산하는 중…';
+            id('status').textContent = '모의 상태를 계산하는 중';
             const payload = await read('runs/preview', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(draft), signal: controller.signal,
@@ -307,7 +307,7 @@
             const hadRun = Boolean(request || result);
             if (hadRun) resetResult();
             showSource();
-            id('status').textContent = hadRun ? '바뀐 설정으로 모의 실행을 다시 눌러 주세요.' : '';
+            id('status').textContent = hadRun ? '변경된 설정으로 모의 실행을 다시 눌러 주세요.' : '';
         });
         // Native dialog defaults still handle Escape and editing shortcuts inside inputs.
         dialog.addEventListener('keydown', event => event.stopPropagation());
@@ -333,6 +333,7 @@
     }
 
     function invalidateMacro() {
+        root.RehearsalWorkspace?.invalidate();
         if (!dialog?.open) return;
         const source = id('source');
         const wasCycle = source.value !== 'example';
@@ -344,7 +345,7 @@
             showSource();
             id('status').textContent = '';
         }
-        id('catalog-status').textContent = '열린 매크로가 바뀌었습니다. 사이클 목록을 보려면 이 창을 다시 여세요.';
+        id('catalog-status').textContent = '열린 매크로가 변경됐습니다. 사이클 목록을 보려면 이 창을 다시 여세요.';
     }
 
     async function open() {
@@ -384,6 +385,6 @@
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = { stateAt, eventIndexAt };
     } else {
-        root.SceneRehearsal = { open, invalidateMacro };
+        root.SceneRehearsal = { open, invalidateMacro, actions, stateAt, eventIndexAt };
     }
 })(typeof globalThis !== 'undefined' ? globalThis : window);

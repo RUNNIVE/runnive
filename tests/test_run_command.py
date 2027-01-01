@@ -123,7 +123,7 @@ def test_출력이_길어도_교착에_빠지지_않는다():
         "output_var": "결과", "exit_code_var": "코드", "timeout": 25})
     elapsed = time.time() - started
     assert engine.variables["코드"] == 0.0, "긴 출력 때문에 실패로 끝났다(교착)"
-    assert elapsed < 20, f"파이프가 막혀 제한 시간까지 매달렸다 ({elapsed:.1f}초)"
+    assert elapsed < 20, f"파이프가 차단돼 제한 시간까지 매달렸다 ({elapsed:.1f}초)"
     assert len(engine.variables["결과"]) > 200_000, len(engine.variables["결과"])
 
 
@@ -135,7 +135,7 @@ def test_아주_긴_출력은_잘리되_잘렸다고_알려준다():
         "output_var": "결과", "exit_code_var": "코드", "timeout": 30})
     result = engine.variables["결과"]
     assert engine.variables["코드"] == 0.0
-    assert "잘랐습니다" in result[-60:], result[-60:]
+    assert "여기까지만 저장했습니다" in result[-60:], result[-60:]
 
 
 def test_기다리는_동안에도_정지가_먹는다():
@@ -152,7 +152,7 @@ def test_기다리는_동안에도_정지가_먹는다():
     finally:
         stopper.cancel()
     elapsed = time.time() - started
-    assert elapsed < 10, f"정지를 눌러도 계속 기다렸다 ({elapsed:.1f}초)"
+    assert elapsed < 10, f"정지를 눌러도 계속 대기했다 ({elapsed:.1f}초)"
 
 
 def test_내가_세운_것은_시간_초과로_기록되지_않는다():
@@ -187,7 +187,7 @@ def test_제한_시간을_0으로_두면_기본값을_쓴다():
     started = time.time()
     engine._run_command({"name": "0초", "command": "Write-Output 빠름",
                          "timeout": 0, "output_var": "결과"})
-    assert engine.variables["결과"] == "빠름", "0을 제한 시간으로 써서 바로 죽였다"
+    assert engine.variables["결과"] == "빠름", "0을 제한 시간으로 사용해서 바로 죽였다"
     assert time.time() - started < 30
 
 
@@ -228,7 +228,7 @@ def test_모르는_셸은_실행하지_않는다():
     engine = _engine()
     seen = []
     engine._log_and_notify = lambda ctx, exc, **k: seen.append(ctx)
-    engine._run_command({"name": "이상", "shell": "bash", "command": "ls"})
+    engine._run_command({"name": "이상", "shell": "zsh", "command": "ls"})
     assert any("알 수 없는 셸" in m for m in seen), seen
 
 
@@ -253,14 +253,15 @@ def test_명령이_든_매크로는_승인_요약에_명령문이_보인다():
     assert summary["commands"] == ["Remove-Item C:\\중요 -Recurse"], summary
 
 
-def test_긴_명령문도_승인_요약에서_잘려서_보인다():
+def test_긴_명령문도_승인_요약에_끝까지_보인다():
+    # 뒤를 줄이면 줄인 곳에 든 삭제 명령을 모르고 승인하게 된다(2026-12-31 디버깅). 창 안에서 스크롤된다.
     from backend import agent_run_approvals
 
     summary = agent_run_approvals.summarize_macro({
-        "actions": {"a1": {"type": "run_command", "command": "x" * 500}},
+        "actions": {"a1": {"type": "run_command", "command": "x" * 1500 + " & del C:\\작업"}},
         "cycles": [], "conditions": [],
     })
-    assert len(summary["commands"][0]) <= 201, len(summary["commands"][0])
+    assert summary["commands"][0] == "x" * 1500 + " & del C:\\작업"
 
 
 # ── 스크립트 왕복 ───────────────────────────────────────────────────────
@@ -268,7 +269,7 @@ COMMAND_SRC = '''
 cycle "정리":
     command "파일목록" "Get-ChildItem -Name" into="목록" code="코드" timeout=15s
     command "임시삭제" "del *.tmp" shell=cmd dir="C:\\\\작업" on_error=stop
-    command "띄우기" "Start-Process notepad" nowait
+    command "표시" "Start-Process notepad" nowait
     launch "보고서열기" "C:\\\\문서\\\\보고서.xlsx" args="/r"
 
 sequence:
@@ -297,7 +298,7 @@ def test_스크립트로_읽힌다():
     assert acts["임시삭제"]["shell"] == "cmd"
     assert acts["임시삭제"]["on_error"] == "stop"
     assert acts["임시삭제"]["working_dir"] == "C:\\작업"
-    assert acts["띄우기"]["wait"] is False
+    assert acts["표시"]["wait"] is False
 
 
 def test_왕복해도_그대로다():
@@ -349,7 +350,7 @@ def test_전체_실행_제한시간이_명령_도중에도_듣는다():
     try:
         engine._run_command({"type": "run_command", "name": "긴명령",
                              "command": "Start-Sleep -Seconds 60", "timeout": 50})
-        raise AssertionError("전체 제한시간이 지났는데 명령을 끝까지 기다렸다")
+        raise AssertionError("전체 제한시간이 지났는데 명령을 끝까지 대기했다")
     except macro_core.MacroTriggerException:
         pass
     elapsed = time.time() - started

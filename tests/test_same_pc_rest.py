@@ -80,7 +80,7 @@ def test_영역_없이_보면_맨_앞_창만(monkeypatch):
     monkeypatch.setattr(window_utils, "virtual_screen_origin", lambda: (0, 0))
     region, where = server._agent_observe_region(None)
     assert where == "맨 앞 창" and region[0] == 0 and region[1] == 0 and region[2:] == [500, 400]
-    assert server._agent_observe_region([1, 2, 3, 4]) == ([1, 2, 3, 4], "고른 영역")
+    assert server._agent_observe_region([1, 2, 3, 4]) == ([1, 2, 3, 4], "선택한 영역")
     monkeypatch.setattr(server, "_load_app_settings", lambda: {"agent_observe_scope": "all"})
     assert server._agent_observe_region(None) == (None, "모든 모니터")
 
@@ -331,7 +331,7 @@ def test_숨어_있을_때만_트레이를_두고_창을_열면_내린다(monkey
 def test_화면_문구():
     html = open(os.path.join(ROOT, "frontend", "index.html"), encoding="utf-8").read()
     for text in ("set-start-at-signin", "global-takeover-action", "ro-takeover-action",
-                 'name="agent-observe-scope"', "AI가 화면을 보려고 합니다", "누가 멈췄는지"):
+                 'name="agent-observe-scope"', "AI가 화면을 보려고 합니다", "정지한 방법(F10"):
         assert text in html
     js = open(os.path.join(ROOT, "frontend", "main.js"), encoding="utf-8").read()
     assert "pollCaptureRequest" in js and "settings/start-at-signin" in js and "stopped_by" in js

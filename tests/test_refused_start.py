@@ -19,7 +19,7 @@ def test_일지에_시작_못_함을_남기되_실행으로는_세지_않는다(
     digest = build_digest(start=0, end=2000, human_runs=entries)
     assert digest["runs"]["total"] == 1 and digest["runs"]["refused"] == 1
     assert any("시작하지 못한" in s and "정산.json" in s for s in digest["suggestions"])
-    assert "시작 못 함 1" in digest_text(digest)
+    assert "시작 실패 1" in digest_text(digest)
 
 
 def _capture(monkeypatch, connection):

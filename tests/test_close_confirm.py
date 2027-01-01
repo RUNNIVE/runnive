@@ -48,7 +48,7 @@ def test_화면이_연결돼_있으면_기본_확인창_대신_화면에_묻고_
         assert (state["dirty"], state["relays"]) == (True, 0), state
         assert server.request_close_confirmation() is True
         assert sent == ["confirm_close"]
-        assert server.consume_close_confirmation() is False, "사용자가 고르기 전인데 닫기를 통과시켰습니다"
+        assert server.consume_close_confirmation() is False, "사용자가 선택하기 전인데 닫기를 통과시켰습니다"
     finally:
         _restore(saved)
 
@@ -57,7 +57,7 @@ def test_화면이_없거나_대답이_없으면_기본_확인창으로_넘어�
     saved = _with(engine=_Engine(True), active_websockets=[], broadcast_ui_command=lambda _c: None,
                   _close_confirmed=False, _close_requested_at=0.0, _close_dialog_seen_at=0.0)
     try:
-        assert server.request_close_confirmation() is False, "화면이 없는데 닫기를 멈추면 앱을 못 닫습니다"
+        assert server.request_close_confirmation() is False, "화면이 없는데 닫기를 정지하면 앱을 못 닫습니다"
         # 화면은 연결돼 있지만 앞서 띄우라고 한 대화상자에 대답이 없다(멈춘 화면) → 다시 X를 누르면 기본 확인창
         server.active_websockets = [object()]
         server._close_requested_at = time.time() - 10
@@ -82,7 +82,7 @@ def test_화면에서_닫기를_고르면_한_번만_통과시켜_창을_닫는�
         while not closed and time.time() < deadline:
             time.sleep(0.02)
         assert closed == ["destroy"]
-        assert server.consume_close_confirmation() is True, "창을 닫는데 on_closing이 또 물어봅니다"
+        assert server.consume_close_confirmation() is True, "창을 닫는데 on_closing이 또 확인합니다"
     finally:
         _restore(saved)
 

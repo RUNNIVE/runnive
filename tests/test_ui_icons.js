@@ -14,15 +14,23 @@ const src = fs.readFileSync('frontend/ui_icons.js', 'utf8');
 const icons = new Set(fs.readdirSync('frontend/icons').filter(f => /\.(png|svg)$/.test(f)).map(f => f.replace(/\.(png|svg)$/, '')));
 
 const cases = [
-    ['🔍', '리허설', 'rehearse'], ['🔍', '찾아 클릭 (이미지·텍스트)', 'find-click'], ['🔍', '지금 화면에서 찾아보기', 'search'],
+    ['🔍', '리허설', 'rehearse'], ['🔍', '화면 인식 클릭 (이미지·텍스트)', 'find-click'], ['🔍', '현재 화면에서 찾기', 'search'],
     ['⚙️', '설정 → AI 연결', 'settings'], ['⚙️', '프로그램 확인·종료', 'process'],
-    ['📋', '글자 붙여넣기', 'paste'], ['📋', '경로 복사', 'copy'],
-    ['⏰', 'AI 이어가기', 'ai-resume'], ['⏰', '정해진 시각마다 실행', 'schedule'],
-    ['🧩', '앱 요소 누르기', 'element-click'], ['🧩', '블록 모드', 'blocks'],
+    ['📋', '텍스트 붙여넣기', 'paste'], ['📋', '경로 복사', 'copy'],
+    ['⏰', 'AI 이어가기', 'ai-resume'], ['⏰', '예약 실행', 'schedule'],
+    ['🧩', '앱 요소 조작', 'element-click'], ['🧩', '블록 모드', 'blocks'],
     ['👆', '우클릭', 'right-click'], ['👆', '좌클릭', 'click'],
     ['✕', '변환 불가', 'error'], ['❌', '실패', 'error'], ['⚠️', '주의', 'warning'],
-    ['📌', '붙이기', 'dock'], ['📌', '굳힘', 'pin'],
+    ['📌', '붙이기', 'dock'], ['📌', '고정됨', 'pin'],
     ['✕', '', null], ['✓', '실제 확인됨', null],
+    // 2026-12-17 글자 기호와 새 아이콘 12종
+    ['↩', '실행 취소', 'undo'], ['↩', '복구하기', 'restore'], ['↪', '다시 실행', 'redo'], ['↪', '사이클로 이동', null],
+    ['■', '정지', 'stop'], ['●', '녹화 시작', 'record'], ['●', '저장 안 됨', null], ['●', '●●). 녹화하다', null],
+    ['▶', '간단 모드', 'simple-mode'], ['▶', '프로그램 실행', 'launch'], ['▶', '매크로 시작', 'play'],
+    ['✓', '적용', 'apply'], ['✓', '저장됨', null], ['🤖', 'AI에게 작업 요청', 'ai-task'], ['🤖', 'AI 판단', 'ai'],
+    ['⏳', '창 표시 대기', 'wait-window'], ['⏳', '대기 시간 설정', 'wait'], ['🪟', '창 닫기', 'window-close'],
+    ['↻', '바로 위 액션 반복', 'repeat'], ['↻', '새로 고침', 'refresh'], ['🔋', '배터리', 'battery'], ['💤', 'PC가', 'wake'],
+    ['→', '설정', null],
 ];
 for (const [e, after, want] of cases) assert.strictEqual(I.iconFor(e, after), want, `${e} ${after}`);
 
@@ -34,7 +42,7 @@ for (const [, , name] of I.RULES) {
 assert.deepStrictEqual(missing, []);
 
 for (const sel of ['[data-no-icons]', '[data-no-i18n]', '.recent-name', '.cu-title', '.ol-box-name']) {
-    assert(src.includes(`'${sel}'`), `건너뛸 자리에 ${sel}이 없다`);
+    assert(src.includes(`'${sel}'`), `건너뛸 위치에 ${sel}이 없다`);
 }
 for (const tag of ['TEXTAREA', 'INPUT', 'CODE']) assert(src.includes(`'${tag}'`), `${tag} 안은 건너뛴다`);
 
@@ -46,7 +54,7 @@ for (const f of ['overlay.html', 'approval_toast.html']) {
 // 화면 HTML(도움말 창 포함, 2026-12-05)에 규칙이 있는 이모지가 남지 않았다 - 새 글을 넣을 때 이모지 대신 아이콘 span을 쓴다.
 // (화면에서는 ui_icons.js가 바꿔 주지만, 정적 HTML에 남으면 처음 그려질 때 이모지가 잠깐 보이고 도움말 제목 글자가 달라진다.)
 {
-    const EMOJI = /(?:▶️|[\u{1F300}-\u{1FAFF}☀-➿⬀-⯿⏩-⏺⌚⌛⌨⏏]️?)(?:‍[\u{1F300}-\u{1FAFF}]️?)*/gu;
+    const EMOJI = /(?:[\u{1F300}-\u{1FAFF}☀-➿⬀-⯿⏩-⏺⌚⌛⌨⏏■▶◀●↩↪↶↺↻↕↗⤴⟳]️?)(?:‍[\u{1F300}-\u{1FAFF}]️?)*/gu;
     const body = html.slice(html.indexOf('<body'))
         .replace(/<(script|style|code|textarea|pre)\b[\s\S]*?<\/\1>/g, ' ')
         .replace(/<[^>]+>/g, ' ');
@@ -55,8 +63,14 @@ for (const f of ['overlay.html', 'approval_toast.html']) {
         const after = body.slice(m.index + m[0].length, m.index + m[0].length + 40).trim();
         if (I.iconFor(m[0], after)) left.push(m[0] + ' ' + after.slice(0, 20));
     }
-    assert.deepStrictEqual(left, [], '아이콘으로 바꿀 이모지가 화면 HTML에 남아 있다');
+    assert.deepStrictEqual(left, [], '아이콘으로 변경할 이모지가 화면 HTML에 남아 있다');
 }
 // 도움말 칸 머리는 목차 단추의 아이콘을 같이 보여 준다.
 assert(fs.readFileSync('frontend/main.js', 'utf8').includes("const labelIcon = button.querySelector('.ui-icon')?.outerHTML || '';"));
+// 화면 글을 다듬으면 뒤의 글로 고르는 규칙도 함께 맞아야 한다(2026-12-31 - '끊기'→'연결 해제', '기다리기'→'대기'로 바꾸고 다른 아이콘이 나왔다).
+for (const [emoji, text, icon] of [['🛑', '전체 연결 해제로 잠갔습니다', 'disconnect'], ['🛑', '정지', 'stop'],
+    ['📥', '파일 받기 대기', 'wait'], ['📥', '패키지 가져오기', 'import'], ['📥', '변수에 값 저장', 'store-value'],
+    ['⏳', '창 표시 대기', 'wait-window']]) {
+    assert.strictEqual(I.iconFor(emoji, text), icon, `${emoji} ${text}`);
+}
 console.log('ui icons tests passed');

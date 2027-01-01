@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 ORNel
 // SPDX-License-Identifier: GPL-3.0-only
-// 화면녹화 편집기(frontend/main.js)의 약속.
+// 화면 녹화 편집기(frontend/main.js)의 약속.
 //
 // 1) 옛 파일은 대기시간 단위를 '초'로 적어 둔다. 단위 선택칸(ms/초/분)에 없는 값이면 브라우저가
 //    첫 칸(ms)을 고르고, 열었다 저장만 해도 모든 대기가 1000분의 1이 되어 녹화가 순식간에 재생됐다.
@@ -87,6 +87,34 @@ function editorClient(action) {
     return client;
 }
 
+test('test_legacy_edit_and_rehearsal_work_without_video', async () => {
+    const action = recordAction();
+    const client = editorClient(action);
+    client._recEdit.view.selected = new Set([1,2,3]);
+    client.recEditDelete();
+    client.recEditUndo();
+    assert.strictEqual(action.coords.length,5);
+    setDocument({'edit-input-mode':{value:'active'}});
+    client.closeActionEditModal = () => {};
+    const calls = [];
+    client.post = async (path,body) => {
+        calls.push(path);
+        assert.strictEqual(body.coords.length,5);
+        return {status:'updated'};
+    };
+    assert.strictEqual(await client.saveActionEdit(),true);
+    client._archiveDryRunLog = () => {};
+    client._hasRunInputs = () => false;
+    client._postStart = async opts => {
+        assert.strictEqual(opts.dry_run,true);
+        assert.strictEqual(opts.step_mode,false);
+        calls.push('dry');
+        return {};
+    };
+    client.startEngine(true);
+    assert.deepStrictEqual(calls,['action/edit','dry']);
+});
+
 function testDeletingEventsKeepsLaterTiming() {
     const action = recordAction();
     const before = RecordReview.eventsFromAction(action);
@@ -97,11 +125,11 @@ function testDeletingEventsKeepsLaterTiming() {
     assert.deepStrictEqual(action.buttons, ['left', 'left']);
     const after = RecordReview.eventsFromAction(action);
     assert(Math.abs(after[1].t - lastClickAt) < 1e-6,
-        `지운 이동의 시간이 사라져 두 번째 클릭이 ${lastClickAt}초 → ${after[1].t}초로 앞당겨졌습니다`);
+        `삭제한 이동의 시간이 사라져 두 번째 클릭이 ${lastClickAt}초 → ${after[1].t}초로 앞당겨졌습니다`);
     assert.deepStrictEqual(action.interval_units, ['초', '초'], '손대지 않은 단위는 그대로여야 합니다');
-    assert(client._recEditDirty(), '지웠는데 변경 없음으로 봅니다');
+    assert(client._recEditDirty(), '삭제했는데 변경 없음으로 봅니다');
     client.recEditUndo();
-    assert.strictEqual(action.coords.length, 5, '되돌리기로 지운 이벤트가 돌아와야 합니다');
+    assert.strictEqual(action.coords.length, 5, '실행 취소로 삭제한 이벤트가 돌아와야 합니다');
     assert(!client._recEditDirty());
 }
 
@@ -121,7 +149,7 @@ function testDeletingALegacyInputPreservesItsEffectiveWaitAndUndo() {
         const after = RecordReview.eventsFromAction(action);
         assert.strictEqual(after.length, 2);
         assert(Math.abs(after[1].t - before[2].t) < 1e-6,
-            `삭제 뒤 다음 입력이 ${before[2].t}초에서 ${after[1].t}초로 바뀌었습니다`);
+            `삭제 뒤 다음 입력이 ${before[2].t}초에서 ${after[1].t}초로 변경됐습니다`);
         assert.deepStrictEqual(action.interval_units, ['초', '초']);
         client.recEditUndo();
         assert.strictEqual(JSON.stringify(action), original);
@@ -245,7 +273,7 @@ function testDeletingHalfADragRemovesThePair() {
     const client = editorClient(action);
     client._recEdit.view.selected = new Set([2]);
     client.recEditDelete();
-    assert.deepStrictEqual(action.buttons, ['left', 'left'], '드래그 끝만 지우면 시작이 짝 없이 남습니다');
+    assert.deepStrictEqual(action.buttons, ['left', 'left'], '드래그 끝만 삭제하면 시작이 짝 없이 남습니다');
 }
 
 async function testCloseAsksWhenDirty() {
@@ -259,7 +287,7 @@ async function testCloseAsksWhenDirty() {
     context._modalIsDirty = () => false;
     await client.requestCloseActionEditModal();
     assert.strictEqual(asked, 1);
-    assert.strictEqual(closed, 0, '"취소"를 골랐는데 편집 창이 닫혔습니다');
+    assert.strictEqual(closed, 0, '"취소"를 선택했는데 편집 창이 닫혔습니다');
 }
 
 function testEscapeCloseAlsoStopsTheScreenOverlay() {
@@ -277,10 +305,10 @@ function testWorkspaceMarkup() {
     }
     const editStart = html.indexOf('id="action-edit-modal"');
     const editEnd = html.indexOf('onclick="api.saveActionEdit()"', editStart);
-    assert(editStart > 0 && editEnd > editStart, '편집 창이나 저장 단추를 찾지 못했습니다');
+    assert(editStart > 0 && editEnd > editStart, '편집 창이나 저장 버튼을 찾지 못했습니다');
     const editModal = html.slice(editStart, editEnd);
     assert(!editModal.includes('onclick="api.closeActionEditModal()"'),
-        '편집 창의 닫기·취소가 저장 안 한 변경을 묻지 않고 닫습니다');
+        '편집 창의 닫기·취소가 저장 안 한 변경을 확인하지 않고 닫습니다');
     assert(html.indexOf('record_review.js') > 0 && html.indexOf('record_review.js') < html.indexOf('/static/main.js'),
         'record_review.js가 main.js보다 먼저 실려야 합니다');
 }
@@ -295,7 +323,7 @@ function testDeletingTheFirstEventKeepsTheRestInStep() {
     const after = RecordReview.eventsFromAction(action).map(e => e.t);
     const shift = before[2] - after[0];
     after.forEach((t, k) => assert(Math.abs(t + shift - before[k + 2]) < 1e-6,
-        `남은 동작의 간격이 바뀌었습니다: ${JSON.stringify(before)} → ${JSON.stringify(after)}`));
+        `남은 동작의 간격이 변경됐습니다: ${JSON.stringify(before)} → ${JSON.stringify(after)}`));
 }
 
 function testDeletingOneHalfOfAKeyPairRemovesBoth() {
@@ -308,7 +336,7 @@ function testDeletingOneHalfOfAKeyPairRemovesBoth() {
     const client = editorClient(action);
     client._recEdit.view.selected = new Set([2]);            // Ctrl 뗌만
     client.recEditDelete();
-    assert.deepStrictEqual(action.buttons, ['left', 'left'], 'Ctrl 뗌만 지워져 재생에서 Ctrl이 눌린 채 남습니다');
+    assert.deepStrictEqual(action.buttons, ['left', 'left'], 'Ctrl 뗌만 삭제되어 재생에서 Ctrl이 눌린 채 남습니다');
 }
 
 function testScreenOverlayStartsHiddenForRecordings() {
@@ -320,7 +348,7 @@ function testScreenOverlayStartsHiddenForRecordings() {
     view.groups = RecordReview.groupEvents(view.events);
     client._recEdit = { view };
     const body = client._editorOverlayBody({ type: 'record', coords: [], buttons: [] });
-    assert.strictEqual(JSON.stringify(body.shapes.map(s => s.index)), '[0]', '켜도 고른 것만 그려야 합니다');
+    assert.strictEqual(JSON.stringify(body.shapes.map(s => s.index)), '[0]', '켜도 선택한 것만 그려야 합니다');
     client._hideMarkers = true;
     const hidden = client._editorOverlayBody({ type: 'record', coords: [], buttons: [] });
     assert.strictEqual(hidden.shapes.length, 0);
@@ -330,7 +358,7 @@ function testScreenOverlayStartsHiddenForRecordings() {
 function testPreviewButtonsSayWhatTheyDo() {
     assert(source.includes('>녹화에서 제외</button>') && source.includes('>녹화에 다시 포함</button>'));
     assert(fs.readFileSync(path.join(ROOT, 'frontend', 'record_review.js'), 'utf8').includes('>선택만 해제</button>'));
-    assert(!/>선택 제외<\/button>/.test(source), '"선택 제외"는 선택을 푸는 것인지 녹화에서 빼는 것인지 모호합니다');
+    assert(!/>선택 제외<\/button>/.test(source), '"선택 제외"는 선택을 푸는 것인지 녹화에서 제외하는 것인지 모호합니다');
 }
 
 async function testScreenCheckHidesEditorAndDrawsOnlySelection() {
@@ -348,14 +376,14 @@ async function testScreenCheckHidesEditorAndDrawsOnlySelection() {
     await client.startRecScreenCheck();
     const [update, check] = client.posts;
     assert.strictEqual(update.p, 'editor/update');
-    assert.strictEqual(JSON.stringify(update.b.shapes.map(s => s.index)), '[4]', '고른 것만 그려야 합니다');
+    assert.strictEqual(JSON.stringify(update.b.shapes.map(s => s.index)), '[4]', '선택한 것만 그려야 합니다');
     assert.strictEqual(check.p, 'editor/screen_check');
     assert.strictEqual(check.b.on, true);
     // 서버가 ESC로 끝냈다고 알리면: 표시를 거두고, 서버에 다시 "끄기"를 보내지 않는다.
     client.posts.length = 0;
     await client.endRecScreenCheck(true);
     assert.strictEqual(client.posts.length, 1);
-    assert.strictEqual(client.posts[0].b.shapes.length, 0, '확인을 끝냈는데 표시가 남습니다');
+    assert.strictEqual(client.posts[0].b.shapes.length, 0, '확인을 종료했는데 표시가 남습니다');
     assert.strictEqual(client._hideMarkers, true);
     // 아무것도 안 골랐으면 들어가지 않는다.
     client.posts.length = 0;
@@ -368,8 +396,8 @@ async function testScreenCheckHidesEditorAndDrawsOnlySelection() {
 }
 
 function testDeleteAndExcludeAreExplained() {
-    assert(source.includes('삭제는 이 액션에서 지웁니다. 저장 전까지 되돌리기(Ctrl+Z)로 복구되고'));
-    assert(html.includes('제외는 표시만 해 두는 것입니다'));
+    assert(source.includes('삭제는 이 액션에서 삭제합니다. 저장 전까지 실행 취소(Ctrl+Z)로 복구되고'));
+    assert(html.includes('제외한 동작은 저장할 때 삭제됩니다'));
 }
 
 function pathClient() {
@@ -397,15 +425,15 @@ function testMovePathHandles() {
     const before = action.coords.slice(0, 5).map(p => [...p]);
     client._recEditMovePoint(0, 40, 80, true);                  // 시작 손잡이
     assert.strictEqual(JSON.stringify(action.coords[0]), JSON.stringify([40, 80]));
-    assert.strictEqual(JSON.stringify(action.coords[4]), JSON.stringify(before[4]), '시작을 옮겼는데 끝이 움직였습니다');
+    assert.strictEqual(JSON.stringify(action.coords[4]), JSON.stringify(before[4]), '시작을 이동했는데 끝이 움직였습니다');
     assert(action.coords[2][0] > before[2][0] && action.coords[2][0] < 40 + before[2][0], '중간 점이 경로 모양대로 보정되지 않았습니다');
-    assert.strictEqual(action.coords.length, 8, '원본 점 개수가 바뀌었습니다');
+    assert.strictEqual(action.coords.length, 8, '원본 점 개수가 변경됐습니다');
     assert.strictEqual(client._recEdit.undo.length, 1);
 
     ({ client, action } = pathClient());
     client._recEditMovePoint(4, 350, 160, true);                // 끝 손잡이
     assert.strictEqual(JSON.stringify(action.coords[4]), JSON.stringify([350, 160]));
-    assert.strictEqual(JSON.stringify(action.coords[0]), JSON.stringify([0, 0]), '끝을 옮겼는데 시작이 움직였습니다');
+    assert.strictEqual(JSON.stringify(action.coords[0]), JSON.stringify([0, 0]), '끝을 이동했는데 시작이 움직였습니다');
 
     ({ client, action } = pathClient());
     client._recEdit.virtual = new Map([[8, { index: 8, first: 0, x: 150, y: 100 }]]);
@@ -416,7 +444,7 @@ function testMovePathHandles() {
     ({ client, action } = pathClient());
     client._recEditMovePoint(7, 90, 40, true);                  // 드래그 끝 손잡이
     assert.strictEqual(JSON.stringify(action.coords[7]), JSON.stringify([90, 40]));
-    assert.strictEqual(JSON.stringify(action.paths[6][2]), JSON.stringify([90, 40]), '드래그 끝을 옮겼는데 재생 경로 끝이 그대로입니다');
+    assert.strictEqual(JSON.stringify(action.paths[6][2]), JSON.stringify([90, 40]), '드래그 끝을 이동했는데 재생 경로 끝이 그대로입니다');
     assert.strictEqual(JSON.stringify(action.paths[6][0]), JSON.stringify([10, 10]));
     client._recEdit.virtual = new Map([[8, { index: 8, first: 6, x: 40, y: 20 }]]);
     client._recEditMovePoint(8, 45, 30, true);                  // 드래그 전체 이동
@@ -747,7 +775,7 @@ test('record editor can name both endpoints of a newly created held key', async 
     assert.deepStrictEqual(Array.from(sent[0].keys), ['ctrl', 'ctrl']);
 });
 
-test('moving a click from an older recording submits its original picture with the edited row', async () => {
+test('moving a click from an older recording drops its picture so playback presses the new spot', async () => {
     const action = {
         type: 'record', coords: [[-10, 20], [30, 40]], buttons: ['right', 'move'],
         click_snaps: { 'right@-10,20': 'synthetic-picture', 'left@30,40': 'old-unrelated-picture' },
@@ -776,10 +804,13 @@ test('moving a click from an older recording submits its original picture with t
     };
 
     await client.openEditActionModal(0, true);
+    await client.saveActionEdit();
+    assert.deepStrictEqual(saved.click_snap_slots, ['right@-10,20', null], '이동하지 않은 클릭은 이미지를 그대로 사용한다');
     client._recEditField({ dataset: { field: 'x', i: '0' }, value: '-18' });
     await client.saveActionEdit();
     assert.deepEqual(saved.coords, [[-18, 20], [30, 40]]);
-    assert.deepEqual(saved.click_snap_slots, ['right@-10,20', null]);
+    // 그림이 남으면 엔진이 그림이 보이는 옛 자리(-10,20)를 누르거나 '안 보입니다'로 멈춘다.
+    assert.deepStrictEqual(saved.click_snap_slots, [null, null]);
     assert.deepEqual(action.coords, [[-10, 20], [30, 40]]);
     assert.equal(action.click_snap_slots, undefined);
 });
@@ -792,7 +823,7 @@ test('a split multi-click shows the recorded middle button as selected', () => {
     assert.match(container.innerHTML, /<option value="middle" selected>/);
 });
 
-test('editing a split multi-click keeps the picture on the surviving point', async () => {
+test('editing a split multi-click keeps pictures with unmoved points and drops the moved one', async () => {
     const action = {
         type: 'multi', coords: [[5, 6], [12, 16], [20, 22]], buttons: ['middle', 'middle', 'middle'],
         click_snaps: { 'middle@5,6': 'first-picture', 'middle@12,16': 'second-picture' },
@@ -831,19 +862,57 @@ test('editing a split multi-click keeps the picture on the surviving point', asy
     };
 
     await client.openEditActionModal(0, true);
+    client.movePointDown(0);
+    client.addPointToList();
+    await client.saveActionEdit();
+    assert.deepEqual(saved.coords, [[12, 16], [5, 6], [20, 22], [0, 0]]);
+    assert.deepStrictEqual(saved.click_snap_slots, ['middle@12,16', 'middle@5,6', null, null], '순서만 변경한 클릭은 이미지를 그대로 사용한다');
+    client.movePointUp(1);
+    client.removePoint(3);
+
     rows[0]['.edit-pt-x'] = '-8';
     client.movePointDown(0);
-    rows[1]['.edit-pt-y'] = '31';
-    client.removePoint(0);
+    await client.saveActionEdit();
+    assert.deepEqual(saved.coords, [[12, 16], [-8, 6], [20, 22]]);
+    assert.deepStrictEqual(saved.click_snap_slots, ['middle@12,16', null, null], '이동한 클릭만 이미지를 끊는다');
+    client.removePoint(1);
     rows[1]['.edit-pt-x'] = '25';
     client.addPointToList();
     await client.saveActionEdit();
 
-    assert.deepEqual(saved.click_snap_slots, ['middle@5,6', null, null]);
-    assert.deepEqual(saved.coords, [[-8, 31], [25, 22], [0, 0]]);
+    assert.deepStrictEqual(saved.click_snap_slots, ['middle@12,16', null, null]);
+    assert.deepEqual(saved.coords, [[12, 16], [25, 22], [0, 0]]);
     assert.deepEqual(saved.buttons, ['middle', 'middle', 'left']);
     assert.equal(saved.record_edit_context.opened_seq, 7);
     assert.equal(action.click_snap_slots, undefined);
+});
+
+test('a moved click loses its picture until undo, while reordering and deleting other inputs keep it', async () => {
+    const action = {
+        type: 'record', coords: [[10, 20], [30, 40], [50, 60]], buttons: ['left', 'left', 'left'],
+        click_snaps: { a: 'A', b: 'B', c: 'C' }, click_snap_slots: ['a', 'b', 'c'],
+    };
+    const client = editorClient(action);
+    client._editingAction.openCoords = JSON.parse(JSON.stringify(action.coords));
+    client._recEdit.original = [0, 1, 2];
+    const pictures = () => action.coords.map((_, i) => client._recClickPicture(i));
+    client._recEdit.view.selected = new Set([0]);
+    client._recEditInspectorAct('down');
+    assert.deepStrictEqual(pictures(), ['b', 'a', 'c']);
+    client._recEditField({ dataset: { field: 'x', i: '1' }, value: '15' });
+    assert.deepStrictEqual(pictures(), ['b', null, 'c']);
+    assert.deepStrictEqual(action.click_snap_slots, ['b', 'a', 'c'], '편집 사본의 키는 삭제하지 않는다');
+    client._recEdit.view.selected = new Set([0]);
+    client.recEditDelete();
+    assert.deepStrictEqual(pictures(), [null, 'c']);
+    client.recEditUndo();
+    client.recEditUndo();
+    assert.deepStrictEqual(pictures(), ['b', 'a', 'c'], '되돌리면 이미지가 다시 이어진다');
+    client._recEditField({ dataset: { field: 'x', i: '1' }, value: '15' });
+    client._recEditField({ dataset: { field: 'x', i: '1' }, value: '10' });
+    assert.deepStrictEqual(pictures(), ['b', 'a', 'c'], '제자리로 돌려놓아도 다시 이어진다');
+    client.recEditAdd(0);
+    assert.deepStrictEqual(pictures(), ['b', null, 'a', 'c']);
 });
 
 test('moving a same-position click keeps its saved picture with that input and undo restores the order', async () => {
@@ -1244,4 +1313,32 @@ test('record editor blocks only newly introduced incomplete key inputs', async (
     assert.strictEqual(sent.length, 1);
     assert.strictEqual(sent[0].buttons[0], 'key_down');
     assert.strictEqual(sent[0].keys[0], 'ctrl');
+});
+
+test('편집기의 실행 취소 버튼은 선택한 것이 없어도 보인다 - 삭제한 바로 그때 사라지지 않게', () => {
+    // 2026-12-15 실물 확인: 지우면 고른 것이 풀리는데, 되돌리기가 고른 것에만 붙어 있어 지운 직후 사라졌다.
+    const toolbar = { innerHTML: '' };
+    const view = {
+        events: [], selected: new Set(), view: 'raw', selectionText: () => '선택 없음',
+        opts: { toolbar, selectionActions: () => '<i>선택한 것</i>', toolbarActions: () => '<b data-act="undo">실행 취소</b>' },
+    };
+    RecordReview.ReviewView.prototype.renderToolbar.call(view);
+    assert(toolbar.innerHTML.includes('data-act="undo"'), '선택한 것이 없을 때 실행 취소 버튼이 없습니다');
+    assert(!toolbar.innerHTML.includes('선택한 것</i>'), '선택한 것이 없는데 선택한 것 버튼이 나옵니다');
+
+    const start = source.indexOf('rec.view = new R.ReviewView({');
+    const opts = source.slice(start, source.indexOf('onToolbarAction', start));
+    const sel = opts.slice(opts.indexOf('selectionActions'), opts.indexOf('toolbarActions'));
+    assert(opts.includes('toolbarActions') && !sel.includes('data-act="undo"') && opts.includes('data-act="undo"'),
+        '편집기 실행 취소 버튼이 다시 선택한 것에만 붙었습니다');
+});
+
+test('녹화 목록의 화면 밖 줄은 그리지 않는다 - 원본 이벤트 수천 개에서 선택할 때마다 정지하지 않게', () => {
+    const css = fs.readFileSync(path.join(ROOT, 'frontend', 'style.css'), 'utf8');
+    const rule = (css.match(/\n\.rec-row \{[^}]*\}/) || [''])[0];
+    assert(/content-visibility:\s*auto/.test(rule), '.rec-row에 content-visibility: auto가 없습니다');
+    // 최소 줄 높이와 미리 잡는 높이가 같아야 스크롤 길이가 맞다. 긴 이름의 줄은 더 높아질 수 있다(글자를 자르지 않는다).
+    const height = (rule.match(/\n\s*min-height:\s*(\d+)px/) || [])[1];
+    const intrinsic = (rule.match(/contain-intrinsic-size:\s*auto\s+(\d+)px/) || [])[1];
+    assert(height && height === intrinsic, `줄 높이(${height})와 contain-intrinsic-size(${intrinsic})가 다릅니다`);
 });

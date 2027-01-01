@@ -3,7 +3,7 @@
 """'창 안에서'는 같은 제목의 창이 여럿이면 이번 실행에서 ▶️ 프로그램 실행이 방금 띄운 창을 먼저 쓴다(디버깅 7차, r3b#19).
 
 예전엔 맞는 창이 여럿이면 맨 앞 창을 쓰고 알리기만 했다 - '메모장'으로 묶은 매크로가, 원래 열려 있던 내 메모가 앞에 있으면
-거기에 글을 넣고 Ctrl+S로 저장할 수 있었다. 프로그램 실행의 '창이 뜰 때까지 기다리기'가 찾은 창을 기억해 두고 그 창을 고른다.
+거기에 글을 넣고 Ctrl+S로 저장할 수 있었다. 프로그램 실행의 '창 표시 대기'가 찾은 창을 기억해 두고 그 창을 고른다.
 기억한 창이 없으면(예전 매크로) 예전처럼 맨 앞 창 + 알림.
 """
 import macro_core
@@ -24,7 +24,7 @@ def _bind(monkeypatch, launched):
     monkeypatch.setattr(macro_core, "windows_matching_binding", lambda wb: [dict(MEMO), dict(NEW)])
     monkeypatch.setattr(macro_core.window_utils, "is_minimized", lambda h: False)
     monkeypatch.setattr(macro_core.window_utils, "get_client_rect_on_screen", lambda h: (0, 0, 800, 600))
-    e._bind_cycle_window({"name": "보고 쓰기", "window_binding": dict(WB)})
+    e._bind_cycle_window({"name": "보고 사용", "window_binding": dict(WB)})
     return e._current_bound_hwnd, warned
 
 

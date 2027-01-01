@@ -78,7 +78,7 @@ sequence:
     run cycle "그냥"
 '''
     _, text, _ = _roundtrip(src)
-    assert "retry " not in text, f"쓰지도 않은 retry 줄이 나옴:\n{text}"
+    assert "retry " not in text, f"사용하지도 않은 retry 줄이 나옴:\n{text}"
 
 
 def test_없는_조건을_가리키면_오류로_알려준다():
@@ -91,7 +91,7 @@ sequence:
 '''
     try:
         script_format.parse_script(src, assets_dir=None)
-        raise AssertionError("오류가 나야 하는데 그냥 통과했다")
+        raise AssertionError("오류가 나야 하는데 통과했다")
     except script_format.ScriptParseError as e:
         assert "없는조건" in str(e), f"어느 조건이 문제인지 안 알려줌: {e}"
 
@@ -174,7 +174,7 @@ sequence:
     assert a["repeat_duration"] == 10.0
     assert a["scan_interval"] == 0.5
     # base64 덩어리(raw_action)로 새어나가면 안 된다 - 그게 이 문법을 만든 이유다.
-    assert "raw_action" not in text, f"사람이 읽을 수 없는 형태로 나감:\n{text}"
+    assert "raw_action" not in text, f"사용자가 읽을 수 없는 형태로 나감:\n{text}"
 
 
 def test_찾아클릭_기본값은_줄에_안_적힌다():
@@ -592,7 +592,7 @@ def test_변수_숫자가_왕복에서_바뀌지_않는다():
         script_format.generate_script(_variable_state(values), assets_dir=None))
     for name, want in values.items():
         assert second["variables"][name] == want, (
-            f"{name}: {want!r} -> {second['variables'][name]!r} (저장만 했는데 값이 바뀌었다)")
+            f"{name}: {want!r} -> {second['variables'][name]!r} (저장만 했는데 값이 변경됐다)")
     assert "e+" not in text, "지수 표기로 나가면 다시 읽을 때 정밀도가 깨진다"
 
 

@@ -30,7 +30,7 @@ assert.strictEqual(els['key-entry-save-btn'].innerText, '실행 순서에 추가
 d.uiMode = 'advanced';
 d.appState = { place_new_actions: false };
 d.openKeyEntryModal();
-assert.strictEqual(els['key-entry-save-btn'].innerText, '액션 만들기 (사이클에 넣지 않음)');
+assert.strictEqual(els['key-entry-save-btn'].innerText, '액션 만들기 (사이클에 추가하지 않음)');
 d.appState = undefined;
 assert(html.includes('id="key-entry-save-btn"'));
 

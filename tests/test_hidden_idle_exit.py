@@ -65,7 +65,7 @@ def test_사용자가_연_창은_끄지_않는다(monkeypatch):
 
 def test_AI가_최근에_썼으면_기다린다(monkeypatch):
     _quiet(monkeypatch, _LAST_AGENT_WORK_AT=time.time() - 60)
-    assert server._hidden_instance_busy_reason() == "AI 연결이 최근에 썼습니다"
+    assert server._hidden_instance_busy_reason() == "AI 연결이 최근에 사용했습니다"
     assert server._hidden_instance_busy_reason(now=time.time() + server.HIDDEN_IDLE_EXIT_SECONDS) is None
 
 
@@ -115,6 +115,7 @@ def _agent_call(monkeypatch, path):
         headers = {"authorization": "Bearer test-connection"}
         method = "POST"
         url = _Url()
+        scope = {"path": path}
     _Url.path = path
 
     async def ok(_request):
@@ -127,13 +128,13 @@ def test_AI_앱이_켜져_있다는_신호만으로는_미루지_않는다(monke
     _quiet(monkeypatch)
     _agent_call(monkeypatch, "/api/agent/connections/heartbeat")
     assert server._hidden_instance_busy_reason() is None
-    assert server._connected_agent_present(), "AI 판단이 쓰는 '지금 연결됨'은 신호도 그대로 센다"
+    assert server._connected_agent_present(), "AI 판단이 사용하는 '지금 연결됨'은 신호도 그대로 센다"
 
 
 def test_AI가_실제로_시키면_10분을_다시_센다(monkeypatch):
     _quiet(monkeypatch)
     _agent_call(monkeypatch, "/api/agent/runs/active")
-    assert server._hidden_instance_busy_reason() == "AI 연결이 최근에 썼습니다"
+    assert server._hidden_instance_busy_reason() == "AI 연결이 최근에 사용했습니다"
 
 
 def test_꺼지면_사라질_AI_요청이_있으면_끄지_않는다(monkeypatch):
@@ -141,7 +142,7 @@ def test_꺼지면_사라질_AI_요청이_있으면_끄지_않는다(monkeypatch
     _quiet(monkeypatch)
     server.agent_write_approvals.request(kind="save", workflow="업무.ams", connection="claude", summary={},
                                          perform=lambda: {})
-    assert server._hidden_instance_busy_reason() == "저장 허락 대기"
+    assert server._hidden_instance_busy_reason() == "저장 승인 대기"
 
     class _Authoring:
         def has_open_session(self):
@@ -151,4 +152,4 @@ def test_꺼지면_사라질_AI_요청이_있으면_끄지_않는다(monkeypatch
             return False
     _quiet(monkeypatch)
     monkeypatch.setattr(server, "agent_authoring", _Authoring())
-    assert server._hidden_instance_busy_reason() == "AI 녹화 허락·저장 대기"
+    assert server._hidden_instance_busy_reason() == "AI 녹화 승인·저장 대기"

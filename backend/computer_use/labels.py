@@ -17,27 +17,27 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .analysis import CORE_ROLES, norm
 
-LABELER_VERSION = 3          # 2: 준비·스크립트(tool) 단계 이름  3: 풀린 브라우저 대상 이름(ref → element)
-LIMIT = 30
+LABELER_VERSION = 4          # 4: 이름을 30자에서 자르지 않음  2: 준비·스크립트(tool) 단계 이름  3: 풀린 브라우저 대상 이름(ref → element)
+LIMIT = 200                  # 이름을 '…'로 자르지 않는다 - 화면이 줄을 바꿔 다 보인다. 한 줄이 아주 길 때만의 안전선
 _QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'|“[^”]*”|‘[^’]*’|「[^」]*」|`[^`]*`")
 _PATTERNS = [re.compile(r"https?://\S+|www\.\S+", re.I), re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+"),
              re.compile(r"\d[\d,.\-]{3,}"), re.compile(r"\b[A-Za-z0-9_\-+/=]{20,}\b"),
              re.compile(r"[A-Za-z]:\\\S+|/(?:[\w.-]+/)+[\w.-]+")]
 _TYPE_WORD = {"click": "클릭", "input": "입력", "submit": "입력 후 제출", "key": "키 누르기", "scroll": "스크롤",
-              "drag": "끌기", "app": "앱 열기", "navigate": "주소 열기", "clipboard": "클립보드에 넣기",
-              "other": "동작", "observe": "화면 보기", "external": "RUNNIVE 밖 도구", "wait": "기다림",
-              "access": "권한 요청", "human": "사람이 무언가 했을 수 있음", "tool": "준비·스크립트"}
+              "drag": "끌기", "app": "앱 열기", "navigate": "주소 열기", "clipboard": "클립보드에 추가",
+              "other": "동작", "observe": "화면 보기", "external": "RUNNIVE 밖 도구", "wait": "대기",
+              "access": "권한 요청", "human": "사용자가 무언가 했을 수 있음", "tool": "준비·스크립트"}
 # 접힌 준비·스크립트(tool) 단계 안 사건 이름. 코드 실행(op=script)은 kind와 상관없이 '페이지 스크립트'다.
-_TOOL_WORD = {"browser.new_page": "새 탭", "browser.close": "탭 닫기", "browser.tab_select": "탭 바꾸기",
-              "browser.resize": "창 크기 바꾸기", "browser.preview_start": "미리보기 서버 켜기",
+_TOOL_WORD = {"browser.new_page": "새 탭", "browser.close": "탭 닫기", "browser.tab_select": "탭 변경",
+              "browser.resize": "창 크기 변경", "browser.preview_start": "미리보기 서버 켜기",
               "browser.preview_stop": "미리보기 서버 끄기"}
 _EXTERNAL_WORD = {"shell": "셸 명령", "file": "파일 작업", "web": "웹 가져오기", "ornel": "RUNNIVE 도구",
                   "browser_pane": "브라우저 창 도구", "other_tool": "다른 도구"}
-_ROLE_WORD = {"verify": "결과 확인", "explore": "살펴보기", "observe": "화면 보기"}
-HUMAN_WORD = {"followup_request": "앞 요청 바로 뒤의 새 요청 - 그 사이 사람이 화면을 만졌을 수 있음",
-              "permission_wait": "권한 확인을 기다림 - 사람이 허락 창을 눌렀을 수 있음",
-              "asked_user": "AI가 사람에게 물어봄",
-              "screen_changed": "AI 동작 없이 화면이 크게 바뀜",
+_LOOK_WORD = {"verify": "결과 확인", "explore": "살펴보기", "observe": "화면 보기"}
+HUMAN_WORD = {"followup_request": "앞 요청 바로 뒤의 새 요청 - 그 사이 사용자가 화면을 만졌을 수 있음",
+              "permission_wait": "권한 확인을 기다림 - 사용자가 승인 창을 눌렀을 수 있음",
+              "asked_user": "AI가 사용자에게 질문함",
+              "screen_changed": "AI 동작 없이 화면이 크게 변경됨",
               "long_pause_changed": "오래 쉰 뒤 다른 화면"}
 
 
@@ -75,7 +75,7 @@ def scrub(text: Any, values: Iterable[str]) -> Optional[str]:
         cut = out[:LIMIT - 1]
         if " " in cut[10:]:
             cut = cut[:cut.rfind(" ")]
-        out = cut.rstrip(" ,.;:-") + "…"
+        out = cut.rstrip(" ,.;:-")
     return out
 
 
@@ -97,7 +97,7 @@ def contains_typed(text: str, values: Iterable[str]) -> bool:
 # ---------------------------------------------------------------- 단계 이름
 _ROLE_WORD = {"button": "버튼", "link": "링크", "checkbox": "체크박스", "radio": "라디오 버튼", "switch": "스위치",
               "tab": "탭", "menuitem": "메뉴", "option": "선택지", "heading": "제목", "listitem": "목록 항목",
-              "treeitem": "항목", "cell": "칸", "row": "줄", "img": "그림"}
+              "treeitem": "항목", "cell": "칸", "row": "줄", "img": "이미지"}
 
 
 def _safe_name(text: Any, values: Iterable[str]) -> Optional[str]:
@@ -110,7 +110,7 @@ def _safe_name(text: Any, values: Iterable[str]) -> Optional[str]:
         return None
     if any(_secretish_word(w) for w in out.split()) or not re.sub(r"[\W\d_]+", "", out):
         return None
-    return out if len(out) <= LIMIT else out[:LIMIT - 1].rstrip() + "…"
+    return out if len(out) <= LIMIT else out[:LIMIT].rstrip()
 
 
 def _resolved_target(st: dict, values) -> Optional[str]:
@@ -125,7 +125,7 @@ def _resolved_target(st: dict, values) -> Optional[str]:
     if el.get("by") == "role":
         return f"{_ROLE_WORD.get(el.get('role'), el.get('role'))} '{name}'"
     if el.get("by") == "placeholder":
-        return f"입력칸 '{name}'"
+        return f"입력란 '{name}'"
     return f"'{name}'"
 
 
@@ -159,8 +159,8 @@ def step_label(st: dict, values=None) -> str:
             parts = "·".join(f"{_EXTERNAL_WORD.get(k, '다른 도구')} {c}" for k, c in kinds.most_common(3))
             return f"RUNNIVE 밖 도구 ×{len(st['events'])} ({parts})"
         return _EXTERNAL_WORD.get(ev["kind"], "다른 도구") + (f" · {ev['tool']}" if ev.get("tool") and ev["kind"] in ("ornel", "browser_pane", "other_tool") else "")
-    if st["role"] in _ROLE_WORD and st["type"] == "observe":
-        return _ROLE_WORD[st["role"]]
+    if st["role"] in _LOOK_WORD and st["type"] == "observe":
+        return _LOOK_WORD[st["role"]]
     word = _TYPE_WORD.get(st["type"], "동작")
     ev = st["events"][0] if st["events"] else {}
     if st["type"] == "key":
@@ -181,7 +181,7 @@ def step_label(st: dict, values=None) -> str:
     if st["type"] == "click" and ev.get("button") == "right":
         return "오른쪽 클릭"
     if st["type"] == "access":
-        return {"ask_user": "사람에게 묻기", "teach": "따라 하기 안내"}.get(ev.get("kind"), "권한 요청")
+        return {"ask_user": "사용자에게 질문", "teach": "따라 하기 안내"}.get(ev.get("kind"), "권한 요청")
     return word
 
 
@@ -227,7 +227,7 @@ def _repeat(name: str, task: dict) -> str:
         return name
     suffix = f" ×{rep['count']}"
     if len(name) + len(suffix) > LIMIT:
-        name = name[:LIMIT - len(suffix) - 1] + "…"
+        name = name[:LIMIT - len(suffix)].rstrip()
     return name + suffix
 
 

@@ -180,7 +180,7 @@ def test_한도에_걸린_실행기는_풀릴_때까지_건너뛴다(tmp_path):
     assert judge.limited_until("claude_cli") is not None
     with pytest.raises(headless_judge.JudgeError) as err:
         judge.ask("claude_cli", {"prompt": "q"})
-    assert "쉽니다" in err.value.message and calls == [1]       # 두 번째는 묻지도 않았다
+    assert "사용할 수 없습니다" in err.value.message and calls == [1]       # 두 번째는 묻지도 않았다
 
 
 def test_많이_부를_실행은_시작할_때_알린다():

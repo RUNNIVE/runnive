@@ -38,10 +38,10 @@ vm.runInContext(`${source.slice(source.indexOf('class ApiClient'), source.indexO
 
     // ⋯ 메뉴는 열릴 때 body로 옮겨 화면 좌표(fixed)로 뜬다
     const toggle = source.slice(source.indexOf('    toggleCardMenu(key, ev) {'), source.indexOf('    closeAllCardMenus() {'));
-    assert(toggle.includes('document.body.appendChild(el)'), '목록 스크롤 사이클 밖으로 띄워야 합니다');
+    assert(toggle.includes('document.body.appendChild(el)'), '목록 스크롤 사이클 밖으로 표시해야 합니다');
     assert(/\.card-menu\.is-floating \{[^}]*position: fixed/.test(css));
     assert(/\.card-menu\.is-floating \{[^}]*z-index: 900/.test(css), '모달(1000)보다는 아래');
-    assert(!/\.card-menu\.open-up/.test(css), '예전 "칸 안에서 위로 열기" 규칙은 쓰지 않습니다');
+    assert(!/\.card-menu\.open-up/.test(css), '예전 "칸 안에서 위로 열기" 규칙은 사용하지 않습니다');
     const menu = api.cardMenuHtml('lib-0', ['<button>수정</button>']);
     assert(menu.includes('aria-haspopup="menu"') && menu.includes('aria-expanded="false"') && menu.includes('role="menu"'));
 
@@ -68,7 +68,7 @@ vm.runInContext(`${source.slice(source.indexOf('class ApiClient'), source.indexO
     assert(toasts[0].includes('원본 바로 아래') && toasts[0].includes('어느 사이클에도 연결되지 않음'));
     context.document = { querySelector: () => null };
     await api.duplicateAction('a1');
-    assert(toasts[1].includes('검색·필터 조건에서는 보이지 않습니다'), '걸러져 안 보이면 그렇다고 알려야 합니다');
+    assert(toasts[1].includes('검색·필터 조건에서는 보이지 않습니다'), '걸러져 보이지 않으면 그렇다고 알려야 합니다');
 
     // 더블클릭 = 명령 1회. 브라우저는 더블클릭에 click을 두 번 보낸다(event.detail 1 → 2).
     // 줄의 버튼은 두 번째 click만 버리고, 키보드(detail 0)와 다음 한 번 누름은 그대로 실행한다.

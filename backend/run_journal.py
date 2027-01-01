@@ -22,8 +22,8 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 
 MAX_BYTES = 2 * 1024 * 1024        # 넘으면 오래된 절반을 버린다
 OUTCOMES = ("done", "failed", "stopped", "interrupted", "refused")
-OUTCOME_LABELS = {"done": "끝까지 돎", "failed": "실패로 멈춤", "stopped": "직접 정지",
-                  "interrupted": "끝나지 못함(앱이 꺼짐)", "refused": "시작 못 함(다른 실행 중)"}
+OUTCOME_LABELS = {"done": "끝까지 실행됨", "failed": "실패로 정지", "stopped": "직접 정지",
+                  "interrupted": "완료되지 않음(앱이 꺼짐)", "refused": "시작 실패(다른 실행 중)"}
 
 
 class RunJournal:
@@ -52,7 +52,7 @@ class RunJournal:
             pass
 
     # ---------------------------------------------------------------- 쓰기
-    def begin(self, macro: str, *, initiator: str = "사람"):
+    def begin(self, macro: str, *, initiator: str = "사용자"):
         """실제 실행이 시작됐다. 끝이 오지 않은 채 다시 시작되면(앱 비정상 종료 등) 앞의 것은 버린다."""
         with self._lock:
             self._open = {"started_at": self.clock(), "macro": str(macro or "이름 없는 매크로")[:120],
@@ -185,7 +185,7 @@ class RunJournal:
         entry: Dict[str, Any] = {"started_at": start, "ended_at": max(start, float(ended_at or now)),
                                  "macro": str(macro or "이름 없는 매크로")[:120], "initiator": initiator,
                                  "outcome": outcome}
-        if outcome == "failed" and why:
+        if outcome in ("failed", "stopped") and why:
             entry["why"] = str(self.scrub(" ".join(str(why).split())))[:200]
         if outcome == "stopped" and stopped_by:
             entry["stopped_by"] = str(stopped_by)[:40]
@@ -209,7 +209,7 @@ class RunJournal:
     def end(self, outcome: str, *, why: str = "",
             issues: Optional[Dict[str, Any]] = None, stopped_by: str = "") -> Optional[Dict[str, Any]]:
         """issues: 엔진의 run_issue_summary() - 끝까지 돌았지만 '실패했지만 계속'·'시간 지나 넘어감'이 있었으면 센다.
-        stopped_by: 직접 정지라면 누가(F10·■ 정지·텔레그램·마우스 잡음 - 4차 점검 B3)."""
+        stopped_by: 직접 정지라면 누가(F10·■ 정지·텔레그램·마우스 잡음 - 4차 점검 B3), 또는 대기 시간 초과(까닭은 why)."""
         with self._lock:
             entry, self._open = self._open, None
         self._clear_open()
@@ -217,7 +217,7 @@ class RunJournal:
             return None
         entry["ended_at"] = self.clock()
         entry["outcome"] = outcome
-        if outcome in ("failed", "interrupted") and why:
+        if outcome in ("failed", "stopped", "interrupted") and why:
             entry["why"] = str(self.scrub(" ".join(str(why).split())))[:200]
         if outcome == "stopped" and stopped_by:
             entry["stopped_by"] = str(stopped_by)[:40]
@@ -285,16 +285,16 @@ def issue_parts(issues) -> List[str]:
     errors, skips, warnings = count("errors"), count("skips"), count("warnings")
     parts = []
     if errors:
-        parts.append(f"실패했지만 계속 간 액션 {errors}번")
+        parts.append(f"실패했지만 계속 실행한 액션 {errors}번")
     if skips:
-        parts.append(f"시간이 지나 넘어간 기다리기 {skips}번")
+        parts.append(f"시간이 지나 건너뛴 대기 {skips}번")
     if warnings:
         kinds = [item.get("kind") for item in issues.get("items") or []
                  if isinstance(item, dict) and item.get("severity") == "warn"]
         if len(kinds) == warnings and set(kinds) == {"ambiguous_target"}:
-            parts.append(f"같은 대상이 여러 곳이라 하나를 고른 클릭 {warnings}번")
+            parts.append(f"같은 대상이 여러 곳이라 하나를 선택한 클릭 {warnings}번")
         else:
-            parts.append(f"알아 둘 경고 {warnings}개")
+            parts.append(f"참고할 경고 {warnings}개")
     return parts
 
 
@@ -324,6 +324,9 @@ def build_digest(*, start: float, end: float, human_runs: Iterable[Dict[str, Any
         if r.get("outcome") == "stopped":
             who = r.get("stopped_by") or "알 수 없음"
             stopped_by[who] = stopped_by.get(who, 0) + 1
+    # 조건을 기다리다 시간이 지나 정지한 실행은 사람이 정지한 것이 아니다 - 따로 센다(macro_core STOP_BY_TIMEOUT).
+    counts["timed_out"] = stopped_by.pop("대기 시간 초과", 0)
+    counts["stopped"] -= counts["timed_out"]
     minutes = sum(max(0.0, float(r.get("ended_at") or 0) - float(r.get("started_at") or 0)) for r in human) / 60.0
     by_macro: Dict[str, Dict[str, Any]] = {}
     for r in human:
@@ -359,22 +362,22 @@ def build_digest(*, start: float, end: float, human_runs: Iterable[Dict[str, Any
     suggestions = []
     for item in top_failures:
         if item["count"] >= 2:
-            suggestions.append(f"'{item['macro']}'이(가) 같은 이유로 {item['count']}번 멈췄습니다: {item['why']} - "
-                               "실패 카드의 🩹 복구 방법이나 ✏️ 직접 수정으로 고쳐 보세요.")
+            suggestions.append(f"'{item['macro']}'이(가) 같은 이유로 {item['count']}번 정지했습니다: {item['why']} - "
+                               "실패 카드의 🩹 복구 방법이나 ✏️ 직접 수정으로 수정해 보세요.")
     for item in graduation[:3]:
-        suggestions.append(f"'{item['macro']}'의 판단 '{item['condition']}'은(는) 최근 {item['recent']}번 늘 같은 답이었습니다 - "
-                           "조건 수정 창에서 📌 굳히면 AI를 부르지 않습니다.")
+        suggestions.append(f"'{item['macro']}'의 판단 '{item['condition']}'은(는) 최근 {item['recent']}번 항상 같은 답이었습니다 - "
+                           "조건 수정 창에서 📌 고정하면 AI에게 요청하지 않습니다.")
     if counts["interrupted"]:
         suggestions.append(f"앱이 꺼져 끝나지 못한 실행이 {counts['interrupted']}번 있습니다(재부팅·정전·업데이트 등). "
-                           "그 매크로를 열고 ▶를 누르면 멈춘 행부터 이어 갈 수 있습니다. 밤에 돌린다면 '로그인할 때 켜기'와 "
+                           "그 매크로를 열고 ▶를 누르면 정지한 행부터 계속할 수 있습니다. 밤에 실행한다면 '로그인할 때 켜기'와 "
                            "Windows 업데이트 활성 시간을 확인하세요.")
     if counts["done_with_issues"]:
-        suggestions.append(f"끝까지 돌았지만 문제가 있던 실행이 {counts['done_with_issues']}번 있습니다(실패했지만 계속 간 액션, "
-                           "시간이 지나 넘어간 기다리기). 실행 로그에서 확인하고, 꼭 필요한 기다리기는 '못 찾으면 정지'로 바꾸세요.")
+        suggestions.append(f"끝까지 실행됐지만 문제가 있던 실행이 {counts['done_with_issues']}번 있습니다(실패했지만 계속 실행한 액션, "
+                           "시간이 지나 건너뛴 대기). 실행 로그에서 확인하고, 반드시 필요한 대기는 트리거 수정 창의 '시간이 지나면'을 '매크로 즉시 정지'로 변경하세요.")
     if counts["refused"]:
         names = sorted({r.get("macro") or "?" for r in refused})[:3]
-        suggestions.append(f"다른 실행이 돌고 있어 시작하지 못한 명령줄·예약 실행이 {counts['refused']}번 있습니다"
-                           f"({', '.join(names)}). 한 번에 매크로 하나만 돕니다 - 하루 종일 켜 두는 감시 매크로가 있다면 "
+        suggestions.append(f"다른 실행이 진행 중이어서 시작하지 못한 명령줄·예약 실행이 {counts['refused']}번 있습니다"
+                           f"({', '.join(names)}). 한 번에 매크로 하나만 실행됩니다 - 하루 종일 켜 두는 감시 매크로가 있다면 "
                            "예약 시각을 피하거나, 예약 작업이 끝난 뒤 감시를 다시 켜도록 순서를 정하세요.")
     if counts["stopped"] and counts["stopped"] >= max(2, counts["done"]):
         suggestions.append("직접 세운 실행이 많습니다. 원하는 지점에서 끝나도록 반복 횟수나 '전체 실행 시간'을 정해 두세요.")
@@ -402,16 +405,17 @@ def digest_text(d: Dict[str, Any]) -> str:
              + (f"(문제 있던 {r['done_with_issues']})" if r.get("done_with_issues") else "")
              + f" · 실패 {r['failed']} · 직접 정지 {r['stopped']}"
              + (" (" + ", ".join(f"{who} {n}" for who, n in r["stopped_by"].items()) + ")" if r.get("stopped_by") else "")
-             + (f" · 끝나지 못함 {r['interrupted']}" if r.get("interrupted") else "")
-             + (f" · 시작 못 함 {r['refused']}" if r.get("refused") else "")
+             + (f" · 대기 시간 초과로 정지 {r['timed_out']}" if r.get("timed_out") else "")
+             + (f" · 완료되지 않음 {r['interrupted']}" if r.get("interrupted") else "")
+             + (f" · 시작 실패 {r['refused']}" if r.get("refused") else "")
              + f" (약 {r['minutes']:g}분)"]
     if d["ai_runs"]["total"]:
-        lines.append(f"AI가 돌린 실행 {d['ai_runs']['total']}번(실패 {d['ai_runs']['failed']})")
+        lines.append(f"AI가 시작한 실행 {d['ai_runs']['total']}번(실패 {d['ai_runs']['failed']})")
     if d["judgments"]["total"]:
         lines.append("AI 판단 " + str(d["judgments"]["total"]) + "번: "
                      + ", ".join(f"{k} {v}" for k, v in d["judgments"]["by_executor"].items()))
     for item in d["top_failures"][:3]:
-        lines.append(f"· 자주 멈춘 곳: {item['macro']} - {item['why']} ({item['count']}번)")
+        lines.append(f"· 자주 정지한 위치: {item['macro']} - {item['why']} ({item['count']}번)")
     for text in d["suggestions"][:3]:
         lines.append(f"💡 {text}")
     return "\n".join(lines)[:3500]

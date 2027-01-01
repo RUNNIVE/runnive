@@ -36,7 +36,7 @@ def _only_action(state):
 def test_메모가_스크립트_왕복에서_살아남는다():
     """.ams는 액션 id가 아니라 이름이 식별자라 왕복하면 id가 바뀐다.
     메모 같은 추가 필드가 그때 조용히 사라지면 아무도 모른다."""
-    memo = "비밀번호 자동완성이 뜨면 이 버튼이 아래로 밀린다"
+    memo = "비밀번호 자동완성이 표시되면 이 버튼이 아래로 밀린다"
     back = script_format.parse_script(script_format.generate_script(_state(memo)))
     assert _only_action(back).get("memo") == memo, _only_action(back)
 

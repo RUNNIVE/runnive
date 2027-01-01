@@ -22,10 +22,10 @@ def test_AI가_부른_실행은_창도_시작화면도_띄우지_않는다():
     assert "hidden=LAUNCHED_BY_AGENT," in source
     # splash는 AI가 부른 실행이면 만들기 전에 돌아선다(무거운 import보다 먼저 띄우는 _start_splash).
     splash = re.search(r"def _start_splash\(\):(.*?)\n\n\n", source.replace("\r\n", "\n"), re.S)
-    assert splash, "시작 화면을 띄우는 곳을 찾지 못했습니다"
+    assert splash, "시작 화면을 표시하는 곳을 찾지 못했습니다"
     body = splash.group(1)
     assert 'os.environ.get("ORNEL_LAUNCHED_BY_AGENT") == "1"' in body
-    assert body.index("ORNEL_LAUNCHED_BY_AGENT") < body.index("Popen("), "AI가 부른 실행에서도 시작 화면이 뜹니다"
+    assert body.index("ORNEL_LAUNCHED_BY_AGENT") < body.index("Popen("), "AI가 부른 실행에서도 시작 화면이 표시됩니다"
 
 
 def test_사용자가_직접_실행하면_창이_그대로_뜬다():
@@ -51,7 +51,7 @@ def test_이미_떠있는_Ornel은_오류창_대신_창을_먼저_보여준다()
     assert "_show_running_instance(" in between
     # 상대가 이제 막 시작하는 중이면 아직 대답을 못 한다. 한 번 물어보고 포기하면
     # 사용자에게는 "더블클릭했는데 아무 일도 안 일어남"으로 보인다.
-    assert "wait_seconds" in between, "먼저 켜진 쪽이 뜰 때까지 기다리지 않는다"
+    assert "wait_seconds" in between, "먼저 켜진 쪽이 표시될 때까지 대기하지 않는다"
     # 기다리는 동안 앞의 것이 다 꺼지면 내가 켠다(2026-11-07 - 닫자마자 다시 켜면 아무것도 안 남았다)
     assert "_claim_single_instance()" in between
 
@@ -175,7 +175,7 @@ def test_백그라운드_실행에서는_창_복원이_창을_띄우지_않는�
         shown.clear()
         server.window_hidden_from_user = True
         server._restore_user_window()
-        assert shown == [], f"사용자가 연 적 없는 창을 띄웠다: {shown}"
+        assert shown == [], f"사용자가 연 적 없는 창을 표시했다: {shown}"
     finally:
         server.webview_window = saved_window
         server.window_hidden_from_user = saved_hidden

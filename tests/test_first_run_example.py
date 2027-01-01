@@ -51,10 +51,10 @@ def test_예제_열기는_저장_폴더에_놓고_열며_이미_있으면_덮어
     target = os.path.join(folder, srv.FIRST_EXAMPLE)
     assert os.path.isfile(target) and srv.engine.cycles[1]["window_binding"]["enabled"]
     with open(target, "a", encoding="utf-8") as handle:
-        handle.write("\n# 사용자가 고친 줄\n")
+        handle.write("\n# 사용자가 수정한 줄\n")
     srv.open_first_example(None)
     with open(target, encoding="utf-8") as handle:
-        assert "사용자가 고친 줄" in handle.read()
+        assert "사용자가 수정한 줄" in handle.read()
 
 
 def test_손대지_않은_예전_예제는_새_문구로_바꾼다(monkeypatch):

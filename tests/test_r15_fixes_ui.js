@@ -27,16 +27,16 @@ const c = Object.create(context.ApiClient.prototype);
     assert(els['relay-window-match'].textContent.includes('맞는 창이 없습니다'));
     reply = { status: 'ok', count: 2, windows: [{ title: 'Claude' }, { title: 'Claude 메모' }] };
     await c.refreshRelayWindowMatch(true);
-    assert(els['relay-window-match'].textContent.includes('2개라 이대로면 보내지 않습니다'));
-    assert(!asked.some(u => u.includes('send-now')), '미리보기가 글을 보냈다');
+    assert(els['relay-window-match'].textContent.includes('2개라 이대로면 전송하지 않습니다'));
+    assert(!asked.some(u => u.includes('send-now')), '미리보기가 글을 전송했다');
 
     assert(html.includes('id="relay-window-match"') && html.includes('oninput="api.refreshRelayWindowMatch()"'));
-    assert(source.includes('title="지금 바로 그 창에 이 글을 실제로 보냅니다'));
+    assert(source.includes('title="이 예약의 내용을 지금 바로 전송합니다'));
     assert(source.includes("(item.time === '00:00' ? '(자정)'"));
     // 새 PC로 옮기기
     assert(html.includes('data-pane="about"><span class="ui-icon ui-icon-folder" aria-hidden="true"></span> 저장 위치·백업</button>'));
-    assert(html.includes('<b>들어가는 것</b>') && html.includes('<b>빠지는 것(새 PC에서 다시)</b>'));
-    assert(html.includes('먼저 되살리기</a>') && html.includes('Windows 설정 → 앱 → 설치된 앱'));
-    assert(html.includes('전부 새 PC로 옮기려면 ⚙️ 설정 → 💼 저장 위치·백업의 전체 백업'));
+    assert(html.includes('<b>들어가는 것</b>') && html.includes('<b>포함되지 않는 항목(새 PC에서 다시 설정)</b>'));
+    assert(html.includes('복원하기</a>') && html.includes('Windows 설정 → 앱 → 설치된 앱'));   // 홈 '백업 파일이 있나요? 복원하기'(2026-12-17)
+    assert(html.includes('전부 새 PC로 이동하려면 ⚙️ 설정 → 💼 저장 위치·백업의 전체 백업'));
     console.log('r15 fixes ui tests passed');
 })().catch(e => { console.error(e); process.exit(1); });

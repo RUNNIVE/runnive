@@ -117,7 +117,7 @@ const state = seq => ({ cycles: clone(CYCLES), conditions: clone(COND), actions:
     assert(tab.includes('사이클과 대기 트리거가 위에서 아래 순서로 실행됩니다.'));
     assert(!tab.includes('실행 순서 (사이클 및 트리거)'), '옛 제목이 남아 있다');
     assert(/onclick="api\.addGlobalTrigger\(\)"><span class="ui-icon ui-icon-add" aria-hidden="true"><\/span> 대기 트리거 추가</.test(tab) && /onclick="api\.addGlobalTrigger\(true\)"><span class="ui-icon ui-icon-add" aria-hidden="true"><\/span> 백그라운드 감시 추가</.test(tab));
-    assert(/id="global-loop-mode"[\s\S]*value="infinite">무한 반복[\s\S]*value="count">횟수 지정[\s\S]*value="duration">시간 지정/.test(tab), '전체 반복 선택지가 바뀌었다');
+    assert(/id="global-loop-mode"[\s\S]*value="infinite">무한 반복[\s\S]*value="count">횟수 지정[\s\S]*value="duration">시간 지정/.test(tab), '전체 반복 선택지가 변경됐다');
 
     // ── B. 실행 흐름 / 백그라운드 감시 나누기 ───────────────────────────────
     const seq = [C(0), W(0), B(1, { target_type: 'cycle', target_index: 3 }), C(1, { loop_mode: 'count', loop_count: 3, interval: 1 }), B(2), W(1, { after_trigger: 'break_cycle' }), C(2), W(99)];
@@ -141,7 +141,7 @@ const state = seq => ({ cycles: clone(CYCLES), conditions: clone(COND), actions:
     const moved = c.globalReorderSection(seq, false, [3, 0, 1, 5, 6, 7]);
     assert.deepStrictEqual(moved.map((it, i) => (it === seq[2] || it === seq[4]) ? `B@${i}` : seq.indexOf(it)), [3, 0, 'B@2', 1, 'B@4', 5, 6, 7]);
     const movedBg = c.globalReorderSection(seq, true, [4, 2]);
-    assert.deepStrictEqual(movedBg.map(it => seq.indexOf(it)), [0, 1, 4, 3, 2, 5, 6, 7], '백그라운드 감시끼리만 바뀌어야 한다');
+    assert.deepStrictEqual(movedBg.map(it => seq.indexOf(it)), [0, 1, 4, 3, 2, 5, 6, 7], '백그라운드 감시끼리만 변경돼야 한다');
     assert.strictEqual(c.globalReorderSection(seq, false, [0, 1]), null, '항목 수가 다르면 저장하지 않는다');
     // ⋯ 위로/아래로: 요청 한 번
     await c.moveGlobalItem(3, -1);
@@ -176,11 +176,11 @@ const state = seq => ({ cycles: clone(CYCLES), conditions: clone(COND), actions:
     s = state(seq); c = client(s);
     const rep = gs => c.globalRepeatInfo(gs);
     assert(rep({ loop_mode: 'infinite' }).text.includes('중지할 때까지'));
-    assert(rep({ loop_mode: 'count', loop_count: 3 }).text.includes('3회 돌고 멈춥니다') && rep({ loop_mode: 'count', loop_count: 3 }).note.includes('처음부터 다시 셉니다'));
-    assert(rep({ loop_mode: 'duration', loop_duration: 30, loop_duration_unit: 'm' }).text.includes('30분 뒤에 멈춥니다'));
-    assert(rep({ loop_mode: 'duration', loop_duration: 30, loop_duration_unit: 'm' }).note.includes('일시정지한 동안은 세지 않고'));
+    assert(rep({ loop_mode: 'count', loop_count: 3 }).text.includes('3회 실행하고 정지합니다') && rep({ loop_mode: 'count', loop_count: 3 }).note.includes('횟수가 초기화됩니다'));
+    assert(rep({ loop_mode: 'duration', loop_duration: 30, loop_duration_unit: 'm' }).text.includes('30분 뒤에 정지합니다'));
+    assert(rep({ loop_mode: 'duration', loop_duration: 30, loop_duration_unit: 'm' }).note.includes('일시정지한 시간은 제외하고'));
     for (const gs of [{ loop_mode: 'count', loop_count: 0 }, { loop_mode: 'count', loop_count: 'x' }, { loop_mode: 'duration', loop_duration: 0 }, { loop_mode: 'weird' }]) {
-        assert(rep(gs).problem.includes('바로 멈춥니다'), `${JSON.stringify(gs)}: 엔진은 시작하자마자 멈추는데 경고가 없다`);
+        assert(rep(gs).problem.includes('바로 정지합니다'), `${JSON.stringify(gs)}: 엔진은 시작하자마자 정지하는데 경고가 없다`);
     }
 
     // ── D. 찾기 ─────────────────────────────────────────────────────────
@@ -212,13 +212,13 @@ const state = seq => ({ cycles: clone(CYCLES), conditions: clone(COND), actions:
     assert.strictEqual(get('gx-find-count').textContent, '1 / 2', '조건 종류(OCR)로도 찾는다');
     c.onGlobalFindKey({ key: 'Escape', preventDefault() {}, stopPropagation() {}, target: get('gx-find-input') });
     assert.strictEqual(get('gx-find-input').value, '');
-    assert.strictEqual(rowsOf().filter(r => r.classList.contains('is-find-match')).length, 0, 'Esc가 표시를 지우지 않았다');
+    assert.strictEqual(rowsOf().filter(r => r.classList.contains('is-find-match')).length, 0, 'Esc가 표시를 삭제하지 않았다');
 
     // ── 빈 상태 · 많은 항목 ─────────────────────────────────────────────
     s = state([]); c = client(s); c.renderGlobalSequence(s);
     assert(get('global-action-list').innerHTML.includes('실행 순서가 비어 있습니다') && get('global-action-list').innerHTML.includes('api.openGlobalCycleModal()'));
     assert(get('global-bg-list').innerHTML.includes('백그라운드 감시가 없습니다') && get('global-bg-list').innerHTML.includes('api.addGlobalTrigger(true)'));
-    assert(get('gx-flow-panel').classList.contains('is-empty') && get('gx-find').hidden, '빈 화면에 찾기 칸·머리 단추가 남는다');
+    assert(get('gx-flow-panel').classList.contains('is-empty') && get('gx-find').hidden, '빈 화면에 찾기 칸·머리 버튼이 남는다');
     const many = [];
     for (let i = 0; i < 64; i++) many.push(i % 4 === 3 ? B(i % 2) : i % 4 === 2 ? W(i % 2) : C(i % 4));
     s = state(many); c = client(s);
@@ -253,7 +253,7 @@ const state = seq => ({ cycles: clone(CYCLES), conditions: clone(COND), actions:
     // ── F. 사이클 실행 설정 창 ──────────────────────────────────────────
     const fsrc = source.slice(source.indexOf('    openCycleStepModal(cycleIdx, stepIdx, isGlobal = false) {'), source.indexOf('    setVariableEditFields(prefix, item = {}) {'));
     assert(fsrc.includes("titleEl.textContent = this._stepModalFromHome ? '이 부분 반복·대기' : '사이클 실행 설정'") && !fsrc.includes('전체 실행 순서 #'), '창 제목이 객체 뜻과 맞지 않다');
-    assert(/varAdvanced\.open = !!\(isGlobal && step\.var_edit_name\)/.test(fsrc), '변수 조작을 쓰는 항목은 고급 설정이 펼쳐져야 한다');
+    assert(/varAdvanced\.open = !!\(isGlobal && step\.var_edit_name\)/.test(fsrc), '변수 조작을 사용하는 항목은 고급 설정이 펼쳐져야 한다');
     assert(/\.step-props\.is-global \.step-sec\.status-success \{ order: 1; \}/.test(css) && /\.step-props\.is-global \.step-sec\.status-info \{ order: 2; \}/.test(css),
         '전체 실행에서는 반복 → 실행 후 대기 순서여야 한다');
     assert(html.includes('<details id="step-var-advanced"'), '변수 조작이 고급 설정에 없다');
@@ -280,15 +280,15 @@ const state = seq => ({ cycles: clone(CYCLES), conditions: clone(COND), actions:
     c._setTriggerEditorHead('trigger-block', false);
     assert.strictEqual(title(), '대기 트리거 수정');
     const kindChange = source.slice(source.indexOf('    onTriggerBlockKindChange() {'), source.indexOf('    onTriggerBlockKindChange() {') + 400);
-    assert(kindChange.includes("this._setTriggerEditorHead('trigger-block', !!this._seqTriggerCreate);"), '창 안에서 감시 방식을 바꿔도 이름이 안 바뀐다');
+    assert(kindChange.includes("this._setTriggerEditorHead('trigger-block', !!this._seqTriggerCreate);"), '창 안에서 감시 방식을 변경해도 이름이 안 변경된다');
     c._setTriggerEditorHead('trigger', true);
-    assert.strictEqual(get('cycle-trigger-title').textContent, '사이클 트리거 추가', '사이클 트리거 창 이름이 바뀌었다');
+    assert.strictEqual(get('cycle-trigger-title').textContent, '사이클 트리거 추가', '사이클 트리거 창 이름이 변경됐다');
     // 찾기 칸 이름이 실제로 찾는 범위(실행 흐름 + 백그라운드 감시)와 같다
     const findTag = tab.slice(tab.indexOf('id="gx-find-input"'), tab.indexOf('>', tab.indexOf('id="gx-find-input"')));
     assert(/placeholder="실행 순서·백그라운드 감시에서 찾기/.test(findTag) && /aria-label="실행 순서와 백그라운드 감시에서 찾기"/.test(findTag), '찾기 칸 이름이 찾는 범위와 다르다');
 
     // ── 끌어 옮기기 표시(파란 끼움선) ────────────────────────────────────
-    assert(/ghostClass: 'gx-drop-ghost'/.test(source), '끌 때 끼움선 클래스를 쓰지 않는다');
+    assert(/ghostClass: 'gx-drop-ghost'/.test(source), '끌 때 끼움선 클래스를 사용하지 않는다');
     assert(/\.gx-list > \.gx-row\.gx-drop-ghost::before \{[^}]*background: var\(--accent-blue\)/.test(css), '끼움선이 파랗지 않다');
     assert(/\.gx-list > \.gx-row\.gx-drop-ghost > \* \{ display: none; \}/.test(css));
 

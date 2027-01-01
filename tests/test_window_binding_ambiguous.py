@@ -84,7 +84,7 @@ def test_맨_앞_창으로_계속_간다():
         _묶기(engine, {"name": "c", "window_binding": dict(_바인딩)})
     finally:
         _되돌리기(engine)
-    assert engine.is_running, "여럿이라는 이유로 멈췄습니다"
+    assert engine.is_running, "여럿이라는 이유로 정지했습니다"
 
 
 def test_창이_하나도_없으면_예전처럼_멈춘다():

@@ -39,7 +39,7 @@ def test_화면_쪽_시험이_있다():
 def test_화면_쪽_시험(script):
     node = shutil.which("node")
     if node is None:
-        pytest.skip("node가 없어 화면 쪽 시험을 돌릴 수 없습니다")
+        pytest.skip("node가 없어 화면 쪽 시험을 실행할 수 없습니다")
     result = subprocess.run([node, os.path.join(HERE, script)], cwd=ROOT, capture_output=True,
                             stdin=subprocess.DEVNULL, timeout=180, encoding="utf-8", errors="replace")
     assert result.returncode == 0, (result.stdout[-2000:] + "\n" + result.stderr[-2000:])

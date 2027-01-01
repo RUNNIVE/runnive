@@ -157,11 +157,11 @@ def test_창_이동이_실패했는데_성공했다고_말하지_않는다():
     said = []
     engine.update_status = said.append
     _run(engine, fake, "_window_control",
-         {"type": "window_ctl", "name": "자리잡기", "op": "move",
+         {"type": "window_ctl", "name": "위치잡기", "op": "move",
           "target": "match", "title_pattern": "메모장",
           "x": 10, "y": 20, "width": 800, "height": 600})
 
-    assert not any("위치·크기 옮김" in message for message in said), said
+    assert not any("위치·크기 변경함" in message for message in said), said
     assert (engine.last_failure or {}).get("kind") == "window_operation_failed"
 
 
@@ -185,7 +185,7 @@ def test_맨_앞으로_가져오기가_막히면_조용히_넘어가지_않는�
     engine._log_and_notify = lambda ctx, exc, **k: seen.append(ctx)
     _run(engine, fake, "_window_control",
          {"type": "window_ctl", "op": "focus", "target": "match", "title_pattern": "메모장"})
-    assert any("앞으로 가져오는 것을 막았습니다" in m for m in seen), seen
+    assert any("앞으로 가져오는 것을 차단했습니다" in m for m in seen), seen
     assert (engine.last_failure or {}).get("kind") == "window_focus_denied"
 
 
@@ -222,7 +222,7 @@ def test_리허설에서는_창을_건드리지_않는다():
     engine = MacroEngine()
     label = engine._describe_action_for_dry_run(
         {"type": "window_ctl", "op": "minimize", "target": "foreground", "name": "치우기"})
-    assert "리허설에서는 건드리지 않습니다" in label, label
+    assert "리허설에서는 변경하지 않습니다" in label, label
 
 
 # ── ⚙️ 프로그램 확인·종료 ──────────────────────────────────────────────────
@@ -324,7 +324,7 @@ def test_기다리는_동안에도_정지가_먹는다():
     finally:
         stopper.cancel()
     elapsed = time.time() - started
-    assert elapsed < 8, f"정지를 눌러도 계속 기다렸다 ({elapsed:.1f}초)"
+    assert elapsed < 8, f"정지를 눌러도 계속 대기했다 ({elapsed:.1f}초)"
     assert engine.last_failure is None, "사용자가 세운 것을 실패로 기록했다"
 
 
@@ -359,22 +359,22 @@ def test_프로그램_이름이_비면_실행하지_않는다():
 def test_리허설에서는_종료하지도_기다리지도_않는다():
     engine = MacroEngine()
     kill_label = engine._describe_action_for_dry_run(
-        {"type": "process_ctl", "op": "kill", "process_name": "x.exe", "name": "끝내기"})
+        {"type": "process_ctl", "op": "kill", "process_name": "x.exe", "name": "종료"})
     wait_label = engine._describe_action_for_dry_run(
         {"type": "process_ctl", "op": "wait_exit", "process_name": "x.exe", "name": "대기"})
     assert "종료하지 않습니다" in kill_label, kill_label
-    assert "기다리지 않습니다" in wait_label, wait_label
+    assert "대기하지 않습니다" in wait_label, wait_label
 
 
 # ── 스크립트 왕복 ───────────────────────────────────────────────────────
 SRC = '''
 cycle "정리":
-    window "띄우기" op=focus target=match title="메모장"
+    window "표시" op=focus target=match title="메모장"
     window "치우기" op=minimize target=foreground
-    window "자리잡기" op=move target=bound at=0,0,1280,720
-    process "도는가" op=running name="excel.exe" into="엑셀켜짐"
-    process "기다리기" op=wait_exit name="convert.exe" into="끝남" timeout=300s on_error=stop
-    process "끝내기" op=kill name="hung.exe"
+    window "위치잡기" op=move target=bound at=0,0,1280,720
+    process "실행되는가" op=running name="excel.exe" into="엑셀켜짐"
+    process "대기" op=wait_exit name="convert.exe" into="끝남" timeout=300s on_error=stop
+    process "종료" op=kill name="hung.exe"
 
 sequence:
     run cycle "정리"
@@ -394,15 +394,15 @@ def _snapshot(data):
 def test_스크립트로_읽힌다():
     data = script_format.parse_script(SRC, assets_dir=None)
     acts = {a["name"]: a for a in data["actions"].values()}
-    assert acts["띄우기"]["op"] == "focus" and acts["띄우기"]["title_pattern"] == "메모장"
+    assert acts["표시"]["op"] == "focus" and acts["표시"]["title_pattern"] == "메모장"
     assert acts["치우기"]["target"] == "foreground"
-    assert (acts["자리잡기"]["x"], acts["자리잡기"]["y"]) == (0, 0)
-    assert (acts["자리잡기"]["width"], acts["자리잡기"]["height"]) == (1280, 720)
-    assert acts["도는가"]["process_name"] == "excel.exe"
-    assert acts["도는가"]["var_name"] == "엑셀켜짐"
-    assert acts["기다리기"]["timeout"] == 300.0
-    assert acts["기다리기"]["on_error"] == "stop"
-    assert acts["끝내기"]["op"] == "kill"
+    assert (acts["위치잡기"]["x"], acts["위치잡기"]["y"]) == (0, 0)
+    assert (acts["위치잡기"]["width"], acts["위치잡기"]["height"]) == (1280, 720)
+    assert acts["실행되는가"]["process_name"] == "excel.exe"
+    assert acts["실행되는가"]["var_name"] == "엑셀켜짐"
+    assert acts["대기"]["timeout"] == 300.0
+    assert acts["대기"]["on_error"] == "stop"
+    assert acts["종료"]["op"] == "kill"
 
 
 def test_왕복해도_그대로다():
@@ -471,7 +471,7 @@ def test_시켰는데_모습이_안_바뀌면_알아챈다():
     engine, 말 = _말한것들(fake, {"type": "window_ctl", "op": "maximize",
                               "target": "match", "title_pattern": "메모장"})
     안내 = [m for m in 말 if "⚠️" in m]
-    assert 안내, "모습이 안 바뀌었는데 넘어갑니다: %s" % 말
+    assert 안내, "모습이 안 변경됐는데 넘어갑니다: %s" % 말
     assert "그대로" in 안내[0], 안내[0]
 
 

@@ -29,7 +29,7 @@ const d = (over, ctx = {}) => JSON.parse(JSON.stringify(api.describeStepTiming({
 // Fixed 1초 + Count 3
 let r = d({ loopValue: '3' });
 assert(r.canSave);
-assert(r.waitText.includes('끝난 뒤 1초 기다립니다'), r.waitText);
+assert(r.waitText.includes('끝난 뒤 1초 대기합니다'), r.waitText);
 assert.strictEqual(r.loopText, '이 액션을 총 3회 실행합니다.');
 assert.deepStrictEqual(r.flow, ['1회차: 실행 → 1초 대기', '2회차: 실행 → 1초 대기', '3회차: 실행 → 1초 대기',
     '→ 다음 액션 (대기 합계 3초 + 실행 시간)']);
@@ -38,15 +38,15 @@ assert.deepStrictEqual(r.flow, ['1회차: 실행 → 1초 대기', '2회차: 실
 r = d({ intervalMode: 'random', loopValue: '10' });
 assert(r.waitText.includes('0.5초~2초 사이에서 무작위') && r.waitText.includes('회차마다 새로'), r.waitText);
 assert.strictEqual(r.flow.length, 6);
-assert(r.flow.includes('…') && r.flow[4].startsWith('10회차'));
+assert(r.flow.includes('(중간 회차 생략)') && r.flow[4].startsWith('10회차'));
 assert(r.flow[5].includes('5초~20초'), r.flow[5]);
 
 // Sequence 1초 시작, +0.5초 + Count 10
 r = d({ intervalMode: 'sequence', loopValue: '10' });
-assert(r.waitText.includes('1초 → 1.5초 → 2초 → 2.5초 …'), r.waitText);
+assert(r.waitText.includes('1초 → 1.5초 → 2초 → 2.5초 순서로'), r.waitText);
 assert.strictEqual(r.flow[4], '10회차: 실행 → 5.5초 대기');
 assert(r.flow[5].includes('대기 합계 32.5초'), r.flow[5]);
-assert(r.notes.some(n => n.includes('이 액션이 시작될 때마다 처음부터')), '수열이 언제 처음으로 돌아가는지 알려야 합니다');
+assert(r.notes.some(n => n.includes('이 액션이 시작될 때마다 초기화됩니다')), '수열이 언제 처음으로 돌아가는지 알려야 합니다');
 // 단위는 고정 대기와 같은 칸 - 분이면 분으로 읽는다
 r = d({ intervalMode: 'sequence', intervalUnit: 'm', loopValue: '2' });
 assert(r.waitText.startsWith('실행할 때마다 1분 → 1.5분'), r.waitText);
@@ -57,7 +57,7 @@ assert(r.waitText.includes('0.1초 → 0.2초 → 0.4초'), r.waitText);
 assert(d({ intervalMode: 'sequence', seqType: 'custom' }).waitText.includes('처음 값부터 다시'));
 assert(d({ intervalMode: 'sequence', seqType: 'custom' }, { isGlobal: true }).waitText.includes('마지막 값을 계속'));
 r = d({ intervalMode: 'sequence', seqType: 'custom', seqCustom: '1, 둘, 3' });
-assert(!r.canSave && r.waitErrors.includes("'둘'은 숫자가 아닙니다."), '숫자가 아닌 값은 저장 전에 막습니다');
+assert(!r.canSave && r.waitErrors.includes("'둘'은 숫자가 아닙니다."), '숫자가 아닌 값은 저장 전에 차단합니다');
 assert(d({ intervalMode: 'sequence', seqType: 'custom', seqCustom: 'x, 2' }).waitErrors.includes("'x'는 숫자가 아닙니다."));
 assert(d({ intervalMode: 'sequence', seqType: 'custom', seqCustom: '1, 다섯' }).waitErrors.includes("'다섯'은 숫자가 아닙니다."));
 assert(d({ intervalMode: 'sequence', seqType: 'custom', seqCustom: '1, 두개' }).waitErrors.includes("'두개'는 숫자가 아닙니다."));
@@ -76,12 +76,12 @@ assert.strictEqual(r.flow[4], '5회차: 실행 → 10초 대기');
 // 잘못된 수식: 문법은 저장을 막고, 모르는 변수는 "실행하면 대신하는 값"과 함께 경고한다
 r = d({ intervalMode: 'expr', expr: '1 +* 2' }, { expr: { status: 'error', message: '수식 문법이 올바르지 않습니다' } });
 assert(!r.canSave && r.exprStatus.tone === 'error');
-assert.strictEqual(r.waitErrors.length, 0, '문법 오류는 수식 칸 밑 한 곳에만 보여야 합니다(빨간 안내 줄과 중복 금지)');
+assert.strictEqual(r.waitErrors.length, 0, '문법 오류는 수식 입력란 밑 한 곳에만 보여야 합니다(빨간 안내 줄과 중복 금지)');
 assert.strictEqual(r.flow.length, 0);
 r = d({ intervalMode: 'expr', expr: '${대기시긴}', interval: '2' },
     { expr: { status: 'ok', values: [{ ok: false, message: '등록되지 않은 변수입니다: 대기시긴' }] } });
 assert(r.exprStatus.tone === 'warn' && r.exprStatus.text.includes('대기시긴') && r.exprStatus.text.includes('2초'));
-assert(!d({ intervalMode: 'expr', expr: '' }).canSave, '빈 수식은 저장 전에 막습니다');
+assert(!d({ intervalMode: 'expr', expr: '' }).canSave, '빈 수식은 저장 전에 차단합니다');
 
 // Duration 60초
 r = d({ loopMode: 'duration', loopValue: '60' });
@@ -91,7 +91,7 @@ assert.deepStrictEqual(r.loopNotes.slice(0, 5), [
     '실행 시간과 대기 시간을 모두 포함한 경과 시간입니다.',
     '일시정지한 동안은 세지 않습니다.',
     '새 회차를 시작하기 직전에 남은 시간을 확인합니다.',
-    '이미 시작한 회차는 실행과 그 뒤 대기까지 끝까지 마친 뒤 다음 액션으로 넘어갑니다.',
+    '이미 시작한 회차는 실행과 대기를 모두 마친 뒤 다음 액션을 실행합니다.',
     '그래서 설정한 시간보다 조금 길어질 수 있습니다.',
 ]);
 assert(r.loopNotes[5].includes('대략 60회'));
@@ -104,14 +104,14 @@ assert(!d({ loopValue: '0' }).canSave);
 assert(!d({ loopMode: 'duration', loopValue: '0' }).canSave);
 assert(!d({ intervalMode: 'random', min: '3', max: '1' }).canSave);
 assert(!d({ interval: '-1' }).canSave);
-assert(d({ interval: '0' }).canSave && d({ interval: '0' }).waitText.includes('기다리지 않고'));
+assert(d({ interval: '0' }).canSave && d({ interval: '0' }).waitText.includes('대기하지 않고'));
 
 // 전체 실행 항목은 뜻이 다르다
 r = d({ intervalMode: 'random', loopValue: '3' }, { isGlobal: true });
-assert(r.waitText.includes('한 번 골라') && r.loopText === '이 사이클을 총 3회 실행합니다.');
+assert(r.waitText.includes('한 번 선택해') && r.loopText === '이 사이클을 총 3회 실행합니다.');
 assert(r.flow[0].startsWith('1회차: 사이클 실행') && r.flow[3].startsWith('→ 다음 항목'));
 r = d({ intervalMode: 'sequence', loopValue: '3' }, { isGlobal: true });
-assert(r.waitText.includes('전체 실행이 한 바퀴 돌 때마다'));
+assert(r.waitText.includes('전체 실행이 한 회차를 실행할 때마다'));
 assert.deepStrictEqual(r.flow.slice(0, 3).map(x => x.split('→ ')[1]), ['1초 대기', '1초 대기', '1초 대기'],
     '항목을 반복하는 동안은 같은 값');
 

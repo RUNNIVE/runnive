@@ -44,7 +44,7 @@ def test_수식이_실패하면_고정_대기는_자기_단위를_지킨다():
         "interval": 3.0, "interval_unit": "s",   # 물러날 값은 3초
     })
     assert seconds == 3.0, f"3초로 물러나야 하는데 {seconds}초를 기다린다"
-    assert any("수식" in n for n in notices), "조용히 넘어갔다"
+    assert any("수식" in n for n in notices), "알림 없이 넘어갔다"
 
 
 def test_옛_매크로는_예전처럼_읽는다():
@@ -157,7 +157,7 @@ def test_손상된_액션_대기는_유한한_고정값으로_복구한다():
         if not isinstance(expected, (int, float)) or not math.isfinite(expected):
             expected = 1.0
         assert seconds == expected, (step, seconds, expected)
-        assert notices, f"잘못된 대기 설정을 조용히 넘겼습니다: {step}"
+        assert notices, f"잘못된 대기 설정을 알림 없이 넘겼습니다: {step}"
 
 
 def test_액션_대기의_숫자문자열_호환성은_유지한다():

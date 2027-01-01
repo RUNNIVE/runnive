@@ -65,7 +65,7 @@ def test_사람이_다시_시도를_고르면_같은_단계를_다시_돌아_성
     engine.human_judgment_callback = _human(engine, [make_then_retry], asked)
     engine._run_retrying(engine._file_operation, _read(target))
     assert engine.variables["x"] == "생겼다"
-    assert len(asked) == 1 and asked[0]["output"]["options"] == ["다시 시도", "건너뛰기", "멈추기"]
+    assert len(asked) == 1 and asked[0]["output"]["options"] == ["다시 시도", "건너뛰기", "정지"]
     assert "실패했습니다" in asked[0]["prompt"]
     assert [f["outcome"] for f in engine.failures] == ["다시 시도"]
     assert engine.is_running
@@ -78,7 +78,7 @@ def test_건너뛰기는_계속하고_멈추기는_매크로를_세운다(folder
     assert engine.is_running and engine.failures[-1]["outcome"] == "계속 진행"
 
     engine2, asked2 = _engine(), []
-    engine2.human_judgment_callback = _human(engine2, ["멈추기"], asked2)
+    engine2.human_judgment_callback = _human(engine2, ["정지"], asked2)
     with pytest.raises(macro_core.MacroTriggerException):
         engine2._run_retrying(engine2._file_operation, _read(os.path.join(folder, "없음.txt")))
     assert engine2.is_running is False and engine2.failures[-1]["outcome"] == "매크로 정지"
@@ -94,7 +94,7 @@ def test_다시_시도는_세_번까지만_고를_수_있다(folder):
     engine.human_judgment_callback = _human(engine, [pick] * 10, asked)
     engine._run_retrying(engine._file_operation, _read(os.path.join(folder, "없음.txt")))
     assert len(asked) == engine.ON_ERROR_RETRY_MAX + 1
-    assert asked[-1]["output"]["options"] == ["건너뛰기", "멈추기"]
+    assert asked[-1]["output"]["options"] == ["건너뛰기", "정지"]
     assert "3번 다시 시도했습니다" in asked[-1]["prompt"]
     assert engine.is_running and engine._on_error_attempt == 0
 
@@ -142,19 +142,19 @@ def test_물을_곳이_없으면_멈추고_리허설은_묻지_않고_넘어간�
 
 def test_예전_값은_묻지_않는다():
     engine = _engine()
-    engine.human_judgment_callback = lambda p: (_ for _ in ()).throw(AssertionError("물었다"))
+    engine.human_judgment_callback = lambda p: (_ for _ in ()).throw(AssertionError("확인했다"))
     assert engine._on_error_choice({"on_error": "stop"}, "x") == "stop"
     assert engine._on_error_choice({}, "x") == "continue"
 
 
 def test_스크립트와_간단_단계에서_ask를_쓸_수_있다(folder):
     src = '''
-cycle "묻기":
+cycle "확인":
     file "읽기" op=read path="C:\\\\a.txt" into="x" on_error=ask
     command "정리" "echo hi" on_error=ask
 
 sequence:
-    run cycle "묻기"
+    run cycle "확인"
 '''
     first = script_format.parse_script(src, assets_dir=None)
     got = sorted(a.get("on_error") for a in first["actions"].values())
@@ -163,6 +163,6 @@ sequence:
     assert sorted(a.get("on_error") for a in again["actions"].values()) == ["ask", "ask"]
 
     compiled = simple_workflows.SimpleWorkflowCompiler(folder).compile(
-        "묻기", [{"do": "browser", "op": "goto", "url": "https://example.com", "on_error": "ask"}])
+        "확인", [{"do": "browser", "op": "goto", "url": "https://example.com", "on_error": "ask"}])
     browser = [a for a in compiled["data"]["actions"].values() if a.get("type") == "browser"]
     assert browser and browser[0]["on_error"] == "ask"

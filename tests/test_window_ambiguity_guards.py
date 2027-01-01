@@ -98,6 +98,22 @@ def test_창이_없으면_예전처럼_캡처를_막는다():
         assert srv._resolve_capture_coord_space(300, 200) == (None, None)
 
 
+def test_창이_최소화돼_있으면_좌표를_잡지도_변환하지도_않는다(monkeypatch):
+    """최소화된 창의 자리는 (-32000, -32000)이다. 그대로 빼면 좌표가 32000씩 틀어진 채 저장됐다."""
+    srv = _srv()
+    aid = _변환판(srv)
+    monkeypatch.setattr(srv.window_utils, "is_minimized", lambda _hwnd: True)
+    with _창흉내(srv, [_창(1, "가 - 메모장")]) as 흉내:
+        srv.window_utils.get_client_rect_on_screen = lambda _hwnd: (-32000, -32000, -32000, -32000)
+        assert srv._resolve_capture_coord_space(300, 200) == (None, None)
+        srv._capture_blocked_status()
+        out = srv.convert_cycle_to_relative(srv.ConvertToRelativeRequest(cycle_index=0))
+    assert "최소화" in 흉내.말한것[-1]
+    assert out["status"] == "error" and "최소화" in out["message"], out
+    assert [list(c) for c in srv.engine.actions[aid]["coords"]] == [[300, 200]]
+    assert srv.engine.actions[aid].get("coord_space") != "relative"
+
+
 def test_바인딩이_꺼져_있으면_절대_좌표_그대로다():
     srv = _srv()
     srv.engine.cycles = [{"name": "사이클1", "actions": []}]
@@ -124,7 +140,7 @@ def test_창이_여럿이면_일괄_변환을_거절한다():
     assert out.get("status") == "error", out
     assert "2개" in out.get("message", ""), out
     좌표 = [list(c) for c in srv.engine.actions[aid]["coords"]]
-    assert 좌표 == [[300, 200]], "거절했는데 좌표가 바뀌었습니다"
+    assert 좌표 == [[300, 200]], "거절했는데 좌표가 변경됐습니다"
     assert srv.engine.actions[aid].get("coord_space") != "relative"
 
 
@@ -205,7 +221,7 @@ def test_네_자리가_같은_도우미를_쓴다():
         끝 = 소스.index("\n    def ", 시작 + 1)
         본문 = 소스[시작:끝]
         assert "windows_matching_binding" in 본문, (
-            "%s이(가) 창을 따로 찾습니다 - 도우미를 쓰세요" % 함수)
+            "%s이(가) 창을 따로 찾습니다 - 도우미를 사용하세요" % 함수)
 
 
 # ── 자동 정렬 실패: 알리고 계속 ─────────────────────────────────────────
@@ -308,7 +324,7 @@ def test_복원이_안_되면_멈춘다():
     engine, 말한것, 호출, 터짐 = _최소화판(복원후에도_최소화=True)
     assert 호출["복원"] == 1, "복원을 시도하지도 않았습니다"
     assert engine.is_running is False, "쓰레기 좌표로 그대로 갔습니다"
-    assert 터짐 is not None, "멈췄다면서 예외로 빠져나오지 않았습니다"
+    assert 터짐 is not None, "정지했다면서 예외로 빠져나오지 않았습니다"
     안내 = [m for m in 말한것 if "최소화" in m]
     assert 안내, 말한것
     assert engine.last_failure and engine.last_failure["kind"] == "window_restore_failed"

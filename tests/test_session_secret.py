@@ -160,7 +160,7 @@ def test_실행_중_편집_막기도_문지기를_먼저_지난다(srv, monkeypa
     assert status == 403 and data["code"] == "forbidden_origin", (status, data)
     status, data = _call(srv, "POST", "/api/cycle/add")
     assert status == 403 and data["code"] == "session_required", (status, data)
-    assert shown == [], "문지기에 막힌 요청이 앱 화면에 안내 문구를 띄웠다"
+    assert shown == [], "문지기에 차단된 요청이 앱 화면에 안내 문구를 표시했다"
 
     status, data = _call(srv, "POST", "/api/cycle/add", good)
     assert status == 409 and shown, (status, data)

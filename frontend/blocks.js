@@ -73,13 +73,13 @@
     const TRIGGER_AFTER_OPTIONS = [
         [t('계속 진행'), 'resume'], [t('매크로 정지'), 'stop'], [t('처음부터 재시작'), 'restart'],
         [t('사이클 순서 변경'), 'change_order'], [t('타겟 액션 완료 후 종료'), 'stop_after_action'],
-        [t('현재 사이클 완료 후 종료'), 'stop_after_cycle'], [t('현재 사이클 중단'), 'break_cycle'],
+        [t('현재 사이클 완료 후 종료'), 'stop_after_cycle'], [t('이 사이클 중단'), 'break_cycle'],
         [t('지정된 액션 실행'), 'sequence'], [t('변수 조작'), 'variable_edit']
     ];
     const TRIGGER_NOT_DETECTED_OPTIONS = [
         [t('건너뛰기'), 'skip'], [t('매크로 정지'), 'stop'], [t('처음부터 재시작'), 'restart'],
         [t('사이클 순서 변경'), 'change_order'], [t('타겟 액션 완료 후 종료'), 'stop_after_action'],
-        [t('현재 사이클 완료 후 종료'), 'stop_after_cycle'], [t('현재 사이클 중단'), 'break_cycle']
+        [t('현재 사이클 완료 후 종료'), 'stop_after_cycle'], [t('이 사이클 중단'), 'break_cycle']
     ];
     // Reduced option sets for automouse_seq_trigger (global_sequence trigger items, #22 F item
     // 21) - matches advanced mode's OWN trigger-setup-modal (trigger-block-after/
@@ -93,6 +93,12 @@
     const SEQ_TRIGGER_NOT_DETECTED_OPTIONS = [
         [t('건너뛰기'), 'skip'], [t('매크로 정지'), 'stop'], [t('처음부터 재시작'), 'restart'], [t('지정된 액션 실행'), 'sequence']
     ];
+
+    // 고르개의 검사 함수. 같은 것을 다시 골랐을 때 아래 칸을 새로 만들면, 저장된 값(7번)은 그대로인데 화면에만 기본값(1번)이 보였다.
+    const whenChanged = (block, name, reshape) => value => {
+        if (value !== block.getFieldValue(name)) reshape(value);
+        return value;
+    };
 
     const toolboxXml = () => `
         <xml>
@@ -198,7 +204,7 @@
                     .appendField('Y:')
                     .appendField(new Blockly.FieldNumber(0), 'Y')
                     .appendField(t('강도:'))
-                    .appendField(new Blockly.FieldNumber(3, 1), 'AMOUNT');
+                    .appendField(new Blockly.FieldNumber(3, 1, undefined, 1), 'AMOUNT');
                 this.appendDummyInput()
                     .appendField(new Blockly.FieldCheckbox('TRUE'), 'FIXED_POS')
                     .appendField(t('고정 위치에서 스크롤 (해제 시 현재 마우스 위치에서)'));
@@ -231,12 +237,12 @@
                     .appendField(t('대기'))
                     .appendField(new Blockly.FieldDropdown(
                         [[t('고정'), 'fixed'], [t('랜덤'), 'random'], [t('수열'), 'sequence']],
-                        (newVal) => { this.updateShape_(newVal); return newVal; }
+                        whenChanged(this, 'MODE', newVal => this.updateShape_(newVal))
                     ), 'MODE');
                 this.setPreviousStatement(true);
                 this.setNextStatement(true);
                 this.setColour('#FFAB19');
-                this.setTooltip(t('바로 위 액션 다음에 지정한 시간만큼 기다립니다. 랜덤을 고르면 매번 최소~최대 사이 임의의 시간만큼, 수열을 고르면 반복할 때마다 등차/등비/커스텀 배열을 따라 점점 변하는 시간만큼 기다립니다.'));
+                this.setTooltip(t('바로 위 액션 다음에 지정한 시간만큼 대기합니다. 랜덤을 선택하면 매번 최소~최대 사이 임의의 시간만큼, 수열을 선택하면 반복할 때마다 등차/등비/커스텀 배열을 따라 점점 변하는 시간만큼 대기합니다.'));
                 this.updateShape_('fixed');
             },
             updateShape_: function (mode) {
@@ -256,7 +262,7 @@
                         .appendField('  ↳')
                         .appendField(new Blockly.FieldDropdown(
                             [[t('등차수열'), 'arithmetic'], [t('등비수열'), 'geometric'], [t('커스텀 배열'), 'custom']],
-                            (newVal) => { this.updateSeqShape_(newVal); return newVal; }
+                            whenChanged(this, 'SEQ_TYPE', newVal => this.updateSeqShape_(newVal))
                         ), 'SEQ_TYPE');
                     this.updateSeqShape_(this.getFieldValue('SEQ_TYPE') || 'arithmetic');
                 } else {
@@ -296,7 +302,7 @@
                     .appendField(t('↻ 바로 위 액션 반복'))
                     .appendField(new Blockly.FieldDropdown(
                         [[t('횟수 지정'), 'count'], [t('시간 지정'), 'duration']],
-                        (newVal) => { this.updateShape_(newVal); return newVal; }
+                        whenChanged(this, 'REPEAT_MODE', newVal => this.updateShape_(newVal))
                     ), 'REPEAT_MODE');
                 this.setPreviousStatement(true);
                 this.setNextStatement(true);
@@ -315,7 +321,7 @@
                         .appendField(t('동안'));
                 } else {
                     this.appendDummyInput('COUNT_ROW')
-                        .appendField(new Blockly.FieldNumber(1, 1), 'COUNT')
+                        .appendField(new Blockly.FieldNumber(1, 1, undefined, 1), 'COUNT')
                         .appendField(t('번'));
                 }
             }
@@ -332,13 +338,13 @@
                     .appendField(t('반복'))
                     .appendField(new Blockly.FieldDropdown(
                         [[t('횟수 지정'), 'count'], [t('시간 지정'), 'duration']],
-                        (newVal) => { this.updateShape_(newVal); return newVal; }
+                        whenChanged(this, 'REPEAT_MODE', newVal => this.updateShape_(newVal))
                     ), 'REPEAT_MODE');
                 this.appendStatementInput('DO');
                 this.setPreviousStatement(true);
                 this.setNextStatement(true);
                 this.setColour('#FFAB19');
-                this.setTooltip(t('사이클 시작 바로 아래에 하나만 놓으면, 안에 담긴 동작들을 지정한 횟수(또는 시간) 동안 반복합니다.'));
+                this.setTooltip(t('사이클 시작 바로 아래에 하나만 놓으면, 안에 있는 동작들을 지정한 횟수(또는 시간) 동안 반복합니다.'));
                 this.updateShape_('count');
             },
             updateShape_: function (mode) {
@@ -354,7 +360,7 @@
                     if (target) this.moveInputBefore('DURATION_ROW', 'DO');
                 } else {
                     this.appendDummyInput('COUNT_ROW')
-                        .appendField(new Blockly.FieldNumber(1, 1), 'COUNT')
+                        .appendField(new Blockly.FieldNumber(1, 1, undefined, 1), 'COUNT')
                         .appendField(t('번'));
                     if (target) this.moveInputBefore('COUNT_ROW', 'DO');
                 }
@@ -368,12 +374,12 @@
             init: function () {
                 this.appendDummyInput()
                     .appendField(t('🧩 분할된 녹화:'))
-                    .appendField(new Blockly.FieldTextInput(t('화면녹화 분할')), 'LABEL');
+                    .appendField(new Blockly.FieldTextInput(t('화면 녹화 분할')), 'LABEL');
                 this.appendStatementInput('DO');
                 this.setPreviousStatement(true);
                 this.setNextStatement(true);
                 this.setColour('#FFAB19');
-                this.setTooltip(t('화면 녹화를 분할해서 만들어진 여러 동작을 하나로 묶어 보여줍니다 (실행에는 영향이 없는 순수 표시용 묶음입니다).'));
+                this.setTooltip(t('화면 녹화를 분할해서 만들어진 여러 동작을 하나로 묶어 표시합니다 (실행에는 영향이 없는 순수 표시용 묶음입니다).'));
             }
         };
 
@@ -386,7 +392,7 @@
                 this.setPreviousStatement(false);
                 this.setNextStatement(false);
                 this.setColour('#5CB85C');
-                this.setTooltip(t('하나의 사이클을 나타냅니다. 안에 액션 블록을 순서대로 담으세요.'));
+                this.setTooltip(t('하나의 사이클을 나타냅니다. 안에 액션 블록을 순서대로 추가하세요.'));
             },
             // Reach into the same settings modal advanced mode's 🔧 속성 button opens
             // (loop mode/count/interval) - those fields have no block-mode equivalent.
@@ -419,13 +425,13 @@
                 this.appendDummyInput('TYPE_ROW')
                     .appendField(new Blockly.FieldDropdown(
                         [[t('🖼 이미지'), 'image'], [t('📝 텍스트(OCR)'), 'text'], [t('🔢 변수 비교'), 'variable'], [t('⏰ 시간'), 'time']],
-                        (newVal) => { this.updateShape_(newVal); return newVal; }
+                        whenChanged(this, 'COND_TYPE', newVal => this.updateShape_(newVal))
                     ), 'COND_TYPE')
                     .appendField(t('감지 방식:'))
                     .appendField(new Blockly.FieldDropdown([[t('상시'), 'always'], [t('나타날 때'), 'appear'], [t('사라질 때'), 'disappear']]), 'TRIGGER_MODE');
                 this.setOutput(true, 'Boolean');
                 this.setColour('#9966FF');
-                this.setTooltip(t('감지할 조건입니다. "조건이 감지되면" 블록의 소켓에 끼워 사용하세요. 감지 방식: 상시=계속 참인 동안 계속 발동, 나타날 때/사라질 때=그 순간에 1번만 발동(시간 조건에는 적용되지 않음).'));
+                this.setTooltip(t('감지할 조건입니다. "조건이 감지되면" 블록의 소켓에 연결하세요. 감지 방식: 상시=계속 참인 동안 계속 발동, 나타날 때/사라질 때=그 순간에 1번만 발동(시간 조건에는 적용되지 않음).'));
                 this.updateShape_('image');
             },
             updateShape_: function (condType) {
@@ -480,7 +486,7 @@
                     this.appendDummyInput('TIME_ROW1')
                         .appendField(new Blockly.FieldDropdown(
                             [[t('한 번만(날짜 지정)'), 'once'], [t('매일 반복'), 'daily']],
-                            (newVal) => { this.updateTimeShape_(newVal); return newVal; }
+                            whenChanged(this, 'TIME_MODE', newVal => this.updateTimeShape_(newVal))
                         ), 'TIME_MODE')
                         .appendField(t('시각(HH:MM:SS):'))
                         .appendField(new Blockly.FieldTextInput('00:00:00'), 'TIME_CLOCK');
@@ -546,7 +552,7 @@
                     .appendField(t('감지 후:'))
                     .appendField(new Blockly.FieldDropdown(
                         TRIGGER_AFTER_OPTIONS,
-                        (newVal) => { this.updateShape_(newVal); return newVal; }
+                        whenChanged(this, 'AFTER', newVal => this.updateShape_(newVal))
                     ), 'AFTER');
                 this.appendDummyInput()
                     .appendField(t('최대 대기(0=무한):'))
@@ -560,7 +566,7 @@
                 this.setPreviousStatement(true);
                 this.setNextStatement(true);
                 this.setColour('#9966FF');
-                this.setTooltip(t('조건이 감지될 때까지 기다렸다가, 감지되면 안의 동작을 실행하고 계속 진행합니다. 최대 대기 시간을 넘기면 "시간 초과 시" 동작이 대신 적용됩니다(0이면 무한정 기다림). "사이클 순서 변경"·"지정된 액션 실행"·"변수 조작"을 고르면 추가 설정 줄이 나타납니다.'));
+                this.setTooltip(t('조건이 감지될 때까지 대기했다가, 감지되면 안의 동작을 실행하고 계속 진행합니다. 최대 대기 시간을 넘기면 "시간 초과 시" 동작이 대신 적용됩니다(0이면 무한정 대기). "사이클 순서 변경"·"지정된 액션 실행"·"변수 조작"을 선택하면 추가 설정 줄이 나타납니다.'));
             },
             // Extra rows only exist for AFTER (감지 후) values that need them - advanced mode's
             // own modal ties these to trigger-after specifically, not trigger-not-detected, even
@@ -653,13 +659,13 @@
                     .appendField(t('▶ 실행 순서 — 전체'))
                     .appendField(new Blockly.FieldDropdown(
                         [[t('무한 반복'), 'infinite'], [t('횟수 지정'), 'count'], [t('시간 지정'), 'duration']],
-                        (newVal) => { this.updateShape_(newVal); return newVal; }
+                        whenChanged(this, 'MODE', newVal => this.updateShape_(newVal))
                     ), 'MODE');
                 this.appendStatementInput('ITEMS');
                 this.setPreviousStatement(false);
                 this.setNextStatement(false);
                 this.setColour('#D65C5C');
-                this.setTooltip(t('매크로가 실제로 실행하는 순서입니다. "사이클 실행" 블록을 위에서부터 순서대로 담으세요. 여기 담기지 않은 사이클은 실행되지 않습니다.'));
+                this.setTooltip(t('매크로가 실제로 실행하는 순서입니다. "사이클 실행" 블록을 위에서부터 순서대로 추가하세요. 여기 추가하지 않은 사이클은 실행되지 않습니다.'));
                 this.updateShape_('infinite');
             },
             updateShape_: function (mode) {
@@ -669,12 +675,13 @@
                 const items = this.getInput('ITEMS');
                 if (mode === 'count') {
                     this.appendDummyInput('COUNT_ROW')
-                        .appendField(new Blockly.FieldNumber(1, 1), 'COUNT')
+                        .appendField(new Blockly.FieldNumber(1, 1, undefined, 1), 'COUNT')
                         .appendField(t('번'));
                     if (items) this.moveInputBefore('COUNT_ROW', 'ITEMS');
                 } else if (mode === 'duration') {
                     this.appendDummyInput('DURATION_ROW')
-                        .appendField(new Blockly.FieldNumber(60, 0), 'DURATION')
+                        // 0은 서버가 60으로 바꿔 저장한다 - 받지 않고 적기 전 값으로 되돌린다.
+                        .appendField(new Blockly.FieldNumber(60, 0, undefined, undefined, value => (value > 0 ? value : null)), 'DURATION')
                         .appendField(new Blockly.FieldDropdown(TIME_UNIT_OPTIONS), 'DURATION_UNIT')
                         .appendField(t('동안'));
                     if (items) this.moveInputBefore('DURATION_ROW', 'ITEMS');
@@ -691,7 +698,7 @@
                     .appendField(t('사이클 실행:'))
                     .appendField(new Blockly.FieldDropdown(cycleDropdownOptions), 'CYCLE_NAME')
                     .appendField(t('반복:'))
-                    .appendField(new Blockly.FieldNumber(1, 1), 'REPEAT')
+                    .appendField(new Blockly.FieldNumber(1, 1, undefined, 1), 'REPEAT')
                     .appendField(t('번, 다음까지 대기:'))
                     .appendField(new Blockly.FieldNumber(0, 0), 'WAIT')
                     .appendField(new Blockly.FieldDropdown(TIME_UNIT_OPTIONS), 'WAIT_UNIT');
@@ -727,13 +734,13 @@
                     .appendField(t('감지 시 실행:'))
                     .appendField(new Blockly.FieldDropdown(
                         [[t('없음'), 'none'], [t('특정 사이클'), 'cycle'], [t('특정 액션'), 'action']],
-                        (newVal) => { this.updateShape_('TARGET_TYPE', newVal); return newVal; }
+                        whenChanged(this, 'TARGET_TYPE', newVal => this.updateShape_('TARGET_TYPE', newVal))
                     ), 'TARGET_TYPE');
                 this.appendDummyInput('AFTER_ROW')
                     .appendField(t('감지 후:'))
                     .appendField(new Blockly.FieldDropdown(
                         SEQ_TRIGGER_AFTER_OPTIONS,
-                        (newVal) => { this.updateShape_('AFTER', newVal); return newVal; }
+                        whenChanged(this, 'AFTER', newVal => this.updateShape_('AFTER', newVal))
                     ), 'AFTER');
                 this.setPreviousStatement(true);
                 this.setNextStatement(true);
@@ -852,7 +859,7 @@
                 this.setColour('#999999');
                 this.setDeletable(false);
                 this.setEditable(false);
-                this.setTooltip(t('이 항목은 블록 모드가 지원하지 않는 고급 설정(랜덤/수열 대기, 고급 트리거 옵션 등)을 쓰고 있어 여기서는 잠겨 있습니다. 데이터는 그대로 안전하게 보존되며, 고급 모드에서 계속 수정할 수 있습니다.'));
+                this.setTooltip(t('이 항목은 블록 모드가 지원하지 않는 고급 설정(랜덤/수열 대기, 고급 트리거 옵션 등)을 사용하고 있어 여기서 수정할 수 없습니다. 데이터는 그대로 안전하게 보존되며, 고급 모드에서 계속 수정할 수 있습니다.'));
             },
             // If this locked cycle is locked because it contains one or more un-split screen
             // recordings, offer a right-click shortcut to split them right here - the same
@@ -969,9 +976,15 @@
     const lockedCycleMap = new Map();    // locked placeholder block.id -> cycle_index
                                           // (kept separate from blockCycleMap so sync can
                                           // never edit or delete an advanced-mode cycle)
+    // 블록에 칸이 없는 설정(원격 알림, 끝난 뒤 한 번 대기 등)과 블록이 다르게 보여 주는 값(숫자 칸의 글자)을 지킨다.
+    // 그린 직후 블록이 읽어 내는 값(base)을 적어 두고, 저장할 때 **base와 달라진 칸만** 새 값으로 쓴다.
+    const rowSource = new Map();     // 사이클·실행 순서의 행을 그린 블록 id -> { orig: 원래 행, end: 짝 표시, base }
+    const cycleNames = new Map();    // 사이클 블록 id -> 실행 순서 블록이 아는 그 사이클의 이름(서버가 겹치는 이름에 번호를 붙인다)
+    const sentFields = new Map();    // 액션·조건(linkKey), 사이클·전체 반복 블록 id -> 서버와 같다고 보는 값
+    const seenFields = new Map();    // 액션·조건 블록 id -> 그 블록이 마지막으로 서버와 맞춘 값(catchUp)
+    const goneCycles = new Map();    // 지운 사이클 블록 id -> 서버가 지우며 돌려준 사이클. Ctrl+Z로 되살리면 함께 돌려준다
     let syncTimer = null;
     let syncing = false;
-    let suppressSync = false;
 
     // True from the moment a local edit arms the 600ms debounce until runSync() actually starts
     // running for it - a WIDER window than `syncing` (which only covers the run itself). Without
@@ -984,6 +997,9 @@
     // check since it's never reset to null once fired, so it'd stay truthy forever after the first
     // edit and permanently block re-rendering.
     let syncScheduled = false;
+    let syncRun = null;             // 돌고 있는 저장(flush가 기다린다)
+    let syncRejected = null;        // 이번 저장에서 서버가 처음 거절한 까닭
+    let lastRejected = null;        // 이미 알린 까닭 - 다시 저장할 때마다 같은 말을 띄우지 않는다
 
     // Set when a state-driven re-render (see maybeRenderFromState below) is requested while
     // runSync() is still mid-flight - runSync's own loop holds block references across several
@@ -999,10 +1015,9 @@
     let activeCoordOverlay = null;
 
     function scheduleSync() {
-        if (suppressSync) return;
         clearTimeout(syncTimer);
         syncScheduled = true;
-        syncTimer = setTimeout(runSync, 600);
+        syncTimer = setTimeout(startSync, 600);
     }
 
     // Every engine mutation made by the sync itself (runSync's whole call tree) goes through
@@ -1016,8 +1031,92 @@
     // ("사라짐"), and closing any open context menu. Non-sync mutations (e.g. split_recording,
     // the coordinate overlay) deliberately do NOT use this wrapper: their outcome is decided
     // server-side, so the canvas SHOULD re-render from their broadcasts.
-    function syncPost(endpoint, body) {
-        return window.api.post(endpoint, body, { blockSync: true });
+    async function syncPost(endpoint, body) {
+        const data = await window.api.post(endpoint, body, { blockSync: true });
+        if (data?.status === 'error' && !data._errorNotified) {
+            syncRejected = syncRejected || data.message || t('요청을 처리하지 못했습니다.');
+        }
+        return data;
+    }
+
+    function startSync() {
+        if (!syncing) syncRun = runSync();
+        return syncRun;
+    }
+
+    // 밀린 저장을 끝낸다. 고급 편집 창이 옛 내용을 읽거나, 연 뒤에 저장이 끼어들어 창의 저장이 거절되지 않게 먼저 부른다.
+    async function flush() {
+        while (workspace && (syncing || syncScheduled)) {
+            clearTimeout(syncTimer);
+            await startSync();
+        }
+        await syncRun?.catch(() => {});     // 다 보냈어도 마지막 상태 읽기가 남아 있을 수 있다
+    }
+
+    function changedFields(spec, base) {
+        return Object.fromEntries(Object.entries(spec)
+            .filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(base[key])));
+    }
+
+    // 고친 칸만 보낸다. 종류를 바꾸면 그 종류의 칸을 모두 보낸다.
+    async function sendChanged(path, block, target, spec) {
+        const key = linkKey(block), base = sentFields.get(key) || {};
+        const changed = changedFields(spec, base);
+        if (!Object.keys(changed).length) return;
+        // 화면에 보이는 칸만 spec에 있다. 숨은 칸은 서버의 값이 그대로 남으므로 base에도 남긴다.
+        const kindChanged = 'cond_type' in changed || 'action_type' in changed;
+        const res = await syncPost(path, { ...target, ...(kindChanged ? spec : changed) });
+        if (res && res.status !== 'error') {
+            sentFields.set(key, { ...base, ...spec });
+            seenFields.set(block.id, spec);
+        }
+    }
+
+    // 한 액션·조건을 여러 블록이 함께 쓴다. 서버의 값은 블록이 아니라 그 액션·조건마다 하나로 기억한다.
+    function linkKey(block) {
+        const action = blockActionMap.get(block.id), condition = blockConditionMap.get(block.id);
+        return action !== undefined ? `action:${action}` : condition !== undefined ? `condition:${condition}` : block.id;
+    }
+
+    // 다른 블록에서 고친 값을 이 블록에도 보인다. 이 블록에서 고치고 아직 저장하지 않은 칸은 그대로 둔다.
+    function catchUp(block) {
+        const latest = sentFields.get(linkKey(block)), seen = seenFields.get(block.id);
+        if (!latest || !seen) return;
+        const isCondition = block.type === 'automouse_condition';
+        const now = isCondition ? readConditionBlockSpec(block) : readActionBlockSpec(block);
+        const mine = changedFields(now, seen);
+        if (mine.coords && seen.coords?.length === now.coords.length && latest.coords?.length === now.coords.length) {
+            mine.coords = now.coords.map((point, i) => point.map((v, j) => (v === seen.coords[i][j] ? latest.coords[i][j] : v)));
+        }
+        const merged = { ...latest, ...mine };
+        seenFields.set(block.id, latest);
+        if (!Object.keys(changedFields(now, merged)).length) return;
+        Blockly.Events.disable();       // 사용자의 편집이 아니다 - 저장도 실행 취소 기록도 만들지 않는다
+        try {
+            if (isCondition) fillConditionBlock(block, merged);
+            else fillActionBlock(block, { ...merged, type: merged.action_type });
+        } finally {
+            Blockly.Events.enable();
+        }
+    }
+
+    // 대기·반복 블록 하나가 책임지는 칸 묶음. 블록을 떼거나 방식을 바꿔 보이는 칸이 달라지면, 화면에 없던 옛 값(예: 고정 30분)이
+    // 되살아나지 않게 묶음 전체를 새 액션과 같게 되돌린 뒤 보이는 값을 쓴다.
+    const BLOCK_OWNED = [/^(interval|seq_|sequence_type$)/, /^loop_/];
+
+    // 블록에서 고친 칸만 원래 행에 얹는다. 새 블록은 defaults + spec.
+    function rowFor(block, spec, defaults = {}) {
+        const { orig, base } = rowSource.get(block.id) || {};
+        if (!orig) return { ...defaults, ...spec };
+        const row = Object.assign({ ...orig }, changedFields(spec, base));
+        for (const owned of BLOCK_OWNED) {
+            const pick = from => Object.entries(from).filter(([key]) => owned.test(key));
+            const shown = from => pick(from).map(([key]) => key).sort().join();
+            if (shown(spec) === shown(base)) continue;
+            pick(row).forEach(([key]) => delete row[key]);
+            Object.assign(row, Object.fromEntries([...pick(defaults), ...pick(spec)]));
+        }
+        return row;
     }
 
     function getStatementChain(block, inputName) {
@@ -1114,6 +1213,11 @@
     async function startCoordOverlay(block) {
         const spec = readActionBlockSpec(block);
         if (!spec) return;
+        // 좌표 표시는 한 번에 하나다. 여기서 켰다 끄면 최소화한 녹화 편집의 표시까지 꺼진다.
+        if (window.RecordTimeline?.minimized?.()) {
+            window.RecordTimeline.nudge('녹화 편집을 먼저 저장하거나 닫아 주세요.');
+            return;
+        }
         stopCoordOverlay();
         const session = { blockId: block.id, id: window.api.nextEditorId() };
         activeCoordOverlay = session;
@@ -1182,7 +1286,6 @@
         if (mode === 'random') {
             return {
                 interval_mode: 'random',
-                interval: 0, interval_unit: waitBlock.getFieldValue('MIN_UNIT') || 's',
                 interval_min: Number(waitBlock.getFieldValue('MIN')) || 0,
                 interval_max: Number(waitBlock.getFieldValue('MAX')) || 0,
                 interval_min_unit: waitBlock.getFieldValue('MIN_UNIT') || 's',
@@ -1194,22 +1297,56 @@
             // time (macro_core.py's _calculate_action_wait_time) - advanced mode's own UI never
             // exposes a unit selector for these (always labelled "(초)"), so pin it to seconds
             // here too rather than leaving it at whatever a prior fixed-mode edit set it to.
+            const custom = !!waitBlock.getField('SEQ_CUSTOM');
             return {
                 interval_mode: 'sequence',
-                interval: 0, interval_unit: 's',
-                interval_min: 0.5, interval_max: 2.0, interval_min_unit: 's', interval_max_unit: 's',
+                interval_unit: 's',
                 sequence_type: waitBlock.getFieldValue('SEQ_TYPE') || 'arithmetic',
-                seq_start: Number(waitBlock.getFieldValue('SEQ_START')) || 0,
-                seq_step: Number(waitBlock.getFieldValue('SEQ_STEP')) || 0,
-                seq_custom: waitBlock.getFieldValue('SEQ_CUSTOM') || ''
+                ...(custom ? { seq_custom: waitBlock.getFieldValue('SEQ_CUSTOM') || '' } : {
+                    seq_start: Number(waitBlock.getFieldValue('SEQ_START')) || 0,
+                    seq_step: Number(waitBlock.getFieldValue('SEQ_STEP')) || 0
+                })
             };
         }
         return {
             interval_mode: 'fixed',
             interval: Number(waitBlock.getFieldValue('SECONDS')) || 0,
-            interval_unit: waitBlock.getFieldValue('UNIT') || 's',
-            interval_min: 0.5, interval_max: 2.0,
-            interval_min_unit: 's', interval_max_unit: 's'
+            interval_unit: waitBlock.getFieldValue('UNIT') || 's'
+        };
+    }
+
+    const NEW_ROW = {
+        interval: 1.0, interval_mode: 'fixed', interval_min: 0.5, interval_max: 2.0,
+        interval_unit: 's', interval_min_unit: 's', interval_max_unit: 's',
+        loop_mode: 'once', loop_count: 1, loop_duration: 60.0, loop_duration_unit: 's'
+    };
+
+    // 행 하나가 블록에서 갖는 값. 액션의 반복·대기는 바로 아래에 붙은 블록이 갖는다(없으면 칸도 없다).
+    function readRowSpec(b) {
+        const enabled = b.isEnabled();
+        if (ACTION_BLOCK_TYPES.includes(b.type)) {
+            const spec = { enabled };
+            let next = b.getNextBlock();
+            if (next && next.type === 'automouse_step_repeat') {
+                Object.assign(spec, next.getFieldValue('REPEAT_MODE') === 'duration'
+                    ? { loop_mode: 'duration', loop_duration: Number(next.getFieldValue('DURATION')) || 0,
+                        loop_duration_unit: next.getFieldValue('DURATION_UNIT') || 's' }
+                    : { loop_mode: 'count', loop_count: Number(next.getFieldValue('COUNT')) || 1 });
+                next = next.getNextBlock();
+            }
+            if (next && next.type === 'automouse_wait') Object.assign(spec, readWaitBlockSpec(next));
+            return spec;
+        }
+        if (b.type === 'automouse_trigger') return { enabled, ...readTriggerSpec(b) };
+        if (b.type === 'automouse_record_group') return { enabled, label: b.getFieldValue('LABEL') || '화면 녹화 분할' };
+        const name = b.getFieldValue('NAME') || '';
+        if (b.type === 'automouse_var_expression') {
+            return { enabled, var_edit_name: name, var_edit_operator: 'expr', var_edit_expression: b.getFieldValue('EXPRESSION') || '0' };
+        }
+        return {
+            enabled, var_edit_name: name,
+            var_edit_operator: (b.type === 'automouse_var_set') ? '=' : (b.getFieldValue('OP') || '+'),
+            var_edit_value: Number(b.getFieldValue('VALUE')) || 0
         };
     }
 
@@ -1224,9 +1361,12 @@
             if (res && res.action_id) {
                 actionId = res.action_id;
                 blockActionMap.set(block.id, actionId);
+                sentFields.set(linkKey(block), spec);
+                seenFields.set(block.id, spec);
             }
         } else {
-            await syncPost('action/edit', Object.assign({ action_id: actionId }, spec));
+            catchUp(block);
+            await sendChanged('action/edit', block, { action_id: actionId }, readActionBlockSpec(block));
         }
         return actionId;
     }
@@ -1240,12 +1380,8 @@
             // customContextMenu above for why this can't be re-derived from imageDataUrl_ alone.
             spec.images = (condBlock.imagesData_ || []).slice();
             spec.threshold = Number(condBlock.getFieldValue('THRESHOLD')) || 0.8;
-            const matchField = condBlock.getField('MATCH_MODE');
-            spec.match_mode = matchField ? (condBlock.getFieldValue('MATCH_MODE') || 'any') : 'any';
         } else if (condType === 'text') {
             spec.texts = (condBlock.textsData_ || []).slice();
-            const matchField = condBlock.getField('MATCH_MODE');
-            spec.match_mode = matchField ? (condBlock.getFieldValue('MATCH_MODE') || 'any') : 'any';
         } else if (condType === 'variable') {
             spec.var_name = condBlock.getFieldValue('VAR_NAME') || '';
             spec.var_operator = condBlock.getFieldValue('VAR_OP') || '==';
@@ -1257,19 +1393,25 @@
             spec.sync_url = condBlock.getFieldValue('TIME_SYNC_URL') || '';
             if (timeMode === 'once') spec.scheduled_date = condBlock.getFieldValue('TIME_DATE') || '';
         }
+        if (condBlock.getField('MATCH_MODE')) spec.match_mode = condBlock.getFieldValue('MATCH_MODE') || 'any';
         return spec;
     }
 
     async function ensureConditionForBlock(condBlock) {
-        const spec = readConditionBlockSpec(condBlock);
         const state = window.api.appState;
         let condIndex = blockConditionMap.get(condBlock.id);
         if (condIndex === undefined || !state || !state.conditions[condIndex]) {
+            const spec = readConditionBlockSpec(condBlock);
             const res = await syncPost('condition/add', spec);
             condIndex = res.index;
             blockConditionMap.set(condBlock.id, condIndex);
+            if (condIndex !== undefined) {
+                sentFields.set(linkKey(condBlock), spec);
+                seenFields.set(condBlock.id, spec);
+            }
         } else {
-            await syncPost('condition/edit', Object.assign({ index: condIndex }, spec));
+            catchUp(condBlock);
+            await sendChanged('condition/edit', condBlock, { index: condIndex }, readConditionBlockSpec(condBlock));
         }
         return condIndex;
     }
@@ -1289,137 +1431,161 @@
             // dropping it removed the step from the cycle entirely, so disabling a block and then
             // visiting advanced mode (which re-renders the canvas from engine state) destroyed it
             // for good. The engine skips `enabled: false` steps at execution time instead.
-            const stepEnabled = b.isEnabled();
-            const markDisabled = (step) => {
-                if (!stepEnabled) step.enabled = false;   // 활성은 필드 자체를 안 넣는다(옛 파일과 동일한 모양)
+            const row = (fixed, defaults) => {
+                const step = Object.assign(rowFor(b, readRowSpec(b), defaults), fixed);
+                if (step.enabled !== false) delete step.enabled;   // 활성은 필드 자체를 안 넣는다(옛 파일과 동일한 모양)
                 return step;
             };
+            const endMark = (type) => rowSource.get(b.id)?.end || { type };
 
             if (ACTION_BLOCK_TYPES.includes(b.type)) {
                 const actionId = await ensureActionForBlock(b, cycleIndex);
                 if (!actionId) continue;
-                let loopSpec = { loop_mode: 'once', loop_count: 1 };
-                let nextIdx = i + 1;
-                const maybeRepeat = bodyBlocks[nextIdx];
-                if (maybeRepeat && maybeRepeat.type === 'automouse_step_repeat') {
-                    const repeatMode = maybeRepeat.getFieldValue('REPEAT_MODE') || 'count';
-                    loopSpec = (repeatMode === 'duration')
-                        ? { loop_mode: 'duration', loop_count: 1,
-                            loop_duration: Number(maybeRepeat.getFieldValue('DURATION')) || 0,
-                            loop_duration_unit: maybeRepeat.getFieldValue('DURATION_UNIT') || 's' }
-                        : { loop_mode: 'count', loop_count: Number(maybeRepeat.getFieldValue('COUNT')) || 1 };
-                    nextIdx++;
-                }
-                let waitSpec = {
-                    interval: 1.0, interval_mode: 'fixed', interval_min: 0.5, interval_max: 2.0,
-                    interval_unit: 's', interval_min_unit: 's', interval_max_unit: 's'
-                };
-                const next = bodyBlocks[nextIdx];
-                if (next && next.type === 'automouse_wait') {
-                    waitSpec = readWaitBlockSpec(next);
-                }
-                steps.push(markDisabled(Object.assign(
-                    { action_id: actionId, loop_duration: 60.0, loop_duration_unit: 's' },
-                    loopSpec, waitSpec
-                )));
+                steps.push(row({ action_id: actionId }, NEW_ROW));
             } else if (b.type === 'automouse_trigger') {
                 const condBlock = b.getInputTargetBlock('CONDITION');
                 if (!condBlock || condBlock.type !== 'automouse_condition') continue; // nothing plugged in yet
                 const condIndex = await ensureConditionForBlock(condBlock);
-                const afterTrigger = b.getFieldValue('AFTER');
-                const trigStep = {
-                    type: 'trigger',
-                    cond_index: condIndex,
-                    after_trigger: afterTrigger,
-                    timeout: Number(b.getFieldValue('TIMEOUT')) || 0,
-                    timeout_unit: b.getFieldValue('TIMEOUT_UNIT') || 's',
-                    not_detected_action: b.getFieldValue('NOT_DETECTED') || 'skip'
-                };
-                if (afterTrigger === 'variable_edit') {
-                    const op = b.getFieldValue('VAR_EDIT_OP') || '=';
-                    const raw = b.getFieldValue('VAR_EDIT_VALUE') || '0';
-                    trigStep.var_edit_name = b.getFieldValue('VAR_EDIT_NAME') || '';
-                    trigStep.var_edit_operator = op;
-                    if (op === 'expr') trigStep.var_edit_expression = raw;
-                    else trigStep.var_edit_value = Number(raw) || 0;
-                } else if (afterTrigger === 'change_order' || trigStep.not_detected_action === 'change_order') {
-                    // Shared by both AFTER and NOT_DETECTED being "change_order" - see the block's
-                    // updateShape_ comment on why there's only one such row, matching advanced mode.
-                    trigStep.new_order = b.getFieldValue('NEW_ORDER') || '1';
-                    trigStep.change_order_loop_mode = b.getFieldValue('CHANGE_ORDER_MODE') || 'infinite';
-                    trigStep.change_order_loop_val = Number(b.getFieldValue('CHANGE_ORDER_VAL')) || 0;
-                } else if (afterTrigger === 'sequence') {
-                    const targetId = b.getFieldValue('SEQ_TARGET_ACTION');
-                    trigStep.sequence_tasks = targetId ? [{ target_type: 'action', target_id: targetId, loop_mode: 'count', loop_val: 1 }] : [];
-                    trigStep.after_sequence = 'resume';
-                }
-                steps.push(markDisabled(trigStep));
+                steps.push(row({ type: 'trigger', cond_index: condIndex }));
                 // 자식들은 Blockly의 상속 비활성(getInheritedDisabled) 덕에 각자 isEnabled()가
                 // false로 나오므로, 재귀 호출에서 스스로 enabled:false를 달고 나온다.
                 await flattenBodyToSteps(getStatementChain(b, 'DO'), cycleIndex, steps);
-                steps.push({ type: 'trigger_end' });
+                steps.push(endMark('trigger_end'));
             } else if (b.type === 'automouse_record_group') {
-                steps.push(markDisabled({ type: 'record_group_start', label: b.getFieldValue('LABEL') || '화면녹화 분할' }));
+                steps.push(row({ type: 'record_group_start' }));
                 await flattenBodyToSteps(getStatementChain(b, 'DO'), cycleIndex, steps);
-                steps.push({ type: 'record_group_end' });
-            } else if (b.type === 'automouse_var_expression') {
-                steps.push(markDisabled({
-                    type: 'variable_edit',
-                    var_edit_name: b.getFieldValue('NAME') || '',
-                    var_edit_operator: 'expr',
-                    var_edit_expression: b.getFieldValue('EXPRESSION') || '0'
-                }));
-            } else if (b.type === 'automouse_var_set' || b.type === 'automouse_var_change') {
-                steps.push(markDisabled({
-                    type: 'variable_edit',
-                    var_edit_name: b.getFieldValue('NAME') || '',
-                    var_edit_operator: (b.type === 'automouse_var_set') ? '=' : (b.getFieldValue('OP') || '+'),
-                    var_edit_value: Number(b.getFieldValue('VALUE')) || 0
-                }));
+                steps.push(endMark('record_group_end'));
+            } else if (['automouse_var_expression', 'automouse_var_set', 'automouse_var_change'].includes(b.type)) {
+                steps.push(row({ type: 'variable_edit' }));
             }
         }
     }
 
-    async function syncCycleBlock(cycleBlock) {
+    // 사이클 전체를 감싼 반복 블록(없으면 1회)
+    function cycleRepeatBlock(cycleBlock) {
+        const body = getStatementChain(cycleBlock, 'BODY');
+        return body.length === 1 && body[0].type === 'automouse_repeat' ? body[0] : null;
+    }
+
+    // 지금 고른 반복 방식의 값만 읽는다. 예전에는 반복 블록이 없는(1회) 사이클에도 횟수 1·
+    // 시간 60초를 함께 보내서, 고급 모드에서 기억해 둔 값(예: 횟수 3)이 블록 모드를 한 번
+    // 다녀오기만 해도 기본값으로 바뀌었다 - 나중에 "횟수 지정"으로 바꾸면 3이 사라져 있었다.
+    function readCycleSpec(cycleBlock) {
         const name = cycleBlock.getFieldValue('NAME');
+        const rep = cycleRepeatBlock(cycleBlock);
+        if (!rep) return { name, loop_mode: 'once' };
+        if (rep.getFieldValue('REPEAT_MODE') === 'duration') {
+            return { name, loop_mode: 'duration', loop_duration: Number(rep.getFieldValue('DURATION')) || 0,
+                loop_duration_unit: rep.getFieldValue('DURATION_UNIT') || 's' };
+        }
+        return { name, loop_mode: 'count', loop_count: parseInt(rep.getFieldValue('COUNT'), 10) || 1 };
+    }
+
+    function readTriggerSpec(b) {
+        const afterTrigger = b.getFieldValue('AFTER');
+        const spec = {
+            after_trigger: afterTrigger,
+            timeout: Number(b.getFieldValue('TIMEOUT')) || 0,
+            timeout_unit: b.getFieldValue('TIMEOUT_UNIT') || 's',
+            not_detected_action: b.getFieldValue('NOT_DETECTED') || 'skip'
+        };
+        if (afterTrigger === 'variable_edit') {
+            const op = b.getFieldValue('VAR_EDIT_OP') || '=';
+            const raw = b.getFieldValue('VAR_EDIT_VALUE') || '0';
+            spec.var_edit_name = b.getFieldValue('VAR_EDIT_NAME') || '';
+            spec.var_edit_operator = op;
+            if (op === 'expr') spec.var_edit_expression = raw;
+            else spec.var_edit_value = Number(raw) || 0;
+        } else if (b.getField('NEW_ORDER')) {
+            // Shared by both AFTER and NOT_DETECTED being "change_order" - see the block's
+            // updateShape_ comment on why there's only one such row, matching advanced mode.
+            // The row only shows for AFTER; when it doesn't, the saved order stays as it is.
+            spec.new_order = b.getFieldValue('NEW_ORDER') || '1';
+            spec.change_order_loop_mode = b.getFieldValue('CHANGE_ORDER_MODE') || 'infinite';
+            spec.change_order_loop_val = Number(b.getFieldValue('CHANGE_ORDER_VAL')) || 0;
+        } else if (afterTrigger === 'sequence') {
+            const targetId = b.getFieldValue('SEQ_TARGET_ACTION');
+            spec.sequence_tasks = targetId ? [{ target_type: 'action', target_id: targetId, loop_mode: 'count', loop_val: 1 }] : [];
+            spec.after_sequence = 'resume';
+        }
+        return spec;
+    }
+
+    async function syncCycleBlock(cycleBlock) {
         const state = window.api.appState;
         let cycleIndex = blockCycleMap.get(cycleBlock.id);
         if (cycleIndex === undefined || !state || !state.cycles[cycleIndex]) {
-            const res = await syncPost('cycle/add', {});
+            const gone = goneCycles.get(cycleBlock.id);
+            const res = await syncPost('cycle/add', gone ? { restore: gone } : {});
             cycleIndex = res.index;
             blockCycleMap.set(cycleBlock.id, cycleIndex);
+            sentFields.delete(cycleBlock.id);
         }
-        await syncPost('cycle/edit', { cycle_index: cycleIndex, name: name });
-
-        let bodyBlocks = getStatementChain(cycleBlock, 'BODY');
-        let loopMode = 'once', loopCount = 1, loopDuration = 60.0, loopDurationUnit = 's';
-        if (bodyBlocks.length === 1 && bodyBlocks[0].type === 'automouse_repeat') {
-            const rep = bodyBlocks[0];
-            const repeatMode = rep.getFieldValue('REPEAT_MODE') || 'count';
-            if (repeatMode === 'duration') {
-                loopMode = 'duration';
-                loopDuration = Number(rep.getFieldValue('DURATION')) || 0;
-                loopDurationUnit = rep.getFieldValue('DURATION_UNIT') || 's';
-            } else {
-                loopMode = 'count';
-                loopCount = parseInt(rep.getFieldValue('COUNT'), 10) || 1;
-            }
-            bodyBlocks = getStatementChain(rep, 'DO');
-        }
-        // 지금 고른 반복 방식의 값만 보낸다. 예전에는 반복 블록이 없는(1회) 사이클에도 횟수 1·
-        // 시간 60초를 함께 보내서, 고급 모드에서 기억해 둔 값(예: 횟수 3)이 블록 모드를 한 번
-        // 다녀오기만 해도 기본값으로 바뀌었다 - 나중에 "횟수 지정"으로 바꾸면 3이 사라져 있었다.
-        const loopEdit = { cycle_index: cycleIndex, loop_mode: loopMode };
-        if (loopMode === 'count') loopEdit.loop_count = loopCount;
-        if (loopMode === 'duration') {
-            loopEdit.loop_duration = loopDuration;
-            loopEdit.loop_duration_unit = loopDurationUnit;
-        }
-        await syncPost('cycle/edit', loopEdit);
+        await sendChanged('cycle/edit', cycleBlock, { cycle_index: cycleIndex }, readCycleSpec(cycleBlock));
 
         const steps = [];
-        await flattenBodyToSteps(bodyBlocks, cycleIndex, steps);
+        const rep = cycleRepeatBlock(cycleBlock);
+        await flattenBodyToSteps(rep ? getStatementChain(rep, 'DO') : getStatementChain(cycleBlock, 'BODY'), cycleIndex, steps);
         await syncPost('cycle/steps/replace', { cycle_index: cycleIndex, steps: steps });
+    }
+
+    // 실행 순서의 행 하나. 사이클·조건·대상의 번호는 저장할 때마다 다시 찾는다(syncSequenceBlock).
+    function readSeqItemSpec(b) {
+        if (b.type === 'automouse_seq_cycle') {
+            const repeatVal = parseInt(b.getFieldValue('REPEAT'), 10) || 1;
+            return {
+                interval_mode: 'fixed', interval: Number(b.getFieldValue('WAIT')) || 0, interval_unit: b.getFieldValue('WAIT_UNIT') || 's',
+                loop_mode: repeatVal === 1 ? 'once' : 'count', loop_count: repeatVal
+            };
+        }
+        const isBg = b.getFieldValue('IS_BG') === 'TRUE';
+        const afterTrigger = b.getFieldValue('AFTER') || 'resume';
+        const targetType = b.getFieldValue('TARGET_TYPE') || 'none';
+        const item = {
+            trigger_mode: b.getFieldValue('MODE') || 'always',
+            is_background: isBg,
+            target_type: targetType,
+            after_trigger: afterTrigger
+        };
+        if (targetType === 'action') item.action_id = b.getFieldValue('TARGET_ACTION') || '';
+        if (afterTrigger === 'variable_edit') {
+            const op = b.getFieldValue('VAR_EDIT_OP') || '=';
+            const raw = b.getFieldValue('VAR_EDIT_VALUE') || '0';
+            item.var_edit_name = b.getFieldValue('VAR_EDIT_NAME') || '';
+            item.var_edit_operator = op;
+            if (op === 'expr') item.var_edit_expression = raw;
+            else item.var_edit_value = Number(raw) || 0;
+        } else if (afterTrigger === 'change_order') {
+            item.new_order = b.getFieldValue('NEW_ORDER') || '1';
+            item.change_order_loop_mode = b.getFieldValue('CHANGE_ORDER_MODE') || 'infinite';
+            item.change_order_loop_val = Number(b.getFieldValue('CHANGE_ORDER_VAL')) || 0;
+        }
+        // not_detected_action shares the same sequence_tasks/after_sequence pair as
+        // after_trigger's "sequence" (single pair, no nd_ variant - see
+        // macro_core.py's _execute_sequence_trigger), so build it whenever EITHER wants it.
+        const notDetected = (!isBg && b.getFieldValue('NOT_DETECTED')) || 'skip';
+        if (afterTrigger === 'sequence' || notDetected === 'sequence') {
+            const targetId = b.getFieldValue('SEQ_TARGET_ACTION');
+            item.sequence_tasks = targetId ? [{ target_type: 'action', target_id: targetId, loop_mode: 'count', loop_val: 1 }] : [];
+            item.after_sequence = 'resume';
+        }
+        if (!isBg) {
+            item.timeout = Number(b.getFieldValue('TIMEOUT')) || 0;
+            item.timeout_unit = b.getFieldValue('TIMEOUT_UNIT') || 's';
+            item.not_detected_action = notDetected;
+        }
+        return item;
+    }
+
+    // 전체 반복. 고른 방식의 칸만 읽는다.
+    function readLoopSpec(seqBlock) {
+        const mode = seqBlock.getFieldValue('MODE');
+        if (mode === 'count') return { loop_mode: mode, loop_count: parseInt(seqBlock.getFieldValue('COUNT'), 10) || 1 };
+        if (mode === 'duration') {
+            return { loop_mode: mode, loop_duration: Number(seqBlock.getFieldValue('DURATION')),
+                loop_duration_unit: seqBlock.getFieldValue('DURATION_UNIT') || 's' };
+        }
+        return { loop_mode: mode };
     }
 
     // Syncs the "실행 순서" block into global_sequence + global loop settings.
@@ -1435,87 +1601,59 @@
 
         // Cycle indices may have just shifted (cycle add/delete above), so resolve
         // names against a freshly fetched state instead of the cached appState.
-        const fresh = await window.api.get('state');
-        const nameToIndex = new Map();
-        (fresh.cycles || []).forEach((c, i) => nameToIndex.set(c.name || `사이클 ${i + 1}`, i));
+        await window.api.getAppState();
+        const names = (window.api.appState?.cycles || []).map((c, i) => c.name || `사이클 ${i + 1}`);
+        const nameToIndex = new Map(names.map((name, i) => [name, i]));
+        // 이름을 바꾼 사이클을 고른 칸은 새 이름으로 맞춘다. 두면 없는 사이클로 보고 실행 순서에서 뺐다.
+        const renames = new Map();
+        blockCycleMap.forEach((index, blockId) => {
+            const before = cycleNames.get(blockId);
+            if (before !== undefined && before !== names[index]) renames.set(before, names[index]);
+            cycleNames.set(blockId, names[index]);
+        });
+        Blockly.Events.disable();
+        try {
+            for (const b of getStatementChain(seqBlock, 'ITEMS')) {
+                const field = b.getField('CYCLE_NAME') || b.getField('TARGET_CYCLE');
+                const renamed = field && renames.get(field.getValue());
+                if (!renamed) continue;
+                field.getOptions(false);        // 고를 수 있는 이름을 새로 읽는다
+                field.setValue(renamed);
+            }
+        } finally {
+            Blockly.Events.enable();
+        }
 
         const items = [];
         for (const b of getStatementChain(seqBlock, 'ITEMS')) {
             if (b.type === 'automouse_seq_cycle') {
                 const idx = nameToIndex.get(b.getFieldValue('CYCLE_NAME'));
                 if (idx === undefined) continue; // cycle renamed/deleted since dropdown was set
-                const waitVal = Number(b.getFieldValue('WAIT')) || 0;
-                const repeatVal = parseInt(b.getFieldValue('REPEAT'), 10) || 1;
-                items.push({
-                    type: 'cycle', cycle_index: idx,
-                    interval_mode: 'fixed', interval: waitVal, interval_unit: b.getFieldValue('WAIT_UNIT') || 's',
-                    loop_mode: repeatVal === 1 ? 'once' : 'count', loop_count: repeatVal, loop_duration: 60.0
-                });
+                items.push(Object.assign(rowFor(b, readSeqItemSpec(b), { loop_duration: 60.0 }), { type: 'cycle', cycle_index: idx }));
             } else if (b.type === 'automouse_seq_trigger') {
                 const condBlock = b.getInputTargetBlock('CONDITION');
                 if (!condBlock || condBlock.type !== 'automouse_condition') continue; // nothing plugged in yet
                 const condIndex = await ensureConditionForBlock(condBlock);
-                const isBg = b.getFieldValue('IS_BG') === 'TRUE';
-                const afterTrigger = b.getFieldValue('AFTER') || 'resume';
-                const targetType = b.getFieldValue('TARGET_TYPE') || 'none';
-                const item = {
-                    type: 'trigger',
-                    condition_index: condIndex,
-                    trigger_mode: b.getFieldValue('MODE') || 'always',
-                    is_background: isBg,
-                    target_type: targetType,
-                    after_trigger: afterTrigger
-                };
-                if (targetType === 'cycle') {
+                const fixed = { type: 'trigger', condition_index: condIndex };
+                if (b.getFieldValue('TARGET_TYPE') === 'cycle') {
                     const ci = nameToIndex.get(b.getFieldValue('TARGET_CYCLE'));
-                    item.target_index = ci !== undefined ? ci : 0;
-                } else if (targetType === 'action') {
-                    item.action_id = b.getFieldValue('TARGET_ACTION') || '';
+                    // 고른 사이클이 지워졌으면 '없음'이다(서버의 정리와 같다). 0으로 두면 첫 사이클을 대신 실행했다.
+                    if (ci === undefined) fixed.target_type = 'none';
+                    fixed.target_index = ci ?? 0;
                 }
-                if (afterTrigger === 'variable_edit') {
-                    const op = b.getFieldValue('VAR_EDIT_OP') || '=';
-                    const raw = b.getFieldValue('VAR_EDIT_VALUE') || '0';
-                    item.var_edit_name = b.getFieldValue('VAR_EDIT_NAME') || '';
-                    item.var_edit_operator = op;
-                    if (op === 'expr') item.var_edit_expression = raw;
-                    else item.var_edit_value = Number(raw) || 0;
-                } else if (afterTrigger === 'change_order') {
-                    item.new_order = b.getFieldValue('NEW_ORDER') || '1';
-                    item.change_order_loop_mode = b.getFieldValue('CHANGE_ORDER_MODE') || 'infinite';
-                    item.change_order_loop_val = Number(b.getFieldValue('CHANGE_ORDER_VAL')) || 0;
-                }
-                // not_detected_action shares the same sequence_tasks/after_sequence pair as
-                // after_trigger's "sequence" (single pair, no nd_ variant - see
-                // macro_core.py's _execute_sequence_trigger), so build it whenever EITHER wants it.
-                const notDetected = (!isBg && b.getFieldValue('NOT_DETECTED')) || 'skip';
-                if (afterTrigger === 'sequence' || notDetected === 'sequence') {
-                    const targetId = b.getFieldValue('SEQ_TARGET_ACTION');
-                    item.sequence_tasks = targetId ? [{ target_type: 'action', target_id: targetId, loop_mode: 'count', loop_val: 1 }] : [];
-                    item.after_sequence = 'resume';
-                }
-                if (!isBg) {
-                    item.timeout = Number(b.getFieldValue('TIMEOUT')) || 0;
-                    item.timeout_unit = b.getFieldValue('TIMEOUT_UNIT') || 's';
-                    item.not_detected_action = notDetected;
-                }
-                items.push(item);
+                items.push(Object.assign(rowFor(b, readSeqItemSpec(b)), fixed));
             }
         }
         await syncPost('settings/global_sequence', { sequence: items });
 
-        const mode = seqBlock.getFieldValue('MODE');
-        await syncPost('settings/global', {
-            loop_mode: mode,
-            loop_count: parseInt(seqBlock.getFieldValue('COUNT'), 10) || 1,
-            loop_duration: Number(seqBlock.getFieldValue('DURATION')) || 60.0,
-            loop_duration_unit: seqBlock.getFieldValue('DURATION_UNIT') || 's'
-        });
+        await sendChanged('settings/global', seqBlock, {}, readLoopSpec(seqBlock));
     }
 
     async function runSync() {
         if (!workspace || syncing || !window.api) return;
         syncScheduled = false;
         syncing = true;
+        syncRejected = null;
         try {
             // **저장하기 직전에, 그 사이 다른 곳에서 매크로가 바뀌지 않았는지 본다.** 블록을 고치면
             // 0.6초 뒤에 저장하는데, 그 사이 다른 파일을 열거나(스크립트 가져오기·녹화 저장·AI의
@@ -1539,43 +1677,61 @@
             // first, re-shifting the remaining cached indices so they stay correct.
             // Locked cycles live in lockedCycleMap (not blockCycleMap) so they can
             // never be deleted from here, but their indices must shift too.
-            const toDelete = [];
-            blockCycleMap.forEach((cycleIndex, blockId) => {
+            const deleteGone = async keepLast => {
+              const toDelete = [];
+              blockCycleMap.forEach((cycleIndex, blockId) => {
                 if (!liveCycleBlockIds.has(blockId)) toDelete.push({ blockId, cycleIndex });
-            });
-            toDelete.sort((a, b) => b.cycleIndex - a.cycleIndex);
-            for (const entry of toDelete) {
-                await syncPost('cycle/delete', { cycle_index: entry.cycleIndex });
+              });
+              toDelete.sort((a, b) => b.cycleIndex - a.cycleIndex);
+              for (const entry of toDelete) {
+                if (keepLast && blockCycleMap.size + lockedCycleMap.size <= 1) return;
+                const res = await syncPost('cycle/delete', { cycle_index: entry.cycleIndex });
+                // 거절되면(하나뿐인 사이클 등) 연결을 남긴다 - 끊으면 되살린 블록이 사이클을 하나 더 만든다.
+                if (!res || res.status === 'error') return;
                 blockCycleMap.delete(entry.blockId);
+                goneCycles.set(entry.blockId, res.cycle);
                 blockCycleMap.forEach((idx, bid) => {
                     if (idx > entry.cycleIndex) blockCycleMap.set(bid, idx - 1);
                 });
                 lockedCycleMap.forEach((idx, bid) => {
                     if (idx > entry.cycleIndex) lockedCycleMap.set(bid, idx - 1);
                 });
-            }
+              }
+            };
+            await deleteGone(true);
 
             for (const cb of cycleBlocks) {
                 await syncCycleBlock(cb);
             }
+            await deleteGone(false);        // 마지막 하나였던 사이클은 새 사이클이 생긴 뒤에 지운다
 
             await syncSequenceBlock();
+            for (const blockId of [...blockActionMap.keys(), ...blockConditionMap.keys()]) {
+                const block = workspace.getBlockById(blockId);
+                if (block) catchUp(block);
+            }
 
             // 캔버스에서 사라진 블록은 **연결만 끊는다. 라이브러리의 액션은 지우지 않는다.**
             // 예전에는 여기서 action/delete를 불렀는데, 액션은 여러 사이클이 함께 쓰는 공유
             // 자원이라 블록 하나를 지우면 그 액션을 쓰던 **다른 사이클의 스텝까지 사라졌고**,
             // 같은 사이클에 같은 액션 블록이 둘이면 남은 블록이 없는 액션을 가리키게 됐다
-            // (할 일 목록 3번 "화면녹화 액션 자체가 사라짐"). 고급 모드에서 스텝을 빼는 것과
+            // (할 일 목록 3번 "화면 녹화 액션 자체가 사라짐"). 고급 모드에서 스텝을 빼는 것과
             // 같게, 이 사이클에서만 빠지고 액션은 라이브러리에 남는다 - 사이클의 스텝은 위
             // syncCycleBlock이 캔버스대로 이미 다시 썼다. 안 쓰는 액션은 라이브러리의
             // '미사용' 필터로 찾아 지운다.
-            for (const blockId of Array.from(blockActionMap.keys())) {
-                if (!workspace.getBlockById(blockId)) blockActionMap.delete(blockId);
+            // 연결은 액션이 라이브러리에 있는 동안 기억한다 - 지운 블록을 Ctrl+Z로 되살리면 새 액션을 만들지 않고 그 액션에 다시 잇는다.
+            const known = window.api.appState?.actions || {};
+            for (const [blockId, actionId] of Array.from(blockActionMap)) {
+                if (!workspace.getBlockById(blockId) && !known[actionId]) blockActionMap.delete(blockId);
             }
         } catch (e) {
             console.error('[OrnelBlocks] sync failed', e);
         } finally {
             syncing = false;
+            if (syncRejected && syncRejected !== lastRejected) {
+                window.api.showToast(formatLabel('저장하지 못한 블록이 있습니다. {0}', t(syncRejected)));
+            }
+            lastRejected = syncRejected;
             // Refreshing appState here (rather than waiting for the WebSocket broadcast) mirrors
             // the comment on getAppState() in main.js. Recording the resulting fingerprint as
             // "already reflected on canvas" is what lets show() safely skip re-rendering (and
@@ -1600,13 +1756,20 @@
     // ====================================================
     // Engine -> Block rendering (initial load only - see note in show())
     // ====================================================
+    const ACTION_BLOCK_OF = {
+        single: 'automouse_click', right: 'automouse_click', multi: 'automouse_multi_click', drag: 'automouse_drag',
+        scroll_up: 'automouse_scroll', scroll_down: 'automouse_scroll', key_down: 'automouse_key'
+    };
     function createActionBlockFromEngine(action) {
-        let b;
+        const type = ACTION_BLOCK_OF[action.type];
+        return type ? fillActionBlock(workspace.newBlock(type), action) : null;
+    }
+
+    function fillActionBlock(b, action) {
         const coords = action.coords || [];
         switch (action.type) {
             case 'single':
             case 'right':
-                b = workspace.newBlock('automouse_click');
                 b.setFieldValue(action.type, 'BTN');
                 b.setFieldValue(String((coords[0] || [0, 0])[0]), 'X');
                 b.setFieldValue(String((coords[0] || [0, 0])[1]), 'Y');
@@ -1616,13 +1779,11 @@
                 // the same button) rather than only when they differ - simpler and guarantees
                 // parse(generate(state)) reproduces the exact buttons array every time.
                 const buttons = action.buttons || [];
-                b = workspace.newBlock('automouse_multi_click');
                 b.setFieldValue(coords.map((c, i) => `${buttons[i] || 'left'}:${c[0]},${c[1]}`).join(' '), 'COORDS');
                 b.setFieldValue(buttons[0] || 'left', 'BTN');
                 return b;
             }
             case 'drag':
-                b = workspace.newBlock('automouse_drag');
                 b.setFieldValue(String((coords[0] || [0, 0])[0]), 'SX');
                 b.setFieldValue(String((coords[0] || [0, 0])[1]), 'SY');
                 b.setFieldValue(String((coords[1] || [0, 0])[0]), 'EX');
@@ -1631,7 +1792,6 @@
                 return b;
             case 'scroll_up':
             case 'scroll_down':
-                b = workspace.newBlock('automouse_scroll');
                 b.setFieldValue(action.type, 'DIR');
                 b.setFieldValue(String((coords[0] || [0, 0])[0]), 'X');
                 b.setFieldValue(String((coords[0] || [0, 0])[1]), 'Y');
@@ -1639,7 +1799,6 @@
                 b.setFieldValue(action.use_fixed_position === false ? 'FALSE' : 'TRUE', 'FIXED_POS');
                 return b;
             case 'key_down': {
-                b = workspace.newBlock('automouse_key');
                 b.setFieldValue(action.key || '', 'KEY');
                 const mods = action.modifiers || [];
                 b.setFieldValue(mods.includes('ctrl') ? 'TRUE' : 'FALSE', 'CTRL');
@@ -1654,7 +1813,10 @@
 
     function createConditionBlockFromEngine(cond) {
         if (!cond) return null;
-        const b = workspace.newBlock('automouse_condition');
+        return fillConditionBlock(workspace.newBlock('automouse_condition'), cond);
+    }
+
+    function fillConditionBlock(b, cond) {
         // imagesData_/textsData_ must be populated BEFORE updateShape_ runs, since updateShape_
         // decides single-capture-UI vs compact-summary-UI based on their current length - setting
         // them after would build the wrong shape for a 2+-element condition coming from a
@@ -1750,7 +1912,7 @@
                     && !['=', '+', '-', '*', '/', '%', 'expr'].includes(step.var_edit_operator || '=')) return false;
             if (afterTrigger === 'sequence' && !isSimpleSequenceTasks(step.sequence_tasks)) return false;
             // 블록이 그릴 수 없는 칸이 있으면 이 사이클을 블록으로 고치지 않는다(저장하면 사라진다) - 🔀 한 번만 확인하는
-            // 갈림길, '실행한 뒤 이 사이클 빠져나가기·정지', '아니면 → 액션 실행'(2026-11-08).
+            // 조건 분기, '실행한 뒤 이 사이클 빠져나가기·정지', '아니면 → 액션 실행'(2026-11-08).
             if (step.check_once) return false;
             if (afterTrigger === 'sequence' && (step.after_sequence || 'resume') !== 'resume') return false;
             const notDetected = step.not_detected_action || 'skip';
@@ -1841,6 +2003,7 @@
                 if (inner.firstBlock) {
                     newBlock.getInput('DO').connection.connect(inner.firstBlock.previousConnection);
                 }
+                rowSource.set(newBlock.id, { orig: step, end: steps[j]?.type === 'trigger_end' ? steps[j] : null });
                 i = j + 1; // skip past the matching trigger_end
                 skipWaitFold = true;
             } else if (step.type === 'record_group_start') {
@@ -1852,7 +2015,7 @@
                     if (depth > 0) j++;
                 }
                 newBlock = workspace.newBlock('automouse_record_group');
-                newBlock.setFieldValue(step.label || '화면녹화 분할', 'LABEL');
+                newBlock.setFieldValue(step.label || '화면 녹화 분할', 'LABEL');
                 newBlock.initSvg();
                 newBlock.render();
 
@@ -1860,6 +2023,7 @@
                 if (inner.firstBlock) {
                     newBlock.getInput('DO').connection.connect(inner.firstBlock.previousConnection);
                 }
+                rowSource.set(newBlock.id, { orig: step, end: steps[j] });
                 i = j + 1; // skip past the matching record_group_end
                 skipWaitFold = true;
             } else if (step.type === 'variable_edit') {
@@ -1891,6 +2055,7 @@
             }
 
             if (!newBlock) continue;
+            if (!rowSource.has(newBlock.id)) rowSource.set(newBlock.id, { orig: step });
             // 꺼둔 스텝은 캔버스에서도 꺼진 채로 복원한다. 이게 없으면 "블록 비활성화 →
             // 고급 모드 갔다 오기"에서 블록이 멀쩡히 켜진 모습으로 되살아나, 화면과 실제
             // 실행 여부가 어긋난다(엔진은 enabled:false라 여전히 건너뛴다).
@@ -1984,6 +2149,9 @@
     function isSequenceSupported(state) {
         const gs = state.global_settings || {};
         const conditionsPool = state.conditions || [];
+        // 실행 순서 블록은 사이클을 이름으로 고른다. 이름이 겹치면 다른 사이클로 바뀌어 저장된다.
+        const names = (state.cycles || []).map((c, i) => c.name || `사이클 ${i + 1}`);
+        if (new Set(names).size !== names.length) return false;
         // "시간 지정"(duration) is now representable (#22 F) - only "무한/횟수/시간" are real
         // options anyway, so no further restriction needed on gs.loop_mode itself.
         return (state.global_sequence || []).every(item => {
@@ -2017,7 +2185,12 @@
     // while block mode is already the active view.
     async function splitRecordingFromBlockMode(cycleIndex, stepIndex) {
         if (!window.api) return;
-        const data = await window.api.post('action/split_recording', { cycle_index: cycleIndex, step_index: stepIndex });
+        const state = window.api.appState;
+        const step = state?.cycles?.[cycleIndex]?.actions?.[stepIndex];
+        const actionId = typeof step === 'string' ? step : step?.action_id;
+        if (window.api._recSplitBlockedByDraft(actionId)) return;
+        const data = await window.api.post('action/split_recording', { cycle_index: cycleIndex, step_index: stepIndex,
+            action_id: actionId, opened_seq: state?.opened_seq });
         if (!data || data.status !== 'split') {
             window.api.notify(data && data.message ? data.message : t('알 수 없는 오류'), t('분할 실패'));
             return;
@@ -2026,16 +2199,24 @@
         if (window.api.appState) {
             renderFromState(window.api.appState);
         }
+        await window.api._notifySplitDropped(data);
     }
 
     function renderFromState(state) {
         if (!workspace || !state) return;
-        suppressSync = true;
+        // 그리는 일은 사용자의 편집이 아니다. Blockly는 신호를 모아 두었다가 다 그린 뒤에 보내서, 여기서 막지 않으면 블록 모드를
+        // 열기만 해도 저장이 돌아 매크로가 '수정됨'이 되고, 작업 공간의 Ctrl+Z가 그린 블록을 하나씩 지웠다.
+        Blockly.Events.disable();
         try {
             workspace.clear();
             blockCycleMap.clear();
             blockActionMap.clear();
             blockConditionMap.clear();
+            rowSource.clear();
+            sentFields.clear();
+            seenFields.clear();
+            goneCycles.clear();
+            cycleNames.clear();
             lockedCycleMap.clear();
 
             const cycles = state.cycles || [];
@@ -2119,12 +2300,13 @@
                         if (!cyc) return;
                         itemBlock = workspace.newBlock('automouse_seq_cycle');
                         itemBlock.setFieldValue(cyc.name || `사이클 ${item.cycle_index + 1}`, 'CYCLE_NAME');
-                        itemBlock.setFieldValue(String(item.loop_count || 1), 'REPEAT');
+                        itemBlock.setFieldValue(String((item.loop_mode === 'count' && item.loop_count) || 1), 'REPEAT');
                         itemBlock.setFieldValue(String(item.interval || 0), 'WAIT');
                         itemBlock.setFieldValue(item.interval_unit || 's', 'WAIT_UNIT');
                         itemBlock.initSvg();
                         itemBlock.render();
                     }
+                    rowSource.set(itemBlock.id, { orig: item });
                     if (lastItem) {
                         lastItem.nextConnection.connect(itemBlock.previousConnection);
                     } else {
@@ -2155,6 +2337,7 @@
                 // 블록 모드를 열어보기만 했는데 목록 반복이 사라진다. 바로 위 count/duration
                 // 주석이 말하는 것과 똑같은 사고다. 잠가서 데이터를 지킨다.
                 const supported = cycle.loop_mode !== 'for_each'
+                    && steps.length === (cycle.actions || []).length    // 글자 하나로 적힌 옛 행은 블록으로 그리지 않아 저장하면 사라진다
                     && (cycle.loop_mode !== 'count' && cycle.loop_mode !== 'duration' || steps.length > 0)
                     && steps.every(s => isStepSupported(s, actionsPool, conditionsPool));
                 if (!supported) {
@@ -2170,6 +2353,7 @@
                 cycleBlock.render();
                 cycleBlock.moveBy(20, yCursor);
                 blockCycleMap.set(cycleBlock.id, cycleIndex);
+                cycleNames.set(cycleBlock.id, cycle.name || `사이클 ${cycleIndex + 1}`);
 
                 let parentConnection = cycleBlock.getInput('BODY').connection;
                 if (cycle.loop_mode === 'duration' && steps.length > 0) {
@@ -2198,8 +2382,19 @@
 
                 yCursor += 260;
             });
+            for (const b of workspace.getAllBlocks(false)) {
+                const source = rowSource.get(b.id);
+                if (source) source.base = b.type.startsWith('automouse_seq_') ? readSeqItemSpec(b) : readRowSpec(b);
+                const spec = b.type === 'automouse_condition' ? readConditionBlockSpec(b)
+                    : b.type === 'automouse_cycle_start' ? readCycleSpec(b)
+                    : b.type === 'automouse_sequence' ? readLoopSpec(b) : readActionBlockSpec(b);
+                if (!spec) continue;
+                sentFields.set(linkKey(b), spec);
+                seenFields.set(b.id, spec);
+            }
         } finally {
-            suppressSync = false;
+            Blockly.Events.enable();
+            workspace.clearUndo();      // 지운 블록을 가리키는 옛 기록
             lastRenderedFingerprint = relevantStateFingerprint(state);
         }
     }
@@ -2256,7 +2451,7 @@
                 const clicked = workspace.getBlockById(event.blockId);
                 const lockedRoot = clicked && clicked.getRootBlock();
                 if (lockedRoot && lockedRoot.type === 'automouse_locked') {
-                    if (await window.api.confirmDialog(t('이 항목은 고급 설정을 쓰고 있어 블록 모드에서는 수정할 수 없습니다.') + '\n' +
+                    if (await window.api.confirmDialog(t('이 항목은 고급 설정을 사용하고 있어 블록 모드에서는 수정할 수 없습니다.') + '\n' +
                             t('고급 모드로 이동할까요? (데이터는 그대로 보존됩니다)'),
                             { title: t('고급 모드로 이동'), okText: t('이동') })) {
                         window.api.setUiMode('advanced');
@@ -2391,10 +2586,18 @@
         stopCoordOverlay();
     }
 
+    /** 작업 공간의 실행 취소·다시 실행. 되돌릴 것이 없으면 false. */
+    function undo(redo = false) {
+        if (!(redo ? workspace?.getRedoStack() : workspace?.getUndoStack())?.length) return false;
+        workspace.undo(redo);
+        return true;
+    }
+
     window.OrnelBlocks = {
-        init, show, hide,
+        init, show, hide, undo,
         getWorkspace: () => workspace, // debugging/testing use
-        forceSync: runSync,            // debugging/testing use; also usable as a manual "지금 저장" trigger
+        forceSync: startSync,          // debugging/testing use; also usable as a manual "지금 저장" trigger
+        flush,                         // main.js가 고급 편집 창을 열기 전에 기다린다
         stopCoordOverlay,
         applyCoordFromOverlay          // called by main.js's websocket handler on point_dragged/point_drag_end
     };

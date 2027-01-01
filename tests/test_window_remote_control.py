@@ -113,4 +113,4 @@ def test_프록시를_따르는_요청_자리가_새로_생기지_않는다():
     found |= {n for n in os.listdir(ROOT) if n.endswith(".py")}
     plain = {rel for rel in found for node in ast.walk(ast.parse(_source(rel)))
              if isinstance(node, ast.Call) and ast.unparse(node.func).endswith("urlopen")}
-    assert plain == allowed, f"프록시를 따르는 요청 자리가 달라졌다: {sorted(plain ^ allowed)}"
+    assert plain == allowed, f"프록시를 따르는 요청 위치가 달라졌다: {sorted(plain ^ allowed)}"

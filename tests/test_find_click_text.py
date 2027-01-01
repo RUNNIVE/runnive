@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ORNel
 # SPDX-License-Identifier: GPL-3.0-only
-"""🔍 "찾아 클릭"이 글자를 찾을 때 **어디를** 누르는가.
+"""🔍 "화면 인식 클릭"이 글자를 찾을 때 **어디를** 누르는가.
 
 OCR은 화면의 글자를 단어 단위로 돌려준다. 대상이 여러 단어에 걸칠 수 있어서
 (예: "다음 단계") 단어를 이어붙여 가며 부분일치를 찾는데, 이어붙이기를 멈출
@@ -43,7 +43,7 @@ _BUTTON_CENTER = (925, 712)
 
 def test_글자_대상은_그_글자_위를_누른다():
     matches = _find(_engine_seeing(_BUSY_SCREEN), "확인")
-    assert matches, "화면에 있는 '확인'을 못 찾았습니다"
+    assert matches, "화면에 있는 '확인'을 찾지 못했습니다"
     x, y = matches[0][:2]
     distance = ((x - _BUTTON_CENTER[0]) ** 2 + (y - _BUTTON_CENTER[1]) ** 2) ** 0.5
     assert distance < 30, (
@@ -61,7 +61,7 @@ def test_여러_단어에_걸친_대상은_계속_찾는다():
     """멈추는 조건을 넣느라 원래 되던 것을 죽이지 않았는지."""
     words = [("설정을", 10, 10, 60, 20), ("다음", 200, 300, 40, 20), ("단계", 245, 300, 40, 20)]
     matches = _find(_engine_seeing(words), "다음 단계")
-    assert matches, "두 단어에 걸친 대상을 못 찾았습니다"
+    assert matches, "두 단어에 걸친 대상을 찾지 못했습니다"
     x, y = matches[0][:2]
     assert abs(x - 242) <= 3 and abs(y - 310) <= 3, f"두 단어의 한가운데가 아닙니다: {(x, y)}"
 

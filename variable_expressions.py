@@ -139,8 +139,8 @@ def _prepare_expression(expression: str, variables: Mapping[str, float]):
                 return float(stripped)
             except ValueError:
                 raise VariableExpressionError(
-                    f"변수 '{name}'에는 글자(\"{value}\")가 들어 있어 계산에 쓸 수 없습니다. "
-                    f"숫자 변수를 쓰거나, 글자는 '같다/포함' 조건으로 견주세요.") from None
+                    f"변수 '{name}'에는 텍스트(\"{value}\")가 들어 있어 계산에 사용할 수 없습니다. "
+                    f"숫자 변수를 사용하거나, 텍스트는 '같다/포함' 조건으로 비교하세요.") from None
         try:
             return float(value)
         except (TypeError, ValueError):

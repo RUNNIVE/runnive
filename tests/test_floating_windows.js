@@ -29,7 +29,7 @@ check(topbar.includes('api.openHelp()'), '상단바에 도움말 버튼이 없�
 
 // 도움말은 modal-overlay라야 Esc·바깥 클릭 닫기를 다른 창과 똑같이 물려받는다.
 check(/<section id="help-tab" class="modal-overlay[^"]*"[^>]*style="display:none;"/.test(html),
-    '도움말이 떠 있는 창(modal-overlay)이 아닙니다.');
+    '도움말이 열려 있는 창(modal-overlay)이 아닙니다.');
 check(!/<section id="help-tab"[^>]*class="[^"]*tab-pane/.test(html),
     '도움말이 아직 tab-pane입니다 - 다른 탭을 누르면 같이 꺼집니다.');
 check(/help-close[^>]*onclick="api\.closeHelp\(\)"|onclick="api\.closeHelp\(\)"[^>]*help-close/.test(html),
@@ -42,6 +42,6 @@ check(!js.includes('.nav-item[data-tab="help"]'), '없어진 도움말 탭 버�
 const navHandler = js.slice(js.indexOf("document.querySelectorAll('.nav-item').forEach"),
                             js.indexOf('// Sub-Tab Navigation Logic'));
 check(/if \(!tabId\) return;/.test(navHandler),
-    '탭 전환 코드가 data-tab 없는 버튼에도 반응합니다 - 보던 탭을 숨기고 멈춥니다.');
+    '탭 전환 코드가 data-tab 없는 버튼에도 반응합니다 - 보던 탭을 숨기고 정지합니다.');
 
 console.log('floating-windows tests passed');

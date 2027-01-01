@@ -22,7 +22,7 @@ def test_every_scene_rehearsal_button_is_hidden():
     # 실행 판 하나와 간단 모드 하나. 새 자리가 생기면 숫자를 보고 함께 숨긴다.
     assert len(buttons) == 2, buttons
     for tag in buttons:
-        assert re.search(r"\shidden(\s|>|=)", tag), f"숨기지 않은 장면 리허설 단추: {tag}"
+        assert re.search(r"\shidden(\s|>|=)", tag), f"숨기지 않은 장면 리허설 버튼: {tag}"
         assert "scene-rehearsal-entry" in tag, tag
         assert "accesskey" not in tag, tag
 
@@ -47,6 +47,6 @@ def test_guide_does_not_mention_scene_rehearsal():
     # 숨긴 단추와 그 창(dialog), 주석을 빼면 화면 어디에도 장면 리허설 안내가 없어야 한다.
     text = re.sub(r"<!--.*?-->", "", HTML, flags=re.S)
     text = re.sub(r'<dialog class="scene-rehearsal".*?</dialog>', "", text, flags=re.S)
-    text = re.sub(r"<button\b[^>]*SceneRehearsal\.open\(\)[^>]*>장면 리허설</button>", "", text)
+    text = re.sub(r"<button\b[^>]*SceneRehearsal\.open\(\)[^>]*>(?:<span class=\"ui-icon[^\"]*\"[^>]*></span> )?장면 리허설</button>", "", text)
     assert "장면 리허설" not in text
     assert 'id="help-trouble-pane"' in HTML

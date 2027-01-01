@@ -60,7 +60,7 @@ def test_결과를_담는_곳도_찾아낸다():
     state = _state(actions={"a1": {"type": "text_edit", "name": "손질",
                                    "var_name": "횟수"}})
     assert script_format.variable_usage_places(state, "횟수") == [
-        "액션 '손질'(결과를 담는 곳)"]
+        "액션 '손질'(결과를 저장하는 곳)"]
 
 
 def test_목록마다_반복의_목록_변수도_찾아낸다():
@@ -120,7 +120,7 @@ def test_화면이_지우기_전에_먼저_물어본다():
         js = f.read()
     start = js.index("async deleteVariable(")
     body = js[start:js.index("\n    }", start)]
-    assert "variables/usage" in body, "지우기 전에 쓰는 곳을 안 읽습니다"
-    assert "confirmDialog" in body, "묻지 않고 지웁니다"
+    assert "variables/usage" in body, "삭제하기 전에 사용하는 곳을 안 읽습니다"
+    assert "confirmDialog" in body, "확인하지 않고 삭제합니다"
     assert body.index("variables/usage") < body.index("confirmDialog"), (
-        "물어본 뒤에 읽으면 그 안내가 창에 안 실립니다")
+        "확인한 뒤에 읽으면 그 안내가 창에 안 실립니다")

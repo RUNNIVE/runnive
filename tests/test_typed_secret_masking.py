@@ -135,29 +135,40 @@ def test_Shift와_함께_누르는_키_액션도_친_글자다():
     assert mask_typed_secrets(data, [PASSWORD])[1] == 0
 
 
-def test_겹쳐_친_비밀번호를_나누면_다른_조각에_남은_뗌도_가린다():
+@pytest.mark.parametrize("how", ["동작으로 분할", "자르기", "자르고 다음 사이클로"])
+def test_겹쳐_친_비밀번호를_나누면_다른_조각에_남은_뗌도_가린다(how):
     engine = MacroEngine()
     engine.update_status = lambda _m: None
-    typed = _overlapped("hunter23")
+    # 누른 채인 자리에서는 못 자르므로 자르기는 다 뗀 자리(넷째 글자 뒤)가 있는 녹화로 본다.
+    typed = _overlapped("hunter23") if how == "동작으로 분할" else [*_overlapped("hunt"), *_overlapped("er23")]
     record = _recording(("t", "x"), *typed, ("t", "y"))["actions"]["r"]
     engine.actions, engine.action_order = {"r": {"id": "r", "name": "녹화", **record}}, ["r"]
     engine.cycles = [{"name": "c", "actions": [engine._make_cycle_step("r")]}, {"name": "d", "actions": []}]
-    assert engine.split_record_action(0, 0)
+    if how == "동작으로 분할":
+        assert engine.split_record_action(0, 0)
+    else:
+        assert engine.split_record_action_at(0, 0, 9)[0]
+        engine.cycles[0]["actions"].insert(1, {"type": "trigger", "condition_index": 0})
+        engine.cycles[0]["actions"].insert(2, {"type": "trigger_end"})
+        if how == "자르고 다음 사이클로":
+            engine.cycles[1]["actions"].append(engine.cycles[0]["actions"].pop())
     shown = mask_typed_secrets(engine.macro_data_dict(), ["hunter23"])[0]
     used = [step["action_id"] for cycle in shown["cycles"] for step in cycle["actions"] if step.get("action_id")]
     typed = [k for aid in used for k in (shown["actions"][aid].get("keys") or [shown["actions"][aid].get("key", "")]) if k]
     assert typed == ["x"] + [TYPED_MASK] * 16 + ["y"]
 
 
-@pytest.mark.parametrize("how", ["간단 모드", "동작으로 분할"])
+@pytest.mark.parametrize("how", ["간단 모드", "동작으로 분할", "자르기"])
 def test_나눈_녹화에_흩어진_비밀번호도_가린다(how):
-    """간단 모드는 키마다 녹화 조각 하나, 동작 분할은 Shift 조각과 키 액션이 섞인다."""
+    """간단 모드는 키마다 녹화 조각 하나, 동작 분할은 Shift 조각과 키 액션이 섞이고, 자르기는 녹화가 둘이 된다."""
     password = PASSWORD.lower() if how == "간단 모드" else PASSWORD
     engine, aid = _recorded_engine(password, extra_before="xy")
     if how == "간단 모드":
         assert engine.split_record_action_simple(0, 0)
-    else:
+    elif how == "동작으로 분할":
         assert engine.split_record_action(0, 0)
+    else:
+        assert engine.split_record_action_at(0, 0, 9)[0]
     masked, _count = mask_typed_secrets(engine.macro_data_dict(), [password])
     typed = ""
     for step in masked["cycles"][0]["actions"]:
@@ -184,6 +195,7 @@ def test_이_가리기를_쓰는_자리():
         "server.py:credentials.mask_typed",              # 글 편집기에 붙인 가린 글의 ●를 원래 값으로(밖에 주지 않는다)
         "agent_workflows.py:source_masker(",             # get_source: 원문
         "agent_workflows.py:source_masker(",             # preview_patch: 바뀐 점 요약
+        "rehearsal_scene_generation.py:vault.scrub(data",   # 비밀이 섞였으면 그림 만들기를 거절
     ])
 
 

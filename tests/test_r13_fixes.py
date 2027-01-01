@@ -27,6 +27,6 @@ def test_엔진의_창을_못_찾음_안내는_화면의_말로():
     import os
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "macro_core.py"), encoding="utf-8").read()
     at = src.index("맞는창 = self._wait_for_bound_window(wb)")
-    block = src[at:src.index("raise MacroTriggerException()", at)]
+    block = src[at:src.index("raise MacroTriggerException()", src.index("비슷한말", at))]
     assert "바인딩된 창을 찾을 수 없습니다" not in block and "창 기준 좌표는" not in block
     assert "'창 안에서' 창" in block and "비슷한말" in block

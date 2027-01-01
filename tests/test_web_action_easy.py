@@ -42,7 +42,7 @@ def test_새로_만들면_Edge_창_저장된_것은_그대로():
 def test_대상_종류는_한국어로_고른다():
     select = _block(HTML, '<select id="br-target-role"', "</select>")
     options = re.findall(r'<option value="(\w+)">([^<]+)</option>', select)
-    assert ("button", "버튼") in options and ("textbox", "입력칸") in options and ("link", "링크") in options
+    assert ("button", "버튼") in options and ("textbox", "입력란") in options and ("link", "링크") in options
     assert all(re.search(r"[가-힣]", label) for _, label in options), "보이는 이름은 한국어"
     assert 'id="br-target-role" class="input-field" list=' not in HTML        # 예전 '영어로 적는 칸'은 없다
     body = _method("openBrowserModal")

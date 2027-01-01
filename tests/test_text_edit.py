@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ORNel
 # SPDX-License-Identifier: GPL-3.0-only
-"""✂️ 글자 손질 (자르기·바꾸기·정규식으로 뽑기·숫자만 뽑기).
+"""✂️ 텍스트 가공 (자르기·바꾸기·정규식으로 뽑기·숫자만 뽑기).
 
 화면에서 읽어온 값은 **거의 언제나 그대로는 못 쓴다.** 화면에는 "합계 12,340원"이라고
 적혀 있는데 필요한 것은 12340이다. 이 액션이 없으면 OCR로 읽는 기능이 반쪽이다.
@@ -259,7 +259,7 @@ def test_못_찾은_것은_실패_기록에_남는다():
     _run(engine, op="extract", source_text="숫자없음", pattern=r"(\d+)", group=1)
     failure = engine.last_failure or {}
     assert failure.get("kind") == "text_no_match", failure
-    assert "글자 손질" in failure.get("what", ""), failure
+    assert "텍스트 가공" in failure.get("what", ""), failure
     assert failure.get("outcome") == "변수를 그대로 둠", failure
 
 
@@ -272,7 +272,7 @@ def test_반복_안의_반복은_실행_전에_거절한다():
     engine._log_and_notify = lambda ctx, exc, **k: seen.append(f"{ctx}: {exc}")
     started = time.time()
     _run(engine, op="extract", source_text="a" * 40 + "b", pattern=r"(a+)+$", group=1)
-    assert time.time() - started < 5, "정규식이 실제로 돌았다 - 앱이 얼어붙는다"
+    assert time.time() - started < 5, "정규식이 실제로 실행됐다 - 앱이 얼어붙는다"
     assert any("반복 안에 또 반복" in m for m in seen), seen
 
 
@@ -378,7 +378,7 @@ def test_연산에_없는_칸은_내보내지_않는다():
         'cycle "c":\n    text_edit "a" into="v" op=trim from="${x}"\n\nsequence:\n    run cycle "c"\n',
         assets_dir=None)
     for action in data["actions"].values():
-        action["pattern"] = "쓰이지 않는 값"
+        action["pattern"] = "사용되지 않는 값"
     text = script_format.generate_script(data, assets_dir=None)
     assert "pattern=" not in text, text
 

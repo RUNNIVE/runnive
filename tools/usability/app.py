@@ -33,7 +33,7 @@ def start(name, cdp):
     # saves가 비어 있으면 앱이 사용자의 진짜 저장 폴더를 이리로 복사해 온다(저장 폴더 이사) - 자리표시를 둔다.
     marker = os.path.join(data, "saves", "_placeholder.txt")
     if not os.path.exists(marker):
-        open(marker, "w", encoding="utf-8").write("처음 쓰는 사람 시험 폴더")
+        open(marker, "w", encoding="utf-8").write("처음 사용하는 사람 시험 폴더")
     env = dict(os.environ)
     env.update(ORNEL_DATA_DIR=data, PYTHONIOENCODING="utf-8",
                WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={cdp}")
@@ -56,7 +56,7 @@ def start(name, cdp):
         if p.poll() is not None:
             print("앱이 꺼짐, 코드", p.returncode, "- 기록:", log_path)
             return
-    print("90초 안에 본창을 못 찾음 - 기록:", log_path)
+    print("90초 안에 본창을 찾지 못함 - 기록:", log_path)
 
 
 def _move_offscreen(pid):

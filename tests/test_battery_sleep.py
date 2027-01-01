@@ -60,7 +60,7 @@ def test_잠들었다_깨면_확인할_것에_남긴다(monkeypatch):
             time.sleep(0.02)
     finally:
         stop.set()
-    assert any("약 10분 동안 잠들었다가" in n for n in notes)
+    assert any("약 10분 동안 절전 모드였습니다" in n for n in notes)
     assert eng.run_issue_summary()["warnings"] == 1
 
 

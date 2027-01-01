@@ -207,7 +207,7 @@ class NaturalLanguageBuilder:
         if job.cancelled.is_set():
             raise BuilderError("cancelled", "만들기를 취소했습니다.", 409)
         if not isinstance(answer, dict):
-            raise BuilderError("bad_answer", "AI 답이 정해진 모양이 아닙니다.", 502)
+            raise BuilderError("bad_answer", "AI 답이 정해진 형식이 아닙니다.", 502)
         if answer.get("cannot_do") is True:
             raise BuilderError("cannot_do", "AI가 만들 수 없다고 답했습니다: "
                                + str(self.scrub(str(answer.get("reason") or "이유 없음")))[:500], 422)
@@ -217,7 +217,7 @@ class NaturalLanguageBuilder:
     def _request(text: Any) -> str:
         text = str(text or "").strip()
         if not text:
-            raise BuilderError("empty_request", "무엇을 하는 작업인지 적어 주세요.")
+            raise BuilderError("empty_request", "무엇을 하는 작업인지 입력해 주세요.")
         if len(text) > REQUEST_MAX:
             raise BuilderError("request_too_long", f"설명은 {REQUEST_MAX}자까지 적을 수 있습니다.")
         return text
@@ -238,7 +238,7 @@ class NaturalLanguageBuilder:
         with self._lock:
             draft = self._drafts.get(str(draft_id or ""))
             if not draft or draft["kind"] != kind or self.clock() - draft["at"] > DRAFT_TTL:
-                raise BuilderError("no_draft", "이 초안은 이미 썼거나 오래되어 없어졌습니다. 다시 만들어 주세요.", 404)
+                raise BuilderError("no_draft", "이 초안은 이미 사용했거나 오래되어 없어졌습니다. 다시 만들어 주세요.", 404)
             return draft
 
     def _drop(self, draft_id: str):
@@ -287,8 +287,8 @@ class NaturalLanguageBuilder:
             return {"status": "ok", "draft_id": draft["id"], "name": name, "script": script,
                     "steps": len(steps), "notes": self._notes(answer), "warnings": checked.get("warnings") or [],
                     "metadata": metadata, "provider": provider, "label": LABELS[provider]}
-        raise BuilderError("draft_invalid", "AI가 쓴 초안이 RUNNIVE 검사를 통과하지 못했습니다. 설명을 조금 더 "
-                           "구체적으로 적어 다시 해 보세요.", 422,
+        raise BuilderError("draft_invalid", "AI가 사용한 초안이 RUNNIVE 검사를 통과하지 못했습니다. 설명을 조금 더 "
+                           "구체적으로 입력해 다시 해 보세요.", 422,
                            details=json.loads(json.dumps(errors, ensure_ascii=False, default=str))[:10])
 
     def save_create(self, draft_id: str, name: Optional[str] = None) -> Dict[str, Any]:
@@ -320,19 +320,19 @@ class NaturalLanguageBuilder:
                 errors, previous = str(getattr(exc, "message", None) or exc), script
                 continue
             if script.strip() == source["script"].strip():
-                raise BuilderError("no_change", "AI가 바꾼 곳이 없다고 답했습니다. 고칠 내용을 더 구체적으로 적어 주세요.", 422)
+                raise BuilderError("no_change", "AI가 변경한 곳이 없다고 답했습니다. 수정할 내용을 더 구체적으로 입력해 주세요.", 422)
             diff = list(difflib.unified_diff(source["script"].splitlines(), script.splitlines(),
-                                             "지금", "고친 뒤", lineterm="", n=2))
+                                             "지금", "수정한 뒤", lineterm="", n=2))
             draft = self._keep({"kind": "edit", "provider": provider, "workflow_id": source["id"],
                                 "fingerprint": source["fingerprint"], "script": script})
             return {"status": "ok", "draft_id": draft["id"], "workflow_id": source["id"],
                     "summary": str(answer.get("summary") or "").strip()[:300], "notes": self._notes(answer),
                     # 길어도 말없이 자르지 않는다 - 잘린 뒷부분의 변경을 모른 채 적용하게 된다.
-                    "diff": "\n".join(diff[:800]) + (f"\n… 바뀐 줄이 {len(diff) - 800}줄 더 있습니다(전부 보려면 "
+                    "diff": "\n".join(diff[:800]) + (f"\n변경된 줄이 {len(diff) - 800}줄 더 있습니다(전부 보려면 "
                                                       "적용하지 말고 작업을 열어 확인하세요)" if len(diff) > 800 else ""),
                     "warnings": checked.get("warnings") or [],
                     "provider": provider, "label": LABELS[provider]}
-        raise BuilderError("draft_invalid", "AI가 고친 글이 RUNNIVE 검사를 통과하지 못했습니다: "
+        raise BuilderError("draft_invalid", "AI가 수정한 글이 RUNNIVE 검사를 통과하지 못했습니다: "
                            + str(errors)[:300], 422)
 
     def apply_edit(self, draft_id: str) -> Dict[str, Any]:

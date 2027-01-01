@@ -49,7 +49,7 @@ def test_디스크에_확실히_내려쓴다():
              if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
     assert "fsync" in calls, "저장이 fsync를 하지 않습니다 - 갑작스러운 종료에 파일을 잃습니다."
     assert "flush" in calls, "버퍼를 비우지 않고 fsync를 부르면 의미가 없습니다."
-    assert "replace" in calls or "retry_locked" in calls, "목적지에 바로 쓰면 쓰는 도중 종료에 원본이 사라집니다."
+    assert "replace" in calls or "retry_locked" in calls, "목적지에 바로 쓰면 사용하는 도중 종료에 원본이 사라집니다."
 
 
 def test_임시_파일_이름이_겹치지_않는다():
@@ -80,7 +80,7 @@ def test_저장에_실패하면_원본이_그대로_남는다():
     except Exception:
         pass
     else:
-        raise AssertionError("실패했어야 하는데 그냥 저장됐다")
+        raise AssertionError("실패했어야 하는데 저장됐다")
 
     assert io.open(path, encoding="utf-8").read() == before, \
         "저장에 실패했는데 원본이 망가졌다"

@@ -127,7 +127,7 @@ def test_401_한_번에_재시도도_한_번뿐이다():
             pass
         else:
             assert False, "실패해야 합니다"
-        assert len(server.seen) <= 2, f"요청을 {len(server.seen)}번 보냈습니다 (최대 2번)"
+        assert len(server.seen) <= 2, f"요청을 {len(server.seen)}번 전송했습니다 (최대 2번)"
     finally:
         restore()
 
@@ -152,6 +152,6 @@ def test_401이_아닌_오류는_그대로_올린다():
             assert "400" in str(exc), str(exc)
         else:
             assert False, "실패해야 합니다"
-        assert len(server.seen) == 1, f"400인데 {len(server.seen)}번 보냈습니다"
+        assert len(server.seen) == 1, f"400인데 {len(server.seen)}번 전송했습니다"
     finally:
         restore()

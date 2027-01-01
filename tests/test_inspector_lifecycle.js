@@ -38,13 +38,13 @@ check(watcher.includes('if (this._inspectorCloseWatcher) return;'),
 const starter = source.slice(source.indexOf('startInspector() {'),
                              source.indexOf('stopInspector() {'));
 check(starter.includes('this.stopInspector()'),
-    'startInspector가 이전 타이머를 끄지 않습니다 - 두 번 열면 두 개가 돕니다.');
+    'startInspector가 이전 타이머를 끄지 않습니다 - 두 번 열면 두 개가 실행됩니다.');
 
 // ESC로 닫는 공용 경로는 display만 바꾼다는 사실을 못 박아둔다. 이게 바뀌면
 // 위 감시자가 필요 없어질 수도 있지만, 그때까지는 이 전제가 유지되어야 한다.
 const closeGuardStart = source.indexOf('async function closeModalWithGuard(');
 const closeGuard = source.slice(closeGuardStart, source.indexOf('\n}', closeGuardStart));
 check(closeGuardStart >= 0 && closeGuard.includes("modal.style.display = 'none'"),
-    'ESC 닫기 경로가 바뀌었습니다 - 탐색기 정리 방식을 다시 확인하세요.');
+    'ESC 닫기 경로가 변경됐습니다 - 탐색기 정리 방식을 다시 확인하세요.');
 
 console.log('inspector lifecycle tests passed');

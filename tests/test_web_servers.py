@@ -88,7 +88,7 @@ def test_켜다가_꺼지면_실패와_기록을_보여준다():
 def test_이미_떠_있는_서버는_또_켜지도_끄지도_않는다():
     m = _manager()
     popped = []
-    m._popen = lambda *a, **k: popped.append(a) or pytest.fail("이미 떠 있는데 또 켰습니다")
+    m._popen = lambda *a, **k: popped.append(a) or pytest.fail("이미 열려 있는데 또 켰습니다")
     m._url_ok = lambda url: True
     s = m.save({"name": "남의 서버", "url": "http://127.0.0.1:5555", "command": "npm run dev"})
     assert m.start(s["id"])["state"] == "running"
@@ -135,7 +135,7 @@ def test_목록_고치기와_켜기는_Ornel_화면에서만(monkeypatch):
     monkeypatch.setattr(server, "web_servers", _manager())
     body = server.WebServerSaveRequest(name="x", url="http://localhost:1", command="calc")
     blocked = server.web_servers_save(body, _Req())
-    assert blocked.status_code == 403, "AI·명령줄이 목록에 명령을 넣을 수 있습니다"
+    assert blocked.status_code == 403, "AI·명령줄이 목록에 명령을 추가할 수 있습니다"
     ok = server.web_servers_save(body, _Req(next(iter(server.LOCAL_ORIGINS))))
     assert ok["status"] == "ok"
     sid = ok["server"]["id"]

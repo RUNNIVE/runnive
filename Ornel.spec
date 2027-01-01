@@ -119,10 +119,24 @@ datas = [
 ]
 datas += playwright_datas
 
+# Only a tested worker is distributed. Never collect the fixture or search PATH.
+import hashlib
+video_binaries = []
+for variant in (('Release', '') if globals().get('SPECPATH') else ()):
+    folder = os.path.join(SPECPATH, 'build', 'recording_video', variant)
+    worker = os.path.join(folder, 'ornel_record_video.exe')
+    stamp = os.path.join(folder, 'validated.sha256')
+    if os.path.isfile(stamp) and os.path.isfile(worker):
+        with open(worker, 'rb') as exe, open(stamp, encoding='ascii') as evidence:
+            if hashlib.sha256(exe.read()).hexdigest() == evidence.read().strip():
+                video_binaries.append((worker, 'recording_video'))
+                datas.append((stamp, 'recording_video'))
+                break
+
 a = Analysis(
     ['main_app.py'],
     pathex=[],
-    binaries=playwright_binaries,
+    binaries=playwright_binaries + video_binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],

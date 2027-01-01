@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """3차 점검의 신뢰 경계 고치기.
 
-  - 그림을 읽는 모든 곳(조건 images, 찾아 클릭 image)이 그림 폴더 밖·\\\\서버 경로를 거절한다(존재 확인도 하기 전에).
+  - 그림을 읽는 모든 곳(조건 images, 화면 인식 클릭 image)이 그림 폴더 밖·\\\\서버 경로를 거절한다(존재 확인도 하기 전에).
   - 웹 '스크립트 실행'의 `${변수}`는 그 자리에 맞는 JS 글자로 들어간다(코드가 되지 않는다).
   - 이 PC 이름이 아닌 Host로 온 요청은 거절한다(DNS 리바인딩).
   - 알림 설정 조회는 웹훅 주소·봇 토큰을 돌려주지 않고, 비워 두고 저장하면 저장된 값을 그대로 둔다.
@@ -31,7 +31,7 @@ def test_찾아_클릭도_그림_폴더_밖은_읽지_않는다(tmp_path, monkey
     monkeypatch.setattr(script_format.os.path, "exists", exists)
     for line in (f'condition "c" image threshold=0.8 images ["{name}"]',
                  f'cycle "c":\n    find_click "x" image ["{name}"]'):
-        with pytest.raises(script_format.ScriptParseError, match="그림 폴더 안"):
+        with pytest.raises(script_format.ScriptParseError, match="이미지 폴더 안"):
             script_format.parse_script(f"version 2\n{line}\n", assets_dir=str(assets))
 
 
@@ -51,7 +51,7 @@ def test_그림_폴더_안은_그대로_읽는다(tmp_path):
     ("x = `${v}`;", "`+${y}+`", "x = `\\`+\\${y}+\\``;"),
     ("x = ${v};", "1;alert(1)", 'x = "1;alert(1)";'),
     ("x = ${v} * 2;", "12.5", "x = 12.5 * 2;"),
-    ("s = 'it\\'s ${v}';", "줄\n바꿈", "s = 'it\\'s 줄\\n바꿈';"),
+    ("s = 'it\\'s ${v}';", "줄\n변경함", "s = 'it\\'s 줄\\n변경함';"),
 ])
 def test_웹_스크립트의_값은_코드가_되지_않는다(script, value, expected):
     eng = MacroEngine()
@@ -99,8 +99,8 @@ def test_알림_설정은_비밀을_돌려주지_않고_비우면_그대로_둔�
         discord={"enabled": True, "webhook_url": url},
         telegram={"enabled": True, "bot_token": "123456:SECRET-TOKEN", "chat_id": "5"}), req)
     shown = srv.get_notify_config()
-    assert shown["discord"]["webhook_url"] == "" and shown["discord"]["webhook_set"] and shown["discord"]["webhook_hint"] == "…ijkl"
-    assert shown["telegram"]["bot_token"] == "" and shown["telegram"]["bot_token_hint"] == "…OKEN"
+    assert shown["discord"]["webhook_url"] == "" and shown["discord"]["webhook_set"] and shown["discord"]["webhook_hint"] == "●●●●ijkl"
+    assert shown["telegram"]["bot_token"] == "" and shown["telegram"]["bot_token_hint"] == "●●●●OKEN"
     assert "SECRET" not in json.dumps(shown) and "abcdefgh" not in json.dumps(shown)
     # 화면은 비워 둔 비밀 칸을 보내지 않는다 - 저장된 값이 남는다
     srv.set_notify_config(srv.NotifyConfigRequest(discord={"enabled": True}, telegram={"enabled": True, "chat_id": "5"}), req)
@@ -134,3 +134,22 @@ def test_하는_일이_있는_조회는_앱_화면_표식이_있어야_한다(na
     bare = Request({"type": "http", "method": "GET", "path": "/", "headers": []})
     res = getattr(srv, name)(request=bare)
     assert getattr(res, "status_code", 200) == 403
+
+
+@pytest.mark.parametrize("script, expected", [
+    ("// don't\nx = ${v};", "// don't\nx = \"1;alert(1)*/\";"),
+    ("/* it's */ x = ${v};", "/* it's */ x = \"1;alert(1)*/\";"),
+    ("/* ${v} */ x = 1;", "/* 1;alert(1)* / */ x = 1;"),
+    ("s.replace(/'/g, ''); x = ${v};", "s.replace(/'/g, ''); x = \"1;alert(1)*/\";"),
+    ("a = 4 / 2; b = '${v}' / 3;", "a = 4 / 2; b = '1;alert(1)*/' / 3;"),
+])
+def test_주석과_정규식_속_따옴표에_속지_않는다(script, expected):
+    eng = MacroEngine()
+    eng.variables["v"] = "1;alert(1)*/"
+    assert eng._expand_js(script) == expected
+
+
+def test_주석에_넣은_값이_줄을_바꿔_빠져나오지_않는다():
+    eng = MacroEngine()
+    eng.variables["v"] = "a\nalert(1)"
+    assert eng._expand_js("// ${v}\nx = 1;") == "// a alert(1)\nx = 1;"

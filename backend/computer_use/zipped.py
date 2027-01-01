@@ -75,7 +75,7 @@ class ZippedReader:
 
     def readline(self, limit: int = -1) -> bytes:
         if self._back:
-            raise OSError("도로 넣은 내용이 있을 때는 줄 단위로 읽지 않습니다")
+            raise OSError("도로 추가한 내용이 있을 때는 줄 단위로 읽지 않습니다")
         out = self._guard(self._file.readline, limit)
         self._pos += len(out)
         return out

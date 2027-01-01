@@ -133,10 +133,10 @@
         }
         const gone = action.retry_expect === 'disappear';
         const onFail = action.retry_on_fail || 'continue';
-        const tail = { stop: '매크로 정지', break_cycle: '지금 사이클 빠져나가기' }[onFail] || '그대로 계속';
+        const tail = { stop: '매크로 정지', break_cycle: '이 사이클 중단' }[onFail] || '그대로 계속';
         const name = d.conditionDisplayName(cond, ci);
         return {
-            text: `실행 뒤 ‘${name}’이(가) ${gone ? '사라지는지' : '나타나는지'} ${d._fmtSeconds(tSec)} 확인 · 아니면 최대 ${max}번 다시 실행 → 끝내 안 되면 ${tail}`,
+            text: `실행 뒤 ‘${name}’이(가) ${gone ? '사라지는지' : '나타나는지'} ${d._fmtSeconds(tSec)} 확인 · 아니면 최대 ${max}번 다시 실행 → 마지막까지 실패하면 ${tail}`,
             issue: '', onFail,
         };
     }
@@ -171,7 +171,7 @@
     function stepRow(step, rawIndex, ci, s, d) {
         const base = { rawIndex, cycleIndex: ci, flags: {}, links: [], issues: [], line2: '', line3: '' };
         if (typeof step === 'string') {
-            return Object.assign(base, { kind: 'problem', title: '옛 형식 액션', issues: ['옛 형식(글자만 있는) 액션이라 실행할 때 건너뜁니다'] });
+            return Object.assign(base, { kind: 'problem', title: '이전 형식 액션', issues: ['이전 형식(텍스트만 있는) 액션이라 실행할 때 건너뜁니다'] });
         }
         if (!step || typeof step !== 'object') {
             return Object.assign(base, { kind: 'problem', title: '알 수 없는 액션', issues: ['알 수 없는 액션이라 실행할 때 건너뜁니다'] });
@@ -182,7 +182,8 @@
             const row = Object.assign(base, { kind: 'wait', cond, condIndex, off, issues: off ? [] : issues,
                 line2: d.triggerBehaviorText(step, 'cycle', s) });
             directiveFlags(step.after_trigger || 'resume', row.flags);
-            const hasMiss = Number(step.timeout || 0) > 0 || cond?.cond_type === 'agent';
+            row.once = !!step.check_once && cond?.cond_type !== 'agent';      // 🔀 조건 분기는 기다리지 않는다(AI 판단만 엔진이 기다린다)
+            const hasMiss = row.once || Number(step.timeout || 0) > 0 || cond?.cond_type === 'agent';
             if (hasMiss) directiveFlags(step.not_detected_action || 'skip', row.flags);
             if (step.after_trigger === 'sequence') row.links.push(...taskLinks(step.sequence_tasks, s).map(l => Object.assign(l, { when: '감지되면' })));
             if (hasMiss && step.not_detected_action === 'sequence') {
@@ -200,13 +201,13 @@
         if (step.action_id) {
             const action = (s.actions || {})[step.action_id];
             if (!action) {
-                return Object.assign(base, { kind: 'problem', title: '없는 액션', issues: ['가리키는 액션이 없어(지워짐) 실행할 때 건너뜁니다'] });
+                return Object.assign(base, { kind: 'problem', title: '없는 액션', issues: ['가리키는 액션이 없어(삭제됨) 실행할 때 건너뜁니다'] });
             }
             const { typeLabel, details } = d.describeAction(action);
             // '반복: 1회'(= 한 번, 기본)는 줄마다 붙어 소음이었다 - 한 번이 아닐 때만 적는다(2026-11-17 처음 쓰는 사람 시험 7차 #12).
             const timing = d.cycleStepTimingText(step).replace(' | 반복: 1회', '').replace(/^ \| /, '').replace(/ \| /g, ' · ');
             const row = Object.assign(base, { kind: 'action', off, title: action.name || typeLabel, actionId: step.action_id,
-                line2: [typeLabel !== (action.name || typeLabel) ? typeLabel : '', details, timing].filter(Boolean).join(' · ') });
+                line2: [typeLabel !== (action.name || typeLabel) ? typeLabel : '', details, timing, off || !d.actionTimeText ? '' : d.actionTimeText('step', step, s)].filter(Boolean).join(' · ') });
             const retry = off ? null : retryInfo(action, s, d);
             if (retry) {
                 if (retry.issue) row.issues.push(retry.issue);
@@ -236,11 +237,11 @@
         const stops = n(r => r.flags.stop);
         const restarts = n(r => r.flags.restart);
         const breaks = n(r => r.flags.breaks);
-        if (waits) parts.push(`기다림 ${waits}`);
+        if (waits) parts.push(`대기 ${waits}`);
         if (retries) parts.push(`다시 시도 ${retries}`);
         if (stops) parts.push(`정지 가능 ${stops}`);
         if (restarts) parts.push(`처음으로 ${restarts}`);
-        if (breaks) parts.push(`빠져나감 ${breaks}`);
+        if (breaks) parts.push(`중단함 ${breaks}`);
         if (steps.skipped.length) parts.push(`실행 안 됨 ${steps.skipped.length}`);
         return parts.join(' · ');
     }
@@ -298,6 +299,7 @@
                     const loop = d.describeCycleContents(cyc).loopLabel;
                     row.cycleLoop = loop && loop !== '1회 실행' ? loop : '';
                     row.steps = stepsOf(ci);
+                    row.time = d.actionTimeText ? d.actionTimeText('item', item, s) : '';
                 }
                 flow.push(row);
                 return;
@@ -347,7 +349,7 @@
         const allStepRows = [];
         flow.forEach(r => { if (r.steps && r.repeatOf === null) allStepRows.push(...r.steps.rows); });
         const totalSteps = flow.reduce((n, r) => n + (r.steps && r.repeatOf === null ? r.steps.rows.length : 0), 0);
-        const waitCount = flow.filter(r => r.kind === 'wait').length + allStepRows.filter(st => st.kind === 'wait').length;
+        const waitCount = flow.filter(r => r.kind === 'wait').length + allStepRows.filter(st => st.kind === 'wait' && !st.off && !st.once).length;
         const exitsOf = f => f.stop || f.restart || f.breaks;
         const exitCount = flow.filter(r => r.kind === 'wait' && exitsOf(r.flags)).length + allStepRows.filter(st => exitsOf(st.flags)).length;
         return {
@@ -362,7 +364,7 @@
         if (flags.retry) out.push('<span class="rm-flag rm-flag-retry">↺ 다시 시도</span>');
         if (flags.stop) out.push('<span class="rm-flag rm-flag-stop">⏹ 정지 가능</span>');
         if (flags.restart) out.push('<span class="rm-flag rm-flag-restart">↻ 처음으로</span>');
-        if (flags.breaks) out.push('<span class="rm-flag rm-flag-break">⤴ 사이클 빠져나감</span>');
+        if (flags.breaks) out.push('<span class="rm-flag rm-flag-break">⤴ 사이클 중단함</span>');
         return out.join('');
     }
 
@@ -390,7 +392,7 @@
         if (row.issues.length) cls.push('has-issue');
         let chip = '', title = '';
         if (row.kind === 'wait') {
-            chip = '<span class="trig-chip">⏸ 기다림</span>';
+            chip = '<span class="trig-chip">⏸ 대기</span>';
             title = d.triggerConditionHtml(row.cond, row.condIndex);
         } else if (row.kind === 'variable') {
             chip = '<span class="rm-chip">변수</span>';
@@ -402,7 +404,7 @@
         }
         const off = row.off ? '<span class="step-off-badge">꺼짐</span>' : '';
         const note = row.note ? `<div class="rm-line2">${esc(row.note)}</div>` : '';
-        const search = `${row.title || ''} ${row.cond ? `${row.cond.name || ''} ${(d.conditionTypeMeta()[row.cond.cond_type] || {}).label || ''}` : ''} ${row.line2} ${row.line3} ${row.kind === 'wait' ? '기다림 트리거' : ''}`.toLowerCase();
+        const search = `${row.title || ''} ${row.cond ? `${row.cond.name || ''} ${(d.conditionTypeMeta()[row.cond.cond_type] || {}).label || ''}` : ''} ${row.line2} ${row.line3} ${row.kind === 'wait' ? '대기 트리거' : ''}`.toLowerCase();
         const exec = instance && row.executed ? ` data-exec="${row.execIndex}" data-pos="${row.position}"` : '';
         return `<li class="${cls.join(' ')}" id="${id}" data-search="${esc(search)}"${exec}>
             <div class="rm-row">
@@ -424,7 +426,7 @@
         const rows = steps.rows.map(r => stepHtml(r, d, anchorBase, instance)).join('');
         const skipped = steps.skipped.length
             ? `<li class="rm-steps-note">실행되지 않는 액션</li>${steps.skipped.map(r => stepHtml(r, d, anchorBase, false)).join('')}` : '';
-        const lensNote = plainCount ? `<li class="rm-lens-note">기다림·갈림길이 아닌 액션 ${plainCount}개는 숨김</li>` : '';
+        const lensNote = plainCount ? `<li class="rm-lens-note">대기·조건 분기가 아닌 액션 ${plainCount}개는 숨김</li>` : '';
         const empty = !steps.rows.length && !steps.skipped.length ? '<li class="rm-steps-note">액션이 없습니다</li>' : '';
         return `${order}${rows}${lensNote}${skipped}${empty}`;
     }
@@ -435,13 +437,13 @@
         const cls = ['rm-item', 'rm-item-cycle'];
         if (r.issues.length) cls.push('has-issue');
         const name = r.info.name;
-        const line2 = [r.info.issues[0] || r.info.summary, r.cycleLoop ? `사이클 설정: ${r.cycleLoop}` : ''].filter(Boolean).join(' · ');
+        const line2 = [r.info.issues[0] || r.info.summary, r.cycleLoop ? `사이클 설정: ${r.cycleLoop}` : '', r.info.issues.length || !r.time ? '' : r.time].filter(Boolean).join(' · ');
         let line3 = '';
         let body = '';
         if (r.steps) {
             const others = (r.occurrences || []).filter(o => o !== r.ordinal);
             if (r.repeatOf !== null) {
-                line3 = `${r.repeatOf}번 항목과 같은 사이클입니다 — 이 자리의 반복·대기는 위 줄대로 따로 적용됩니다`;
+                line3 = `${r.repeatOf}번 항목과 같은 사이클입니다 — 이 위치의 반복·대기는 위 줄대로 따로 적용됩니다`;
             } else {
                 line3 = cycleSummary(r.steps) + (others.length ? ` · 같은 사이클이 ${others.join('·')}번에도 있음` : '');
             }
@@ -474,7 +476,7 @@
         const id = `rm-flow-${r.index}`;
         const cls = ['rm-item', 'rm-item-wait'];
         if (r.issues.length) cls.push('has-issue');
-        const search = `트리거 대기 기다림 ${r.cond ? `${r.cond.name || ''} ${(d.conditionTypeMeta()[r.cond.cond_type] || {}).label || ''}` : '없는 조건'} ${r.line2}`.toLowerCase();
+        const search = `대기 트리거 ${r.cond ? `${r.cond.name || ''} ${(d.conditionTypeMeta()[r.cond.cond_type] || {}).label || ''}` : '없는 조건'} ${r.line2}`.toLowerCase();
         return `<li class="${cls.join(' ')}" id="${id}" data-index="${r.index}" data-search="${esc(search)}">
             <div class="rm-row rm-head-row">
                 <span class="rm-toggle-spacer"></span>
@@ -535,7 +537,7 @@
             : r.kind === 'wait' ? waitItemHtml(r, d) : unknownItemHtml(r))).join('');
         const c = model.counts;
         const stats = [
-            ['실행 순서', `${c.flow}개`], ['기다리는 곳', `${c.waits}`], ['멈추거나 빠져나가는 곳', `${c.exits}`], ['백그라운드 감시', `${c.watches}`],
+            ['실행 순서', `${c.flow}개`], ['대기하는 위치', `${c.waits}`], ['정지하거나 중단하는 위치', `${c.exits}`], ['백그라운드 감시', `${c.watches}`],
         ].map(([k, v]) => `<span class="rm-stat"><span class="rm-stat-k">${k}</span> <b>${v}</b></span>`).join('');
         const problems = model.problems.map((p, i) => `<li class="rm-problem${i >= 5 ? ' is-extra' : ''}">
             <button type="button" class="rm-problem-jump" data-rm-act="jump" data-anchor="${esc(p.anchor)}"><span class="rm-problem-where">${esc(p.where)}</span>${esc(p.text)}</button></li>`).join('');
@@ -544,7 +546,7 @@
             repeatProblem: !!model.repeat.problem,
             stats,
             flow: flow || `<li class="gx-empty"><h4 class="gx-empty-title">실행 순서가 비어 있습니다</h4>
-                <p class="gx-empty-desc">전체 실행 관리에서 사이클이나 대기 트리거를 추가하면 여기에 순서대로 나옵니다.</p>
+                <p class="gx-empty-desc">전체 실행 관리에서 사이클이나 대기 트리거를 추가하면 여기에 순서대로 표시됩니다.</p>
                 <div class="gx-empty-actions"><button type="button" class="btn btn-secondary btn-sm" data-rm-act="open-global-tab">전체 실행 관리로</button></div></li>`,
             watches: model.watches.map(w => watchHtml(w, d)).join('') || '<li class="rm-none">백그라운드 감시가 없습니다.</li>',
             outside: model.outside.map(o => outsideHtml(o, d, expanded(`out:${o.cycleIndex}`, o))).join(''),

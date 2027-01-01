@@ -22,5 +22,5 @@ def test_지금_맞는_창은_글을_보내지_않고_개수와_제목만(monkey
                         [{"hwnd": 1, "title": "Claude", "process_name": "claude.exe", "pid": 9}])
     res = server.match_prompt_schedule_window(window_title="Claude", process_name="")
     assert res == {"status": "ok", "count": 1, "windows": [{"title": "Claude", "process_name": "claude.exe"}]}
-    assert calls[0][2] is not None, "Ornel 자신은 빼고 찾는다(보내기와 같게)"
+    assert calls[0][2] is not None, "Ornel 자신은 제외하고 찾는다(전송과 같게)"
     assert server.match_prompt_schedule_window(window_title="  ")["count"] == 0

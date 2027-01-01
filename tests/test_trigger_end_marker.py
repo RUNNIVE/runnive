@@ -24,15 +24,15 @@ def test_서버가_트리거를_만들_때_짝_표시도_같이_넣는다():
     with open("backend/server.py", encoding="utf-8") as handle:
         source = handle.read()
     producers = [m.start() for m in re.finditer(r'"type": "trigger"[,\s]', source)]
-    assert len(producers) >= 2, f"트리거 생성 지점을 못 찾았습니다: {len(producers)}곳"
+    assert len(producers) >= 2, f"트리거 생성 지점을 찾지 못했습니다: {len(producers)}곳"
     for start in producers:
         window = source[start:start + 700]
         window = "\n".join(l for l in window.splitlines()
                            if not l.strip().startswith("#"))   # 주석에 걸리지 않게
         assert '"type": "trigger_end"' in window, (
-            "트리거를 만들면서 짝 표시를 안 넣는 곳이 있습니다 "
+            "트리거를 만들면서 짝 표시를 추가하지 않는 곳이 있습니다 "
             f"(server.py {source[:start].count(chr(10)) + 1}행 근처) — "
-            "블록 모드가 뒤따르는 액션을 전부 이 트리거 안에 넣어 그립니다.")
+            "블록 모드가 뒤따르는 액션을 전부 이 트리거 안에 추가해 그립니다.")
 
 
 def test_블록모드는_짝없는_트리거를_몸통없음으로_본다():
@@ -46,7 +46,7 @@ def test_블록모드는_짝없는_트리거를_몸통없음으로_본다():
     window = source[start:start + 900]
     code = "\n".join(l for l in window.splitlines() if not l.strip().startswith("//"))
     assert "if (depth > 0) j = i;" in code, (
-        "짝을 못 찾았을 때의 처리가 없습니다 — j가 끝까지 가서 뒤의 모든 스텝이 "
+        "짝을 찾지 못했을 때의 처리가 없습니다 — j가 끝까지 가서 뒤의 모든 스텝이 "
         "트리거 몸통으로 빨려 들어갑니다.")
 
 
@@ -61,7 +61,7 @@ def test_엔진은_짝_표시를_실행에서_건너뛴다():
 
 
 def test_대상_없는_찾아클릭은_만들지_않는다():
-    """대상 없는 "찾아 클릭"은 쓸모가 없을 뿐 아니라 **내보냈다 다시 읽을 수도 없다**:
+    """대상 없는 "화면 인식 클릭"은 쓸모가 없을 뿐 아니라 **내보냈다 다시 읽을 수도 없다**:
     .ams 파서가 "찾을 이미지 파일 이름이 필요합니다"로 거절해 그 매크로 파일 전체가
     안 열린다. 서버는 has_target을 이미 계산해 트리거를 건너뛰면서도 액션은 그대로
     만들고 있었다 - 대상이 없다는 것을 알면서 만든 셈이다."""
@@ -71,4 +71,4 @@ def test_대상_없는_찾아클릭은_만들지_않는다():
     window = source[start:start + 900]
     code = "\n".join(l for l in window.splitlines() if not l.strip().startswith("#"))
     assert "has_target" in code and "if not has_target" in code, \
-        "대상 없는 찾아 클릭을 그대로 만듭니다 (그 매크로는 .ams로 내보내면 다시 못 엽니다)."
+        "대상 없는 화면 인식 클릭을 그대로 만듭니다 (그 매크로는 .ams로 내보내면 다시 못 엽니다)."

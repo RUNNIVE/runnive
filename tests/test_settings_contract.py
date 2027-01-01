@@ -38,9 +38,9 @@ def test_프로그램_신호_조건의_신호_이름을_고칠_수_있다():
         signal_name="backup_done", signal_expect="any"))
 
     assert e.conditions[0]["signal_name"] == "backup_done", \
-        "신호 이름을 고쳤는데 옛 값이 그대로다"
+        "신호 이름을 수정했는데 옛 값이 그대로다"
     assert e.conditions[0]["signal_expect"] == "any", \
-        "기다릴 상태를 고쳤는데 옛 값이 그대로다"
+        "대기할 상태를 수정했는데 옛 값이 그대로다"
 
 
 def test_신호_이름의_앞뒤_공백은_만들_때와_고칠_때가_같다():

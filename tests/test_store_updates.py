@@ -71,7 +71,7 @@ def test_닫힐_때_묻지_않고_자동_저장본과_일지를_남긴다(monkey
     monkeypatch.setattr(server, "_SESSION_ENDING", server.threading.Event())
     server.prepare_for_session_end("스토어 업데이트")
     assert server.session_ending() and saved == [1]
-    assert ended == [("interrupted", "스토어 업데이트로 앱이 닫혀 멈췄습니다")]
+    assert ended == [("interrupted", "스토어 업데이트로 앱이 닫혀 정지했습니다")]
     said = []
     monkeypatch.setattr(server, "broadcast_status", said.append)
     monkeypatch.setenv("ORNEL_LAUNCH_REASON", "after-update")
@@ -84,7 +84,7 @@ def test_일지는_끝나지_못한_이유를_남긴다(tmp_path):
     from backend.run_journal import RunJournal
     journal = RunJournal(str(tmp_path))
     journal.begin("정산")
-    entry = journal.end("interrupted", why="스토어 업데이트로 앱이 닫혀 멈췄습니다")
+    entry = journal.end("interrupted", why="스토어 업데이트로 앱이 닫혀 정지했습니다")
     assert entry["why"].startswith("스토어 업데이트")
 
 

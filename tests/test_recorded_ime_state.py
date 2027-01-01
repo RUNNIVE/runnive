@@ -61,13 +61,21 @@ def test_한국어_자판이_아니면_적지_않는다(monkeypatch):
     assert "ime_hangul" not in action
 
 
-def _player(monkeypatch, current, can_set=True):
-    engine = MacroEngine()
+def _player(monkeypatch, current, can_set=True, key_works=True):
+    engine, now = MacroEngine(), [current]
+    engine.is_running, engine.IME_SWITCH_WAIT = True, 0.03
+    engine.taps = []
+
+    def tap():
+        engine.taps.append(now[0])
+        if key_works and now[0] is not None:
+            now[0] = not now[0]
+    monkeypatch.setattr(window_utils, "tap_hangul_key", tap)
     notes, sets = [], []
     engine.update_status = notes.append
     engine._log_and_notify = lambda message, *a, **k: notes.append(message)
     monkeypatch.setattr(window_utils, "foreground_window", lambda: 77)
-    monkeypatch.setattr(window_utils, "ime_hangul", lambda hwnd=None: current)
+    monkeypatch.setattr(window_utils, "ime_hangul", lambda hwnd=None: now[0])
     monkeypatch.setattr(window_utils, "set_ime_hangul", lambda hwnd, value: sets.append((hwnd, value)) or can_set)
     return engine, notes, sets
 
@@ -75,7 +83,7 @@ def _player(monkeypatch, current, can_set=True):
 def test_다르면_녹화할_때처럼_맞춘다(monkeypatch):
     engine, notes, sets = _player(monkeypatch, current=True)
     engine._match_recorded_ime({"type": "record", "ime_hangul": False})
-    assert sets == [(77, False)]
+    assert (engine.taps, sets) == ([True], [])        # 명령은 새 창에서 말로만 바뀐다 - 한/영 키로 바꾼다
     assert any("'영문'으로 맞췄습니다" in str(n) for n in notes), notes
 
 
@@ -86,7 +94,26 @@ def test_모르면_건드리지_않는다(monkeypatch):
         if recorded is not None:
             action["ime_hangul"] = recorded
         engine._match_recorded_ime(action)
-        assert sets == [], (current, recorded)
+        assert sets == [] and not engine.taps, (current, recorded)
+
+
+def test_한영_키가_듣지_않으면_명령으로_바꾼다(monkeypatch):
+    engine, notes, sets = _player(monkeypatch, current=True, key_works=False)
+    engine._match_recorded_ime({"type": "record", "ime_hangul": False})
+    assert (len(engine.taps), sets) == (2, [(77, False)])     # 두 번 - 늦게 들은 키가 있어도 제자리다
+
+
+def test_멈춘_뒤에는_한영_키를_누르지_않는다(monkeypatch):
+    engine, _notes, sets = _player(monkeypatch, current=True)
+    engine.is_running = False
+    with pytest.raises(macro_core.MacroTriggerException):
+        engine._match_recorded_ime({"type": "record", "ime_hangul": False})
+    assert not engine.taps and not sets
+
+
+def test_한영을_바꾸는_자리는_한_곳뿐이다():
+    source = open(macro_core.__file__, encoding="utf-8").read()
+    assert source.count("window_utils.set_ime_hangul(") == 2      # _switch_ime와, 이미 맞을 때 한 번 더 맞추는 자리
 
 
 def test_같다고_읽혀도_알리지_않고_한_번_더_맞춘다(monkeypatch):
@@ -98,7 +125,7 @@ def test_같다고_읽혀도_알리지_않고_한_번_더_맞춘다(monkeypatch)
 
 
 def test_못_맞추면_알린다(monkeypatch):
-    engine, notes, _sets = _player(monkeypatch, current=False, can_set=False)
+    engine, notes, _sets = _player(monkeypatch, current=False, can_set=False, key_works=False)
     engine._match_recorded_ime({"type": "record", "ime_hangul": True})
     assert any("맞추지 못했습니다" in str(n) for n in notes), notes
 

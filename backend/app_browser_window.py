@@ -60,7 +60,7 @@ def _clear_browsing_data(window, kinds=None):
         from Microsoft.Web.WebView2.Core import CoreWebView2BrowsingDataKinds as Kinds
         selected = Kinds.AllSite | Kinds.ServiceWorkers
     elif kinds is not None:
-        raise ValueError(f"알 수 없는 지우기 범위: {kinds}")
+        raise ValueError(f"알 수 없는 삭제 범위: {kinds}")
 
     def start():
         profile = form.browser.webview.CoreWebView2.Profile
@@ -68,7 +68,7 @@ def _clear_browsing_data(window, kinds=None):
 
     form.Invoke(Func[Type](start))   # WebView2는 화면 스레드에서만 부를 수 있다
     if not box["task"].Wait(60000):
-        raise TimeoutError("브라우저 데이터 지우기가 60초 안에 끝나지 않았습니다.")
+        raise TimeoutError("브라우저 데이터 삭제가 60초 안에 끝나지 않았습니다.")
 
 
 # 🌐 이 창이 갈 수 있는 곳(2026-12-01 보안 검토). 조종 통로(디버깅 포트)에는 잠금이 없어 같은 PC의 다른 Windows 계정
@@ -132,7 +132,7 @@ def _serve_commands(window):
             elif command.get("cmd") == "allow-file":
                 uri = str(command.get("uri") or "")
                 if not uri.lower().startswith("file:"):
-                    raise ValueError("file: 주소만 허락할 수 있습니다.")
+                    raise ValueError("file: 주소만 허용할 수 있습니다.")
                 _ALLOWED_FILE_URIS.add(uri.casefold())
                 reply["ok"] = True
             else:

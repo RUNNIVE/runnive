@@ -151,14 +151,16 @@ class RecoveryRecipeStore:
         for key, _ in 순서[self.MAX_RECIPES:]:
             recipes.pop(key, None)
 
-    def find(self, failure_signature: str, workflow_id: str = "", limit: int = 5):
+    def find(self, failure_signature: str, workflow_id: str = "", limit: int = 5, legacy=()):
+        """legacy: 같은 실패의 예전 방식 지문들 - 그 지문으로 저장해 둔 복구 방법도 함께 찾는다."""
         signature = str(failure_signature or "").strip()
+        wanted = {signature, *(str(item) for item in legacy if item)}
         workflow_key = str(workflow_id or "").strip().casefold()
         with self._lock:
             recipes = list(self._load_unlocked().values())
         matches = [
             recipe for recipe in recipes
-            if recipe.get("failure_signature") == signature
+            if recipe.get("failure_signature") in wanted
             and (
                 not workflow_key
                 or str(recipe.get("workflow_id") or "").strip().casefold()

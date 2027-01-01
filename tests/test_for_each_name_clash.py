@@ -38,22 +38,22 @@ def _겹침안내(cycle, 변수=None):
 def test_항목이_목록을_덮어쓰면_알린다():
     안내 = _겹침안내({"name": "파일처리", "for_each_var": "목록",
                   "for_each_item_var": "목록"})
-    assert 안내, "조용히 넘어갔습니다"
-    assert "두 번째로 돌 때" in 안내[0], "왜 문제인지 안 알려줍니다: %s" % 안내[0]
+    assert 안내, "알림 없이 넘어갔습니다"
+    assert "두 번째로 실행할 때" in 안내[0], "왜 문제인지 안 알려줍니다: %s" % 안내[0]
     assert "파일처리" in 안내[0], "어느 사이클인지 안 알려줍니다: %s" % 안내[0]
 
 
 def test_번호가_항목을_덮어쓰면_알린다():
     안내 = _겹침안내({"name": "c", "for_each_var": "목록",
                   "for_each_item_var": "같은것", "for_each_index_var": "같은것"})
-    assert 안내, "조용히 넘어갔습니다"
+    assert 안내, "알림 없이 넘어갔습니다"
     assert "숫자만" in 안내[0], 안내[0]
 
 
 def test_번호가_목록을_덮어쓰면_알린다():
     안내 = _겹침안내({"name": "c", "for_each_var": "목록",
                   "for_each_index_var": "목록"})
-    assert 안내, "조용히 넘어갔습니다"
+    assert 안내, "알림 없이 넘어갔습니다"
 
 
 def test_기본_이름끼리도_본다():

@@ -56,14 +56,14 @@ def test_값을_넣는_모든_곳이_표시를_남긴다():
         if "_mark_variable_changed" not in 근처:
             빠진곳.append("%d행 (%s): %s" % (i + 1, 함수, 본문[:60]))
     assert not 빠진곳, (
-        "변수를 바꾸고 '움직였다' 표시를 안 남기는 곳이 있습니다. 그 길로만 움직이는 "
-        "매크로는 멈춘 것으로 보여 헛알람이 나갑니다:\n  " + "\n  ".join(빠진곳))
+        "변수를 변경하고 '움직였다' 표시를 안 남기는 곳이 있습니다. 그 길로만 움직이는 "
+        "매크로는 정지한 것으로 보여 헛알람이 나갑니다:\n  " + "\n  ".join(빠진곳))
 
 
 def test_길이_여러_개라는_전제():
     """한두 곳이면 손으로 지켜도 되지만, 열 곳이 넘으면 반드시 하나가 뒤처진다."""
     assert len(_쓰는_곳들()) >= 10, (
-        "변수를 바꾸는 곳이 %d군데뿐입니다 - 이 시험의 전제가 바뀌었다면 다시 보세요"
+        "변수를 변경하는 곳이 %d군데뿐입니다 - 이 시험의 전제가 변경됐다면 다시 보세요"
         % len(_쓰는_곳들()))
 
 
@@ -78,7 +78,7 @@ def test_되돌리기는_움직임으로_안_센다():
     e._restore_dry_run_variables()
     assert e.variables["진행"] == 5.0, e.variables
     assert "진행" not in e._var_last_changed, (
-        "되돌리기를 '움직였다'로 셌습니다: %s" % e._var_last_changed)
+        "실행 취소를 '움직였다'로 셌습니다: %s" % e._var_last_changed)
 
 
 # ── AI 판단이 값을 줄 때 ──────────────────────────────────────────────────────
@@ -96,7 +96,7 @@ def _판단적용(e, values):
     for name, value in (values or {}).items():
         if name not in e.variables:
             e._log_and_notify(
-                f"🤖 AI가 없는 변수 '{name}'에 값을 넣으려 했습니다 - 무시합니다",
+                f"🤖 AI가 없는 변수 '{name}'에 값을 입력하려 했습니다 - 무시합니다",
                 KeyError(name), once_key=f"agent_decision_novar:{name}")
             continue
         try:
@@ -122,7 +122,7 @@ def test_AI가_준_값은_움직임으로_센다():
     e = _엔진()
     _판단적용(e, {"단계": 3})
     assert e.variables["단계"] == 3.0
-    assert "단계" in e._var_last_changed, "AI가 바꾼 값을 움직임으로 안 셉니다"
+    assert "단계" in e._var_last_changed, "AI가 변경한 값을 움직임으로 안 셉니다"
 
 
 def test_AI가_숫자가_아닌_값을_주면_말해준다():

@@ -56,7 +56,7 @@ def test_패치가_다르면_다른_복구_방법이다():
     """되풀이를 막는다고 서로 다른 방법까지 하나로 묶으면 고칠 방법을 잃는다."""
     store, _ = _store("ornel_test_recdup2_")
     a = _save(store, patch="창을 다시 연다\n")
-    b = _save(store, patch="30초 더 기다린다\n")
+    b = _save(store, patch="30초 더 대기한다\n")
     assert a["recipe_id"] != b["recipe_id"]
     assert store.find("SIG", "wf")["count"] == 2
 
@@ -124,7 +124,7 @@ def test_읽을_수_없는_파일은_분명한_오류로_말한다():
     store = RecoveryRecipeStore(path)
     try:
         store.find("SIG")
-        raise AssertionError("깨진 파일을 그냥 넘겼다")
+        raise AssertionError("깨진 파일을 넘겼다")
     except RecoveryRecipeError as exc:
         assert exc.code == "recovery_store_read_failed", exc.code
 

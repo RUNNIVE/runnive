@@ -19,11 +19,13 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-BRIDGE_VERSION = 4          # 2: 풀린 Claude 앱 안 브라우저 대상(클릭·칸 입력)을 공통 경로로
+BRIDGE_VERSION = 7          # 2: 풀린 Claude 앱 안 브라우저 대상(클릭·칸 입력)을 공통 경로로
 #                             3: Codex 데스크톱 요소(번호로 고른 클릭·값 넣기)를 desktop_element로
-#                             4: 키 반복·누르고 있기, 스크롤·끌기의 보조키
+#                             6: 앱 안 브라우저의 주소 가기·창 크기·탭 고르기
+#                             4: 키 반복·누르고 있기, 스크롤·끌기의 보조키  5: 파일 내용·결과 상태
 
 # Claude computer-use(xdotool 이름) → Ornel 키 이름. 모르는 이름은 소문자 그대로.
 _KEY_NAMES = {
@@ -41,6 +43,14 @@ _KEY_NAMES = {
 
 # 풀린 브라우저 대상으로 공통 변환 경로에 넘기는 동작. 그 밖(키·스크롤·끌기·이동·포커스 입력)은 맥락 사건으로 막는다.
 _LIFTABLE = frozenset({"pointer.click", "text.input"})
+# 정리하거나 준비만 하는 브라우저 일 - 다시 할 필요가 없다.
+_PANE_TIDY = {"browser.close": "탭을 닫은 것이라 재생할 필요가 없습니다.",
+              "browser.preview_stop": "미리보기 서버를 끈 것이라 재생할 필요가 없습니다.",
+              "browser.new_page": "RUNNIVE 브라우저가 페이지를 스스로 엽니다.",
+              "browser.resize": "브라우저 창 크기만 변경한 것이라 재생할 필요가 없습니다.",
+              "browser.tab_select": "RUNNIVE 브라우저는 탭 하나로 재생합니다."}
+# 주소로 가기. 개발 서버 이름으로 미리보기를 켠 것(주소 없음)은 넘기지 않는다.
+_PANE_GOTO = frozenset({"browser.navigate", "browser.preview_start"})
 
 
 def _lifted(ev: dict) -> bool:
@@ -127,6 +137,9 @@ def to_conversion_ir(steps: Iterable[dict], *, provider: str, desktop: Optional[
             seq += 1
             out = {"id": ev["native_id"], "seq": seq, "description": ev.get("description"), "call": ev.get("call")}
             window = _window(ev, titles)
+            if window:
+                out["window_app"] = app_key((ev.get("window") or {}).get("app"))
+            out.update({k: True for k in ("window_lost", "maybe") if ev.get(k)})
             kind, cls = ev["kind"], ev["cls"]
             point = ev.get("point")
             target: Dict[str, Any] = {}
@@ -146,12 +159,20 @@ def to_conversion_ir(steps: Iterable[dict], *, provider: str, desktop: Optional[
                 target["ax_wanted"] = True
                 if ev.get("ax"):
                     target["desktop_element"] = dict(ev["ax"])
-            if ev.get("promote") is False and cls != "observation" and not _lifted(ev):
+            if ev.get("promote") is False and kind == "wait":
+                out.update({"class": "action", "kind": "wait.explicit", "seconds": ev.get("seconds")})
+            elif ev.get("promote") is False and kind in _PANE_GOTO and re.match(r"https?://", str(ev.get("url") or "")):
+                out.update({"class": "control", "kind": "page.setup", "api": "goto", "url": ev["url"]})
+            elif ev.get("promote") is False and kind in _PANE_TIDY:
+                out.update({"class": "control", "kind": "tidy", "reason": _PANE_TIDY[kind]})
+            elif ev.get("promote") is False and cls != "observation" and not _lifted(ev):
                 out.update({"class": "context", "kind": "browser_pane", "tool": ev.get("tool"),
                             "readonly": ev.get("readonly") is True})
             elif cls == "context":
                 out.update({"class": "context", "kind": kind, "tool": ev.get("tool"), "shell": ev.get("shell"),
-                            "command": ev.get("command"), "cwd": ev.get("cwd"), "timeout_s": ev.get("timeout_s"),
+                            "command": ev.get("command"), "cwd": ev.get("cwd"), "timeout_s": ev.get("timeout_s"), "dur_ms": ev.get("dur_ms"),
+                            "files": ev.get("files"), "background": bool(ev.get("background")), "status": ev.get("status"),
+                            "shell_guessed": bool(ev.get("shell_guessed")),
                             "readonly": bool(ev.get("readonly"))})
             elif cls == "observation":
                 out.update({"class": "observation", "kind": kind})
@@ -167,6 +188,8 @@ def to_conversion_ir(steps: Iterable[dict], *, provider: str, desktop: Optional[
                 value = {"value": text, "length": len(text)} if isinstance(text, str) else {"length": None}
                 if step["id"] in secret:
                     value["redacted"] = True
+                elif step.get("value_source") in ("user_request", "observed", "generated"):
+                    value["plain"] = True           # 검토가 어느 칸인지까지 보고 비밀이 아니라고 했다
                 if ev.get("ax_wanted"):
                     # 번호로 고른 앱 입력칸의 값 바꾸기(sky.set_value). 창과 요소 신원을 같이 넘긴다.
                     out.update({"class": "action", "kind": kind, "mode": ev.get("mode") or "replace_value",
@@ -185,13 +208,14 @@ def to_conversion_ir(steps: Iterable[dict], *, provider: str, desktop: Optional[
                             **({"target": {"window": window}} if window else {})})
             elif kind == "pointer.scroll":
                 out.update({"class": "action", "kind": kind, "direction": ev.get("direction"),
-                            "amount": ev.get("amount"), "target": target,
+                            "amount": ev.get("amount"), "unit": ev.get("unit"), "target": target,
                             **({"modifiers": ev["modifiers"]} if ev.get("modifiers") else {})})
             elif kind == "pointer.drag":
                 fid2 = _frame(frames, ev.get("point2"), window, desktop, multi_display, window_shots, page)
                 if fid2:
                     target["point_to"] = {"x": ev["point2"]["x"], "y": ev["point2"]["y"], "frame": fid2}
                 out.update({"class": "action", "kind": kind, "target": target,
+                            "path_points": len(ev["path_points"]) if len(ev.get("path_points") or []) > 2 else None,
                             **({"modifiers": ev["modifiers"]} if ev.get("modifiers") else {})})
             elif kind == "sky.activate_window" and window:
                 out.update({"class": "action", "kind": kind, "target": {"window": window}})

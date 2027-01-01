@@ -200,7 +200,7 @@ def test_agent_workflow_자연어별칭과_타입입력을_카탈로그에_기�
 
 
 def test_agent_workflow_잘못된_입력규칙을_저장전에_거부한다():
-    """직접 .ams를 만드는 경로는 간단 워크플로 컴파일러를 지나지 않는다.
+    """직접 .ams를 만드는 경로는 간단 매크로 컴파일러를 지나지 않는다.
     타입 오타·문자열 required·거짓 날짜가 저장되면 실행할 때 검사가 꺼지거나
     선택 입력이 필수로 바뀌므로, 카탈로그에 쓰기 전에 계약 자체를 거부해야 한다."""
     cases = [
@@ -376,12 +376,12 @@ def test_agent_workflow_잘못된_메타데이터는_파일을_만들기전에_�
             except WorkflowStoreError as exc:
                 assert exc.code == "invalid_metadata", (metadata, exc.code)
             assert not os.path.exists(os.path.join(folder, name + ".ams")), (
-                "실패를 반환하면서 워크플로 파일은 남김")
+                "실패를 반환하면서 매크로 파일은 남김")
 
 
 def test_agent_workflow_메타데이터_필드오타를_조용히_버리지_않는다():
     """success_conditions 같은 필드가 한 글자 틀렸을 때 무시하면 AI는 성공
-    검증을 저장했다고 믿지만 실제 워크플로는 검증 없이 완료된다."""
+    검증을 저장했다고 믿지만 실제 매크로는 검증 없이 완료된다."""
     with tempfile.TemporaryDirectory() as folder:
         store = _store(folder)
         try:
@@ -396,7 +396,7 @@ def test_agent_workflow_메타데이터_필드오타를_조용히_버리지_않�
 
 
 def test_agent_workflow_없는_성공조건은_파일을_만들기전에_거부한다():
-    """성공 조건은 파싱된 워크플로에 실제로 있어야 한다. 이 검사를 저장 뒤에
+    """성공 조건은 파싱된 매크로에 실제로 있어야 한다. 이 검사를 저장 뒤에
     하면 실패 응답과 달리 실행 가능한 파일이 생겨 다음 저장까지 방해한다."""
     with tempfile.TemporaryDirectory() as folder:
         store = _store(folder)
@@ -405,15 +405,15 @@ def test_agent_workflow_없는_성공조건은_파일을_만들기전에_거부�
                 "없는 성공조건", "원본",
                 metadata={"success_conditions": ["존재하지 않음"]},
             )
-            raise AssertionError("없는 성공 조건을 가진 워크플로가 저장됨")
+            raise AssertionError("없는 성공 조건을 가진 매크로가 저장됨")
         except WorkflowStoreError as exc:
             assert exc.code == "invalid_success_condition"
 
         assert not os.path.exists(os.path.join(folder, "없는 성공조건.ams"))
 
 
-def test_agent_workflow_카탈로그저장실패는_워크플로만_바꾸고_끝나지_않는다():
-    """워크플로와 카탈로그 중 하나만 저장되면 실패 응답 뒤의 실제 상태가 다르다.
+def test_agent_workflow_카탈로그저장실패는_매크로만_바꾸고_끝나지_않는다():
+    """매크로와 카탈로그 중 하나만 저장되면 실패 응답 뒤의 실제 상태가 다르다.
     새 파일은 없애고, 덮어쓰기는 사용자가 승인했던 원문으로 되돌려야 한다."""
     with tempfile.TemporaryDirectory() as folder:
         store = _store(folder)
@@ -423,18 +423,18 @@ def test_agent_workflow_카탈로그저장실패는_워크플로만_바꾸고_�
 
         try:
             store.create("새 작업", "새 내용", metadata={"description": "설명"})
-            raise AssertionError("카탈로그 없이 새 워크플로만 저장됨")
+            raise AssertionError("카탈로그 없이 새 매크로만 저장됨")
         except OSError as exc:
             assert "카탈로그" in str(exc)
         assert not os.path.exists(os.path.join(folder, "새 작업.ams"))
 
         try:
             store.create(
-                "기존 작업", "바뀐 내용", overwrite=True,
+                "기존 작업", "변경된 내용", overwrite=True,
                 expected_fingerprint=original["fingerprint"],
                 metadata={"description": "설명"},
             )
-            raise AssertionError("카탈로그 실패 뒤 워크플로만 바뀜")
+            raise AssertionError("카탈로그 실패 뒤 매크로만 변경됨")
         except OSError as exc:
             assert "카탈로그" in str(exc)
         assert store.get_source("기존 작업.ams")["script"] == "원본\n"
@@ -450,10 +450,10 @@ def _damage_catalog(store):
         json.dump(payload, f, ensure_ascii=False)
 
 
-def test_카탈로그_한줄이_망가져도_워크플로를_찾을_수_있다():
+def test_카탈로그_한줄이_망가져도_매크로를_찾을_수_있다():
     """**실측으로 잡은 문제.** 바깥 모양만 확인해서, 한 줄이 딕셔너리가 아니면
     find()·resolve()가 글자에 .get을 부르며 죽었다(AttributeError -> 500).
-    그 둘은 **AI가 워크플로를 찾는 유일한 길**이라, 한 줄 때문에 멀쩡한 워크플로
+    그 둘은 **AI가 매크로를 찾는 유일한 길**이라, 한 줄 때문에 멀쩡한 매크로
     전부를 못 찾게 된다. 같은 상황에서 metadata_for()는 이미 멀쩡히 동작했다."""
     with tempfile.TemporaryDirectory() as folder:
         store = _store(folder)
@@ -466,8 +466,8 @@ def test_카탈로그_한줄이_망가져도_워크플로를_찾을_수_있다()
         assert store.metadata_for("월간 보고.ams")["name"] == "월간 보고"
 
 
-def test_워크플로_저장은_디스크에_밀어_넣은_뒤_바꿔치기한다():
-    """**여기서 쓰는 것은 사용자의 매크로 파일 자체와 워크플로 카탈로그다.**
+def test_매크로_저장은_디스크에_밀어_넣은_뒤_바꿔치기한다():
+    """**여기서 쓰는 것은 사용자의 매크로 파일 자체와 매크로 카탈로그다.**
     전원이 끊겼을 때 빈 파일이 멀쩡한 매크로를 덮어쓴 채로 남으면 그 매크로는
     사라진다 - 자격증명·AI 연결 저장소와 같은 규칙이다."""
     import inspect

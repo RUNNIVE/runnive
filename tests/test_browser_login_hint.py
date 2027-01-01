@@ -24,7 +24,7 @@ class _Page:
 
 
 def test_비밀번호_칸이나_로그인_주소면_로그인_화면으로_본다():
-    assert login_state(_Page("https://example.com/home", password=True)) == "비밀번호 칸이 보입니다"
+    assert login_state(_Page("https://example.com/home", password=True)) == "비밀번호 입력란이 보입니다"
     assert login_state(_Page("https://login.microsoftonline.com/common")) == "주소가 로그인 페이지입니다"
     assert login_state(_Page("https://example.com/account/sign-in")) == "주소가 로그인 페이지입니다"
     assert login_state(_Page("https://example.com/author/kim")) is None          # 비슷한 낱말에 속지 않는다
@@ -79,11 +79,11 @@ ACTION = {"type": "browser", "name": "보고서 열기", "backend": "managed", "
 
 
 def test_로그인_화면이면_실패_이유에_적고_창을_닫지_않는다():
-    engine, runner, _asked = _engine("비밀번호 칸이 보입니다")
+    engine, runner, _asked = _engine("비밀번호 입력란이 보입니다")
     engine._browser_control(dict(ACTION))
     failure = engine.failures[-1]
     assert failure["kind"] == "browser_login_required"
-    assert "로그인 화면으로 보입니다(비밀번호 칸이 보입니다)" in failure["why"]
+    assert "로그인 화면으로 보입니다(비밀번호 입력란이 보입니다)" in failure["why"]
     assert runner.closed is False and engine._managed_browser_runner is runner
 
 
@@ -96,12 +96,12 @@ def test_로그인_화면이_아니면_예전처럼_알린다():
 
 def test_물어보기여도_로그인은_AI가_아니라_사람에게만_묻는다():
     ai_asked = []
-    engine, runner, asked = _engine("주소가 로그인 페이지입니다", answers=["다시 시도", "멈추기"],
+    engine, runner, asked = _engine("주소가 로그인 페이지입니다", answers=["다시 시도", "정지"],
                                     ai=lambda p: p and ai_asked.append(p))
     engine.connected_agent_available = lambda: True
     try:
         engine._run_retrying(engine._browser_control, dict(ACTION, on_error="ask"))
-        raise AssertionError("멈추지 않았다")
+        raise AssertionError("정지하지 않았다")
     except macro_core.MacroTriggerException:
         pass
     assert ai_asked == []

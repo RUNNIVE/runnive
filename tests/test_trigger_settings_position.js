@@ -6,7 +6,7 @@
 //    target_step_index=-1(그대로)을 보낸다. 예전엔 기본 선택이 짝 trigger_end 칸을 가리켜 선택지에
 //    없으면 첫 액션으로 떨어졌고, 시간 제한만 고쳐 저장해도 트리거가 사이클 맨 앞으로 옮겨졌다.
 //  - 여러 스텝을 한꺼번에 뺄 때 트리거의 짝 trigger_end도 같이 뺀다.
-//  - 전체 실행의 대기(포그라운드) 트리거에서는 '현재 사이클 중단'을, 백그라운드 트리거에서는
+//  - 전체 실행의 대기(포그라운드) 트리거에서는 '이 사이클 중단'을, 백그라운드 트리거에서는
 //    AI 판단 조건을 새로 고를 수 없다.
 const assert = require('assert');
 const fs = require('fs');
@@ -82,8 +82,8 @@ async function openAndSave(steps, stepIdx, changeTo) {
 async function testUnrelatedSaveNeverMoves() {
     // 방금 추가한 트리거(맨 끝, 짝이 바로 뒤) - 예전엔 여기서 첫 액션(0)이 보내졌다.
     let r = await openAndSave([A, B, C, T(), END], 3);
-    assert.strictEqual(r.shown, '5', '지금 위치(맨 끝)를 가리키지 않는다');
-    assert.strictEqual(r.sent, -1, '위치를 안 바꿨는데 옮기라고 보냈다');
+    assert.strictEqual(r.shown, '5', '현재 위치(맨 끝)를 가리키지 않는다');
+    assert.strictEqual(r.sent, -1, '위치를 변경하지 않았는데 옮기라고 전송했다');
     // 중간 트리거: 바로 다음이 짝, 그 뒤가 B
     r = await openAndSave([A, T(), END, B, C], 1);
     assert.strictEqual(r.shown, '3');
@@ -100,7 +100,7 @@ async function testUnrelatedSaveNeverMoves() {
 
 async function testExplicitChangeIsSent() {
     const r = await openAndSave([A, B, C, T(), END], 3, '1');
-    assert.strictEqual(r.sent, 1, '고른 위치를 보내지 않았다');
+    assert.strictEqual(r.sent, 1, '선택한 위치를 전송하지 않았다');
 }
 
 async function testBulkRemoveTakesPair() {
@@ -125,7 +125,7 @@ function testForegroundCannotPickBreakCycle() {
     const conds = [{ cond_type: 'variable', name: '가', var_name: 'v', var_operator: '==', var_value: 1 }];
     const fg = globalModal({ type: 'trigger', condition_index: 0, is_background: false }, conds);
     ['trigger-block-after', 'trigger-block-not-detected'].forEach(id => {
-        assert.strictEqual(fg.options[`#${id} option[value="break_cycle"]`].disabled, true, `${id}: 대기 트리거에서 고를 수 있다`);
+        assert.strictEqual(fg.options[`#${id} option[value="break_cycle"]`].disabled, true, `${id}: 대기 트리거에서 선택할 수 있다`);
     });
     const bg = globalModal({ type: 'trigger', condition_index: 0, is_background: true }, conds);
     assert.strictEqual(bg.options['#trigger-block-after option[value="break_cycle"]'].disabled, false);
@@ -138,12 +138,12 @@ function testBackgroundCannotPickAgentCondition() {
     const bg = globalModal({ type: 'trigger', condition_index: 0, is_background: true }, conds);
     assert.strictEqual(bg.conditionPickerContext('trigger-block'), 'bg', '창이 백그라운드 감시로 열리지 않았다');
     const items = bg.conditionPickerItems(bg.appState, 'bg');
-    assert.strictEqual(items[1].disabled, true, '백그라운드에서 AI 판단 조건을 고를 수 있다');
+    assert.strictEqual(items[1].disabled, true, '백그라운드에서 AI 판단 조건을 선택할 수 있다');
     assert.ok(items[1].reason.includes('백그라운드 감시에서는 사용할 수 없음'));
     assert.strictEqual(items[0].disabled, false);
     const fg = globalModal({ type: 'trigger', condition_index: 0, is_background: false }, conds);
     assert.strictEqual(fg.conditionPickerContext('trigger-block'), 'wait');
-    assert.strictEqual(fg.conditionPickerItems(fg.appState, 'wait')[1].disabled, false, '대기 트리거의 AI 판단까지 막았다');
+    assert.strictEqual(fg.conditionPickerItems(fg.appState, 'wait')[1].disabled, false, '대기 트리거의 AI 판단까지 차단했다');
 }
 
 (async () => {

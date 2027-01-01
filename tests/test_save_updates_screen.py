@@ -71,5 +71,5 @@ def test_저장_상태를_바꾸는_자리는_모두_화면에_알린다():
     callers_broadcast = {"_restore_snapshot", "_adopt_legacy_catalog_inputs"}
     assert set(found) == {"_restore_snapshot", "startup_event", "prepare_simple_mode", "new_macro", "save_macro",
                           "load_macro", "_adopt_legacy_catalog_inputs", "restore_macro_version",
-                          "export_script_to_file"}, found
+                          "export_script_to_file", "autosave_recover"}, found
     assert all(ok for name, ok in found.items() if name not in callers_broadcast), found

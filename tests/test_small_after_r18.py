@@ -38,4 +38,4 @@ def test_리허설_대기_안내는_무엇이고_어디서_바꾸는지_말한�
     note = engine._dry_run_wait_note({"interval_mode": "fixed", "interval": 1, "interval_unit": "s"})
     assert note == " · ⏱ 뒤에 1초 대기"
     said = " ".join(str(e.get("message")) for e in events)
-    assert "그 줄이 끝난 뒤 쉬는 시간" in said and "기본 1초" in said and "'실행 후 대기'" in said
+    assert "액션을 실행한 뒤 대기하는 시간" in said and "기본 1초" in said and "'실행 후 대기'" in said

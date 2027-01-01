@@ -80,7 +80,7 @@ def test_토큰_없이_바깥에서_철회를_부르면_403으로_막힌다():
 
     assert result.status_code == 403, result.body
     assert srv.agent_run_approvals.is_approved("결제.json", "fp-1"), \
-        "막혔어야 하는데 허락이 지워졌다"
+        "차단됐어야 하는데 승인이 삭제됐다"
 
 
 def test_앱_화면에서_철회하면_목록에서_사라진다():
@@ -156,7 +156,7 @@ def test_철회_후_다시_실행하려면_새로_허락해야_한다():
     finally:
         srv._agent_connection_context.reset(token)
     time.sleep(0.4)
-    assert clicks, "허락 후에도 실행되지 않았다"
+    assert clicks, "승인 후에도 실행되지 않았다"
     # 실행을 확실히 멈춰 둔다 - 안 그러면 뒤 단계에서 클릭을 비워도 이 실행이
     # 계속 쌓아서, "철회가 안 먹혔다"는 오판을 만든다.
     srv.agent_runtime.stop_active()
@@ -279,12 +279,12 @@ def test_승인_요약이_되돌릴_수_없는_파일_작업을_보여준다():
     from backend.agent_run_approvals import summarize_macro
 
     summary = summarize_macro({"actions": {
-        "a": {"type": "file_op", "op": "delete", "path": "C:/사진", "permanent": True},
+        "a": {"type": "file_op", "op": "delete", "path": "C:/스크린샷", "permanent": True},
         "b": {"type": "file_op", "op": "move", "path": "C:/가", "dest": "D:/나"},
         "c": {"type": "file_op", "op": "exists", "path": "C:/그냥확인"},
     }}, )
     보이는것 = summary["file_ops"]
-    assert any("영구 삭제" in x and "C:/사진" in x for x in 보이는것), 보이는것
+    assert any("영구 삭제" in x and "C:/스크린샷" in x for x in 보이는것), 보이는것
     assert any("이동" in x and "D:/나" in x for x in 보이는것), 보이는것
     # 읽기만 하는 작업까지 경고로 띄우면 진짜 위험한 줄이 묻힌다.
     assert not any("그냥확인" in x for x in 보이는것), 보이는것

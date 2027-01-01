@@ -19,6 +19,7 @@ import re
 from datetime import date
 from typing import Any, Dict, Iterable, List, Optional
 
+import command_shells
 import ui_elements
 from variable_expressions import VariableExpressionError, validate_variable_expression
 
@@ -44,10 +45,16 @@ class SimpleWorkflowCompileError(ValueError):
         for error in errors:
             line = f"{error['path']}: {error['message']}"
             if error.get("example") is not None:
-                line += " 고치는 예: " + json.dumps(
+                line += " 수정하는 예: " + json.dumps(
                     error["example"], ensure_ascii=False, separators=(",", ":"))
             lines.append(line)
         super().__init__("\n".join(lines))
+
+
+# 파일 단계에서 작업마다 뜻이 있는 칸(script_format._FILE_OP_FIELDS와 같다 - 시험이 지킨다)
+_FILE_STEP_FIELDS = {"write": ("content", "encoding", "overwrite"), "append": ("content", "encoding"),
+                     "replace": ("find", "content", "replace_all"), "delete": ("permanent",),
+                     "move": ("dest", "overwrite"), "copy": ("dest", "overwrite"), "mkdir": ()}
 
 
 class SimpleWorkflowCompiler:
@@ -60,6 +67,8 @@ class SimpleWorkflowCompiler:
         "open_url": "open_url",
         "launch": "launch",
         "shell": "shell",
+        "ai_task": "ai_task",
+        "file": "file",
         "type": "type",
         "paste": "type",
         "key": "key",
@@ -124,6 +133,7 @@ class SimpleWorkflowCompiler:
             "current_cycle_idx": 0,
             "hide_overlay": False,
             "use_antiban": True,
+            "run_overrides": {},   # 실행 중 동작은 모두 사용자가 정한 '모든 매크로 기본값'을 따른다
         }
 
     def _error(self, path: str, message: str, example: Any = None):
@@ -265,7 +275,7 @@ class SimpleWorkflowCompiler:
                     )
         if "default" in rule and expected == "secret":
             self._error(path + ".default",
-                        "비밀 입력에는 기본값을 둘 수 없습니다 — 저장해 둘 값이면 ${비밀:이름}(🔐 비밀 값)을 쓰세요.")
+                        "비밀 입력에는 기본값을 둘 수 없습니다 — 저장해 둘 값이면 ${비밀:이름}(🔐 보안 키 보관함)을 사용하세요.")
         elif "default" in rule:
             default = rule["default"]
             if not self._matches_input_type(default, expected):
@@ -298,7 +308,7 @@ class SimpleWorkflowCompiler:
             if not variable_name or variable_name not in variables:
                 self._error(
                     item_path + ".variable",
-                    f"워크플로에 정의된 결과 변수가 아닙니다: {variable_name or '(비어 있음)'}",
+                    f"매크로에 정의된 결과 변수가 아닙니다: {variable_name or '(비어 있음)'}",
                 )
 
     def _unique_name(self, requested: Any, used: set, fallback: str) -> str:
@@ -527,7 +537,7 @@ class SimpleWorkflowCompiler:
                 self._error(path + ".prompt", "AI 판단에는 prompt가 필요합니다.")
                 return None
             if output["type"] != "boolean" and source.get("choices") is not None:
-                self._error(path + ".choices", "choices는 예/아니오 판단에만 씁니다 - 후보는 options로 적으세요.")
+                self._error(path + ".choices", "choices는 예/아니오 판단에만 사용합니다 - 후보는 options로 입력하세요.")
                 return None
             if output.get("into"):
                 # 간단 단계의 변수 초기값은 숫자뿐이라 글자 변수를 미리 선언할 길이 없다. 결과를 담을
@@ -605,7 +615,7 @@ class SimpleWorkflowCompiler:
         if retry is None:
             return
         if not isinstance(retry, dict):
-            self._error(path + ".retry", "retry는 조건과 횟수를 담은 객체여야 합니다.")
+            self._error(path + ".retry", "retry는 조건과 횟수를 저장한 객체여야 합니다.")
             return
         condition_source = retry.get("condition")
         if not isinstance(condition_source, dict):
@@ -671,7 +681,7 @@ class SimpleWorkflowCompiler:
             self._quality["fixed_coordinate_steps"] += 1
             return True
         if not self._in_window_scope:
-            self._error(path + ".relative", "창 기준 좌표(relative)는 in_window 단계 안에서만 쓸 수 있습니다.")
+            self._error(path + ".relative", "창 기준 좌표(relative)는 in_window 단계 안에서만 사용할 수 있습니다.")
             return False
         spec["coord_space"] = "relative"
         self._quality["window_relative_steps"] += 1
@@ -708,7 +718,7 @@ class SimpleWorkflowCompiler:
             if seconds is None:
                 self._error(path + ".seconds", "wait에는 0 이상의 seconds가 필요합니다.", {"do": "wait", "seconds": 1})
             elif not target or "action_id" not in target[-1]:
-                self._error(path, "wait는 바로 앞 실행 동작 뒤에만 놓을 수 있습니다. 앞 동작의 wait_after를 써도 됩니다.")
+                self._error(path, "wait는 바로 앞 실행 동작 뒤에만 놓을 수 있습니다. 앞 동작의 wait_after를 사용해도 됩니다.")
             else:
                 # wait is a sequential step. The engine stores it as the previous action's
                 # interval, so consecutive waits (or wait_after + wait) must accumulate instead
@@ -866,7 +876,7 @@ class SimpleWorkflowCompiler:
                 if not self._in_window_scope:
                     self._error(
                         path + ".relative",
-                        "창 기준 좌표(relative)는 in_window 단계 안에서만 쓸 수 있습니다.",
+                        "창 기준 좌표(relative)는 in_window 단계 안에서만 사용할 수 있습니다.",
                         {"do": "in_window", "window": {"title": "메모장"},
                          "steps": [{"do": "click", "at": [40, 60], "relative": True}]},
                     )
@@ -980,8 +990,8 @@ class SimpleWorkflowCompiler:
                 return
             # 엔진의 run_command 그대로. 4.3: 셸 종류·작업 폴더·제한 시간만 최소로 연다(기본은 예전과 같다).
             shell = str(step.get("shell") or "powershell").strip().lower()
-            if shell not in {"powershell", "cmd"}:
-                self._error(path + ".shell", "shell은 powershell(Windows PowerShell 5.1) 또는 cmd입니다.")
+            if shell not in command_shells.NAMES:
+                self._error(path + ".shell", "shell은 powershell(Windows PowerShell 5.1)·cmd·bash(Git Bash)·pwsh(PowerShell 7) 중 하나입니다.")
                 return
             # 기본은 멈춤(예전과 같다). AI가 '실패하면 물어보기'(ask)나 '계속'을 고를 수 있다.
             on_error = step.get("on_error", "stop")
@@ -990,7 +1000,7 @@ class SimpleWorkflowCompiler:
                 return
             spec = {
                 "type": "run_command", "command": command,
-                "shell": shell, "wait": True, "on_error": on_error,
+                "shell": shell, "wait": step.get("wait", True) is not False, "on_error": on_error,
             }
             if step.get("working_dir"):
                 spec["working_dir"] = str(step["working_dir"])
@@ -1001,7 +1011,67 @@ class SimpleWorkflowCompiler:
                     return
                 spec.update(timeout=timeout, timeout_unit="s")
             self._quality["uses_shell"] = True
-            label = "PowerShell 실행" if shell == "powershell" else "CMD 실행"
+            label = command_shells.LABELS[shell] + " 실행"
+        elif do == "ai_task":
+            # 🤖 AI에게 일 시키기(엔진 _run_ai_task). 실행할 때마다 사람이 보낼 글을 확인한다 - 여기서는 모양만 본다.
+            ai = str(step.get("ai") or "").strip()
+            if ai not in ("claude_cli", "codex_cli"):
+                self._error(path + ".ai", "ai는 claude_cli(Claude Code) 또는 codex_cli(Codex)입니다.",
+                            {"do": "ai_task", "ai": "codex_cli", "prompt": "README의 오타를 수정해 주세요", "folder": "C:\\작업"})
+                return None
+            prompt = str(step.get("prompt") or "").strip()
+            folder = str(step.get("folder") or "").strip()
+            if not prompt or len(prompt) > 8000:
+                self._error(path + ".prompt", "AI에게 전송할 프롬프트를 1~8000자로 입력해 주세요.")
+                return None
+            if "${비밀:" in prompt.replace(" ", ""):
+                self._error(path + ".prompt", "저장한 보안 키는 AI에게 전송하지 않습니다. 글에서 ${비밀:…}을 제외하세요.")
+                return None
+            if not folder:
+                self._error(path + ".folder", "AI가 일할 폴더가 필요합니다.")
+                return None
+            spec = {"type": "ai_task", "provider": ai, "prompt": prompt, "working_dir": folder,
+                    "allow_edits": step.get("edits") is True}
+            if step.get("timeout_seconds") is not None:
+                timeout = self._number(step.get("timeout_seconds"))
+                if timeout is None or timeout <= 0:
+                    self._error(path + ".timeout_seconds", "제한 시간은 0보다 큰 초 단위 숫자여야 합니다.")
+                    return None
+                spec.update(timeout=timeout, timeout_unit="s")
+            if step.get("into"):
+                spec["output_var"] = str(step["into"]).strip()
+            self._quality["uses_shell"] = True
+            label = "AI에게 작업 요청"
+        elif do == "file":
+            # 엔진의 파일 작업 그대로. 검사는 스크립트 문장과 같은 표(작업마다 뜻이 있는 칸)를 쓴다.
+            op = str(step.get("op") or "").strip()
+            if op not in ("write", "append", "replace", "delete", "move", "copy", "mkdir"):
+                self._error(path + ".op", "file의 op는 write/append/replace/delete/move/copy/mkdir 중 하나입니다.",
+                            {"do": "file", "op": "write", "path": "바탕화면\\메모.txt", "content": "내용"})
+                return
+            file_target = str(step.get("path") or "").strip()
+            if not file_target:
+                self._error(path + ".path", "파일 경로가 필요합니다.")
+                return
+            if op in ("move", "copy") and not str(step.get("dest") or "").strip():
+                self._error(path + ".dest", "이동·복사에는 목적지(dest)가 필요합니다.")
+                return
+            if op == "replace" and not step.get("find"):
+                self._error(path + ".find", "텍스트 변경하기에는 찾을 텍스트(find)가 필요합니다.")
+                return
+            on_error = step.get("on_error", "stop")
+            if on_error not in {"stop", "continue", "ask"}:
+                self._error(path + ".on_error", "파일 작업 오류 처리는 stop/continue/ask 중 하나여야 합니다.")
+                return
+            spec = {"type": "file_op", "op": op, "path": file_target, "on_error": on_error}
+            for key in ("dest", "content", "find", "encoding"):
+                if step.get(key) not in (None, "") and key in _FILE_STEP_FIELDS[op]:
+                    spec[key] = str(step[key])
+            for key in ("overwrite", "replace_all", "permanent"):
+                if step.get(key) and key in _FILE_STEP_FIELDS[op]:
+                    spec[key] = True
+            label = {"write": "파일 쓰기", "append": "파일에 이어 쓰기", "replace": "파일 속 텍스트 변경", "delete": "파일 삭제",
+                     "move": "파일 이동", "copy": "파일 복사", "mkdir": "폴더 만들기"}[op]
         elif do == "type":
             file_path = step.get("file")
             text = step.get("text")
@@ -1090,7 +1160,7 @@ class SimpleWorkflowCompiler:
             spec = self._element_spec(step, path, do)
             if spec is None:
                 return
-            label = ui_elements.describe(spec) + (" 클릭" if do == "click_element" else " 값 넣기")
+            label = ui_elements.describe(spec) + (" 클릭" if do == "click_element" else " 값 입력")
 
         if spec is not None:
             target.append(self._add_action(step, path, spec, label))
@@ -1101,7 +1171,7 @@ class SimpleWorkflowCompiler:
         example = {"do": "in_window", "window": {"title": "메모장"},
                    "steps": [{"do": "click_element", "element": {"role": "단추", "name": "저장"}}]}
         if not self._in_window_scope:
-            self._error(path, f"{do}는 in_window 단계 안에서만 쓸 수 있습니다(어느 창에서 찾을지 알아야 합니다).",
+            self._error(path, f"{do}는 in_window 단계 안에서만 사용할 수 있습니다(어느 창에서 찾을지 알아야 합니다).",
                         example)
             return None
         element = step.get("element")
@@ -1110,11 +1180,11 @@ class SimpleWorkflowCompiler:
             return None
         unknown = sorted(set(element) - {"role", "name", "id"})
         if unknown:
-            self._error(path + ".element", "element에는 role, name, id만 쓸 수 있습니다: " + ", ".join(unknown))
+            self._error(path + ".element", "element에는 role, name, id만 사용할 수 있습니다: " + ", ".join(unknown))
             return None
         values = {key: element.get(key, "") for key in ("role", "name", "id")}
         if any(not isinstance(v, str) for v in values.values()):
-            self._error(path + ".element", "role, name, id는 글자여야 합니다.")
+            self._error(path + ".element", "role, name, id는 텍스트여야 합니다.")
             return None
         role, name, element_id = (values[k].strip() for k in ("role", "name", "id"))
         if not role:
@@ -1130,12 +1200,12 @@ class SimpleWorkflowCompiler:
         if do == "set_element_value":
             value = step.get("value")
             if not isinstance(value, str):
-                self._error(path + ".value", "넣을 값(value) 글자가 필요합니다. ${입력이름}도 쓸 수 있습니다.")
+                self._error(path + ".value", "입력할 값(value) 텍스트가 필요합니다. ${입력이름}도 사용할 수 있습니다.")
                 return None
             spec["value"] = value
         timeout = self._number(step.get("timeout_seconds", 10))
         if timeout is None or not 0 < timeout <= 120:
-            self._error(path + ".timeout_seconds", "요소를 기다릴 시간은 0보다 크고 120초 이하여야 합니다.")
+            self._error(path + ".timeout_seconds", "요소를 대기 시간은 0보다 크고 120초 이하여야 합니다.")
             return None
         not_found = str(step.get("not_found") or "stop")
         if not_found not in _NOT_FOUND:
@@ -1274,7 +1344,7 @@ class SimpleWorkflowCompiler:
             return
         unknown = sorted(set(window) - {"title", "process"})
         if unknown:
-            self._error(path + ".window", "window에는 title과 process만 쓸 수 있습니다: " + ", ".join(unknown))
+            self._error(path + ".window", "window에는 title과 process만 사용할 수 있습니다: " + ", ".join(unknown))
             return
         title = window.get("title")
         process = window.get("process", "")
@@ -1429,7 +1499,7 @@ class SimpleWorkflowCompiler:
         if extension.lower() in {".ams", ".json"}:
             display_name = root_name
         final_metadata.setdefault("name", display_name)
-        final_metadata.setdefault("description", "AI가 간단 단계로 저장한 RUNNIVE 워크플로")
+        final_metadata.setdefault("description", "AI가 간단 단계로 저장한 RUNNIVE 매크로")
         existing_schema = final_metadata.get("input_schema")
         if isinstance(existing_schema, dict):
             input_schema = {**input_schema, **existing_schema}
@@ -1484,7 +1554,8 @@ class SimpleWorkflowCompiler:
             [str(value).strip() for value in existing_success if str(value).strip()]
             + self._success_conditions
         ))
-        final_metadata["success_conditions"] = final_success
+        if final_success or final_metadata.get("success_conditions") is not None:
+            final_metadata["success_conditions"] = final_success       # 안 적었으면 비워 둔다 - 덮어쓸 때 지금 값이 남는다
         condition_types = {
             str(condition.get("name") or ""): str(condition.get("cond_type") or "")
             for condition in self.state["conditions"]
@@ -1492,7 +1563,7 @@ class SimpleWorkflowCompiler:
         for index, condition_name in enumerate(final_success):
             path = f"metadata.success_conditions[{index}]"
             if condition_name not in condition_types:
-                self._error(path, f"워크플로에 없는 성공 조건입니다: {condition_name}")
+                self._error(path, f"매크로에 없는 성공 조건입니다: {condition_name}")
             elif condition_types[condition_name] in {"agent", "signal"}:
                 self._error(
                     path,
@@ -1507,7 +1578,7 @@ class SimpleWorkflowCompiler:
         quality["dynamic_inputs"] = sorted(external_refs)
         quality["uses_fixed_coordinates"] = bool(quality["fixed_coordinate_steps"])
         quality["validation"] = "pending"
-        # 입력은 워크플로 자체에 선언한다(4.0b) - .ams만 옮겨도 "무엇을 받아야 하는가"가 따라간다.
+        # 입력은 매크로 자체에 선언한다(4.0b) - .ams만 옮겨도 "무엇을 받아야 하는가"가 따라간다.
         # 손실 없이 옮길 수 없는 규칙(integer·date·path·enum)이 하나라도 있으면 전부 카탈로그에만
         # 둔다(일부만 선언하면 본문이 유일한 출처가 되어 나머지가 사라진다).
         quality["input_declarations"] = self._declare_inputs(final_metadata.get("input_schema") or {})

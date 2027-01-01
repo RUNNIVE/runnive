@@ -64,4 +64,4 @@ def test_화면과_도움말():
     assert 'id="set-show-simple"' in HTML and "show_simple_mode: on('set-show-simple')" in JS
     assert '<div class="mode-toggle" style="display:none;">' in HTML, "설정을 읽기 전에 전환이 깜빡이지 않게"
     pane = HTML[HTML.index('id="help-simple-pane"'):]
-    assert "기본으로 숨겨 둡니다" in pane[:3000]
+    assert "기본으로 꺼져 있습니다" in pane[:3000]

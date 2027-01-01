@@ -35,8 +35,8 @@ def test_시간_조건_기다리기는_그_시각까지():
 
 
 def test_저절로_하려면_필요한_것을_알린다():
-    assert 'id="cond-time-run-help"' in HTML and "▶ 매크로 시작" in HTML[HTML.index('id="cond-time-run-help"'):][:400]
-    assert "저절로 시작하기" not in HTML and "저절로 시작하기" not in JS
+    assert 'id="cond-time-run-help"' in HTML and '<span class="ui-icon ui-icon-play" aria-hidden="true"></span> 매크로 시작' in HTML[HTML.index('id="cond-time-run-help"'):][:500]
+    assert "자동으로 시작하기" not in HTML and "자동으로 시작하기" not in JS
 
 
 def test_조합키는_Ctrl_S로_보인다():
@@ -57,7 +57,7 @@ def test_리허설은_시간_조건을_한국어로_빈_변수는_그대로():
     assert desc == "⏰ 시간 조건: 매일 09:00:00 — 아침 9시"
     e.variables = {"오늘날짜": "", "이름": "민우"}
     line = e._describe_action_for_dry_run({"type": "paste", "text": "${오늘날짜} 출근 체크 ${이름}"})
-    assert '"${오늘날짜} 출근 체크 민우"' in line and "실행 때 값이 들어갑니다" in line
+    assert '"${오늘날짜} 출근 체크 민우"' in line and "실행할 때 값을 입력합니다" in line
     e.variables = {"오늘날짜": "2026-11-08"}
     assert "실행 때 값이" not in e._describe_action_for_dry_run({"type": "paste", "text": "${오늘날짜}"})
 

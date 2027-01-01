@@ -54,9 +54,9 @@ def test_누가_고쳤는지_구분해서_남는다():
         saves, store = _setup(folder)
         path = os.path.join(saves, "w.ams")
 
-        _write(path, "사람이 만든 것\n")
+        _write(path, "사용자가 만든 것\n")
         store.snapshot("w.ams", path=path, author="사용자", note="저장 전")
-        _write(path, "AI가 고친 것\n")
+        _write(path, "AI가 수정한 것\n")
         store.snapshot("w.ams", path=path, author="AI (codex)", note="변경 전")
 
         authors = [v["author"] for v in store.list("w.ams")]
@@ -118,12 +118,12 @@ def test_동시에_남긴_서로다른_버전은_같은_번호로_덮어쓰지_�
         assert {store.read("w.ams", item["id"]) for item in results} == {"첫 내용\n", "둘째 내용\n"}
 
 
-def test_앞부분이_같은_긴_워크플로의_버전기록은_서로_섞이지_않는다():
+def test_앞부분이_같은_긴_매크로의_버전기록은_서로_섞이지_않는다():
     """예전 폴더 키는 이름 앞 80자만 써서 긴 이름 두 개가 같은 기록을 공유했다.
-    한쪽 복원 목록에 다른 워크플로 내용이 나타나면 잘못된 파일을 덮어쓸 수 있다."""
+    한쪽 복원 목록에 다른 매크로 내용이 나타나면 잘못된 파일을 덮어쓸 수 있다."""
     with tempfile.TemporaryDirectory() as folder:
         _, store = _setup(folder)
-        prefix = "긴워크플로" * 18
+        prefix = "긴매크로" * 18
         first = prefix + "-첫째.ams"
         second = prefix + "-둘째.ams"
 
@@ -136,9 +136,9 @@ def test_앞부분이_같은_긴_워크플로의_버전기록은_서로_섞이�
         assert store.read(second, store.list(second)[0]["id"]) == "둘째 내용\n"
 
 
-def test_금지문자만_다른_워크플로의_버전기록이_섞이지_않는다():
+def test_금지문자만_다른_매크로의_버전기록이_섞이지_않는다():
     """Windows 파일명에서 ':'와 '?'는 모두 '_'로 치환된다. 원래 이름을 해시에
-    넣지 않으면 정상적인 두 워크플로가 같은 버전 폴더를 공유해 잘못 복원된다."""
+    넣지 않으면 정상적인 두 매크로가 같은 버전 폴더를 공유해 잘못 복원된다."""
     with tempfile.TemporaryDirectory() as folder:
         _, store = _setup(folder)
 
@@ -219,7 +219,7 @@ def test_복원하면_그_시점_내용이_정확히_돌아온다():
         original = 'cycle "로그인":\n    click "아이디" at (10, 20)\n'
         _write(path, original)
         store.snapshot("w.ams", path=path, author="사용자")
-        _write(path, "AI가 엉뚱하게 바꿔놓은 내용\n")
+        _write(path, "AI가 잘못 바꿔놓은 내용\n")
 
         target = store.list("w.ams")[0]["id"]
         _write(path, store.read("w.ams", target))
@@ -371,7 +371,7 @@ def test_기록_파일이_깨져도_분명히_알린다():
         except VersionError as exc:
             assert exc.code == "version_index_unreadable"
         else:
-            raise AssertionError("깨진 기록을 조용히 넘겼다")
+            raise AssertionError("깨진 기록을 알림 없이 넘겼다")
 
 
 def test_문법은_JSON이지만_구조가_깨진_버전기록도_빈목록으로_속이지_않는다():
@@ -402,7 +402,7 @@ def test_문법은_JSON이지만_구조가_깨진_버전기록도_빈목록으�
                 assert exc.code == "version_index_unreadable"
 
 
-# ── 서버·워크플로 저장소와의 연결 ────────────────────────────────────────────
+# ── 서버·매크로 저장소와의 연결 ────────────────────────────────────────────
 
 def test_누가_고쳤는지는_연결_문맥에서_나온다():
     """버전 목록에서 '내가 고친 것'과 'AI가 고친 것'을 가르는 값이다."""
@@ -416,12 +416,12 @@ def test_누가_고쳤는지는_연결_문맥에서_나온다():
         srv._agent_connection_context.reset(token)
     token = srv._agent_connection_context.set("local")
     try:
-        assert srv.edit_author() == "사용자", "사용자 본인의 실행을 AI로 적으면 안 된다"
+        assert srv.edit_author() == "사용자", "사용자 본인의 실행을 AI로 입력하면 안 된다"
     finally:
         srv._agent_connection_context.reset(token)
 
 
-def test_AI가_워크플로를_고치기_직전에_버전이_남는다():
+def test_AI가_매크로를_고치기_직전에_버전이_남는다():
     """다음 작업(AI 수리)이 여기에 붙는다. 이 훅이 없으면 AI 수정안을 되돌릴 수 없다."""
     from backend.agent_workflows import AgentWorkflowStore
 
@@ -445,7 +445,7 @@ def test_AI가_워크플로를_고치기_직전에_버전이_남는다():
         assert called == ["w.ams"], "덮어쓰기 직전에 훅이 안 불렸다"
 
 
-def test_버전_기록이_실패해도_워크플로_저장은_계속된다():
+def test_버전_기록이_실패해도_매크로_저장은_계속된다():
     """기록을 못 남기는 것보다 사용자가 방금 한 편집을 잃는 것이 훨씬 나쁘다."""
     from backend.agent_workflows import AgentWorkflowStore
 
@@ -461,5 +461,5 @@ def test_버전_기록이_실패해도_워크플로_저장은_계속된다():
 
         store.before_write = _broken
         result = store.create("w", 'cycle "1단계":\n    click "A" at (10, 20)\n', overwrite=False)
-        assert result.get("fingerprint"), "버전 기록 실패가 저장을 막았다"
+        assert result.get("fingerprint"), "버전 기록 실패가 저장을 차단했다"
         assert os.path.isfile(os.path.join(saves, "w.ams"))

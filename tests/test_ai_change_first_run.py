@@ -31,6 +31,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "workflow_store", store)
     monkeypatch.setattr(server, "broadcast_status", lambda *a, **k: None)
     monkeypatch.setattr(server, "_agent_write_mode", lambda: "auto")
+    monkeypatch.setattr(server, "engine", types.SimpleNamespace(is_running=False, macro_name=""))
     monkeypatch.setitem(server._OPENED_FILE, "name", None)
     monkeypatch.setitem(server._OPENED_FILE, "sha", None)
     door = server._agent_write_door.set(True)
@@ -129,11 +130,11 @@ def test_단축키로는_확인_전까지_시작하지_않는다(env, monkeypatc
     monkeypatch.setattr(server, "agent_runtime", _Runtime())
     monkeypatch.setattr(server, "engine", types.SimpleNamespace(is_running=False))
     server._start_hotkey_macro("정산.ams", "ctrl+alt+1")
-    assert started == [] and "AI가 바꾼 뒤" in said[-1]
+    assert started == [] and "AI가 변경한 뒤" in said[-1]
 
 
 def test_화면_문구():
     js = open(os.path.join(ROOT, "frontend", "main.js"), encoding="utf-8").read()
     assert "ai_change_unseen" in js and "확인했고 실행" in js
     html = open(os.path.join(ROOT, "frontend", "index.html"), encoding="utf-8").read()
-    assert "처음 ▶로 돌릴 때" in html
+    assert '처음 <span class="ui-icon ui-icon-play" aria-hidden="true"></span>로 실행할 때' in html   # ▶는 아이콘(2026-12-17)

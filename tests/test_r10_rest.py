@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """처음 쓰는 사람 시험 10차(2026-11-22)에서 남겨 둔 셋.
 
-- r10a#2 '평일 9시마다'를 한 번에: ⏰ 정해진 시각마다 실행(/api/schedule/quick)
+- r10a#2 '평일 9시마다'를 한 번에: ⏰ 예약 실행(/api/schedule/quick)
 - r10a#5 🧪 검사가 시각을 기다리는 무한 반복을 실수처럼 세지 않는다(참고로만)
 - 알림 창 📱는 연결돼 있을 때만 처음부터 켜짐 - 화면 쪽은 tests/test_r10_rest_ui.js
 """
@@ -39,7 +39,7 @@ def test_다시_누르면_새로_넣지_않고_시각만_바꾼다():
     assert (len(srv.engine.conditions), len(srv.engine.global_sequence)) == (n_cond, n_seq)
     cond = srv.engine.conditions[srv.engine.global_sequence[0]["condition_index"]]
     assert cond["scheduled_time"] == "18:30:00" and "weekdays" not in cond
-    assert cond["name"] == "매일 18:30 예약", "이 단추가 지은 이름은 새 시각을 따른다"
+    assert cond["name"] == "매일 18:30 예약", "이 버튼이 지은 이름은 새 시각을 따른다"
     cond["name"] = "아침 계산"
     _quick(srv, "07:00", ["주말"])
     assert cond["name"] == "아침 계산", "사용자가 지은 이름은 그대로"

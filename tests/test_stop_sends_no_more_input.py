@@ -79,7 +79,7 @@ CASES = {
     "키": ([(0, 0)], dict(type="key_down", key="a")),
     "키 조합": ([(0, 0)], dict(type="key_down", key="v", modifiers=["ctrl"])),
     "붙여넣기": ([(0, 0)], dict(type="paste", text="안녕")),
-    "찾아 클릭(전부)": ([(0, 0)], dict(type="find_click", click_mode="all")),
+    "화면 인식 클릭(전부)": ([(0, 0)], dict(type="find_click", click_mode="all")),
 }
 
 

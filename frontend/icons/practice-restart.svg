@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Claude Code: 처음부터 = 맨 앞 막대 + 재생(여기까지 ▶|와 짝). 회전 화살표는 구간 다시와 헷갈렸다. -->
+  <path d="M5 4v16 M9 5l11 7-11 7Z"/>
+</svg>

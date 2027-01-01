@@ -144,7 +144,7 @@ def test_부분수정이_넘겨받은_원본을_건드리지_않는다():
     base = _base()
     before = _action(base, "시작버튼")["coords"]
     script_format.patch_script('action click "시작버튼" at (777, 888)', base)
-    assert _action(base, "시작버튼")["coords"] == before, "원본이 함께 바뀜"
+    assert _action(base, "시작버튼")["coords"] == before, "원본이 함께 변경됨"
 
 
 def test_요약이_바뀐것과_안바뀐것을_구분한다():
@@ -212,7 +212,7 @@ def test_액션_부분수정이_관계없는_전체상태를_초기화하지_않
     for key in ("schema_version", "global_monitors", "global_cycle_order", "global_cycles",
                 "hide_overlay", "use_antiban", "variables", "variable_initial",
                 "current_cycle_idx"):
-        assert out[key] == base[key], f"부분 수정이 {key}를 바꿈: {out.get(key)!r}"
+        assert out[key] == base[key], f"부분 수정이 {key}를 변경함: {out.get(key)!r}"
 
 
 def test_아무것도_안_바꾸면_요약도_비어있다():

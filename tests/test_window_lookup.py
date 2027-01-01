@@ -146,7 +146,7 @@ def test_끝난_프로세스를_끝났다고_말한다():
                 break
             time.sleep(0.1)
         assert window_utils.process_is_gone(child.pid) is True, \
-            "끝난 프로세스를 아직 돈다고 합니다 - 매크로가 영영 기다립니다"
+            "끝난 프로세스를 아직 돈다고 합니다 - 매크로가 영영 대기합니다"
     finally:
         if child.poll() is None:
             child.kill()
@@ -168,7 +168,7 @@ def test_프로그램_이름에_확장자가_없으면_알려준다():
     })
     hint = [m for m in messages if "확장자" in m]
     assert hint, f"확장자 빠짐을 알려주지 않습니다: {messages}"
-    assert "python.exe" in hint[0], f"무엇으로 고쳐야 하는지 안 알려줍니다: {hint[0]}"
+    assert "python.exe" in hint[0], f"무엇으로 수정해야 하는지 안 알려줍니다: {hint[0]}"
 
 
 def test_확장자를_제대로_적었으면_괜한_경고를_하지_않는다():

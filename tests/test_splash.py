@@ -72,7 +72,7 @@ def test_부모가_사라지면_로딩화면도_사라진다():
         return
     process = _spawn()
     try:
-        assert _window_up() and process.poll() is None, "로딩 화면이 뜨지도 않았습니다 - 시험이 헛돕니다"
+        assert _window_up() and process.poll() is None, "로딩 화면이 표시되지도 않았습니다 - 시험이 헛돕니다"
 
         process.stdin.write("PROGRESS 40\n")        # 예전 형식도 받아서 무시한다
         process.stdin.write("STAGE engine\n")
@@ -121,7 +121,7 @@ def test_맨_위에_고정된_채로_남지_않는다():
                 break
             time.sleep(0.05)
         assert user32.IsWindowVisible(hwnd), "시작 화면이 보이지 않습니다"
-        assert not style & 0x8, "시작 화면이 맨 위(WS_EX_TOPMOST)에 고정된 채로 남았습니다 - 다른 창을 눌러도 위에 뜹니다"
+        assert not style & 0x8, "시작 화면이 맨 위(WS_EX_TOPMOST)에 고정된 채로 남았습니다 - 다른 창을 눌러도 위에 표시됩니다"
         assert style & 0x08000000, "시작 화면이 포커스를 가져갑니다(WS_EX_NOACTIVATE가 빠졌습니다)"
     finally:
         _cleanup(process)
@@ -138,12 +138,12 @@ def test_시작_화면은_한_번에_하나만():
     try:
         assert _window_up() and first.poll() is None
         second = _spawn()
-        assert _wait_exit(second, 20), "시작 화면이 두 개 떴습니다"
+        assert _wait_exit(second, 20), "시작 화면이 두 개 표시됐습니다"
         first.stdin.write("CLOSE\n")
         first.stdin.flush()
         assert _wait_exit(first, 15)
         third = _spawn()
-        assert _window_up() and third.poll() is None, "앞의 시작 화면이 닫혔는데 새 시작 화면이 안 뜹니다"
+        assert _window_up() and third.poll() is None, "앞의 시작 화면이 닫혔는데 새 시작 화면이 표시되지 않습니다"
     finally:
         for process in (first, second, third):
             if process is not None:
@@ -158,9 +158,9 @@ def test_닫기는_destroy가_아니라_quit이다():
     도는데, 근거가 되는 한 줄은 여기서 따로 못 박는다."""
     code = "\n".join(line for line in _read("splash.py").splitlines()
                      if not line.strip().startswith("#"))
-    assert "root.quit" in code, "부모가 사라져도 mainloop를 끝내지 않습니다"
+    assert "root.quit" in code, "부모가 사라져도 mainloop를 종료하지 않습니다"
     assert "root.destroy" not in code, \
-        "destroy를 쓰면 스레드가 달라 프로세스가 죽습니다"
+        "destroy를 사용하면 스레드가 달라 프로세스가 죽습니다"
 
 
 def test_맨_위_고정은_보인_뒤에_푼다():
@@ -210,7 +210,7 @@ def test_단계_문구는_앞으로만_가고_너무_빨리_바뀌지_않는다(
     w.stage_changed_at = time.monotonic()
     w.pending_stage = "engine"
     apply(w)
-    assert w.stage == "start", "방금 바뀐 문구는 조금 더 보여 준 뒤 바꿉니다(깜빡임 방지)"
+    assert w.stage == "start", "방금 변경된 문구는 조금 더 표시한 뒤 변경합니다(깜빡임 방지)"
     w.stage_changed_at = time.monotonic() - 1
     apply(w)
     assert w.stage == "engine" and w.canvas.text == splash.stage_text("engine")
@@ -263,7 +263,7 @@ def test_애니메이션_값이_바뀌면_저장소_이름도_바뀐다():
     saved = splash.GHOST_ALPHA
     try:
         splash.GHOST_ALPHA = saved + 0.01
-        assert splash._anim_signature() != before, "값을 바꿨는데 옛 장면을 그대로 읽게 됩니다"
+        assert splash._anim_signature() != before, "값을 변경했는데 옛 장면을 그대로 읽게 됩니다"
     finally:
         splash.GHOST_ALPHA = saved
     path = splash._asset_path()

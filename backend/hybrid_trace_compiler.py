@@ -35,7 +35,7 @@ class TraceCompiler:
     @staticmethod
     def _steps(trace):
         if trace.get("status") != "closed":
-            raise TraceCompileError("trace_not_closed", "완료된 Trace만 워크플로 후보로 만들 수 있습니다.")
+            raise TraceCompileError("trace_not_closed", "완료된 Trace만 매크로 후보로 만들 수 있습니다.")
         steps = []
         output_variables = set()
         fragile = 0
@@ -94,7 +94,7 @@ class TraceCompiler:
         try:
             compiled = SimpleWorkflowCompiler(self.workflows.assets_dir).compile(
                 name, steps, variables=variables,
-                metadata={"description": "RUNNIVE 행동 Trace에서 검토 후 만든 워크플로"},
+                metadata={"description": "RUNNIVE 행동 Trace에서 검토 후 만든 매크로"},
             )
             script = self.workflows.script.generate_script(
                 compiled["data"], assets_dir=self.workflows.assets_dir,

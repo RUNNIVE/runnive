@@ -30,21 +30,21 @@ class _Client:
 
 
 def test_하나가_실패해도_다음으로_가고_가장_나쁜_것을_돌려준다():
-    client = _Client({"정리": {"status": "completed"}, "보고": {"status": "failed", "message": "창을 못 찾음"},
+    client = _Client({"정리": {"status": "completed"}, "보고": {"status": "failed", "message": "창을 찾지 못함"},
                       "백업": {"status": "completed", "issues": {"errors": 1}}})
     result = run_all(client, ["정리", "보고", "백업"], sleep=lambda s: None)
     assert client.started == ["정리", "보고", "백업"]
     assert [r["exit_code"] for r in result["runs"]] == [0, 1, 4]
     assert result["exit_code"] == 1
     assert "3개 중 1개 끝까지" in result["summary"] and "❌ 보고: 실패" in result["summary"]
-    assert "창을 못 찾음" in result["summary"]
+    assert "창을 찾지 못함" in result["summary"]
 
 
 def test_실패하면_멈추기와_시작_못_함():
     client = _Client({"정리": AgentClientError("앱에서 매크로가 이미 실행 중입니다."), "보고": {"status": "completed"}})
     result = run_all(client, ["정리", "보고"], stop_on_fail=True, sleep=lambda s: None)
     assert client.started == ["정리"] and result["exit_code"] == 2
-    assert "⛔ 정리: 시작하지 못함" in result["summary"] and "1개는 돌리지 않음" in result["summary"]
+    assert "⛔ 정리: 시작하지 못함" in result["summary"] and "1개는 실행하지 않음" in result["summary"]
 
 
 def test_종료_코드와_보고_파일(tmp_path):
@@ -52,7 +52,7 @@ def test_종료_코드와_보고_파일(tmp_path):
         command = "run-all"
     assert run_exit_code(_Args(), {"exit_code": 4}) == 4
     report = tmp_path / "밤점검.txt"
-    write_run_report(str(report), "Ornel 차례 실행: 1개 중 1개 끝까지\n✅ 정리: 끝까지 돎(3초)")
+    write_run_report(str(report), "Ornel 차례 실행: 1개 중 1개 끝까지\n✅ 정리: 끝까지 실행됨(3초)")
     write_run_report(str(report), "두 번째")
     text = report.read_text(encoding="utf-8")
     assert text.count("[20") == 2 and "✅ 정리" in text

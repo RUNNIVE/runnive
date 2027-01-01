@@ -27,7 +27,7 @@ class _LazyRequests:
 requests = _LazyRequests()
 from PIL import ImageGrab
 
-from . import outbound_log
+from . import outbound_log, recording_media
 
 # 알림에는 사용자 화면 전체가 첨부된다. 엉뚱한 호스트로 나가면 그 자체가 사고이므로 Discord
 # URL은 저장할 때(backend/server.py)와 보낼 때 양쪽에서 형태를 확인한다. Telegram은 URL을
@@ -104,11 +104,11 @@ def _scrub(text, *secrets):
     return text
 
 
-# 알림 사진 범위(4차 점검 A7). 'focus' = 실패한 단계가 찾던 곳·묶은 창(모르면 마우스가 있는 모니터 한 대),
+# 알림 사진 범위(4차 점검 A7). 'focus' = 실패한 단계가 검색 영역·연결된 창(모르면 마우스가 있는 모니터 한 대),
 # 'all' = 모든 모니터(예전 동작). 가릴 프로그램의 창과 가릴 영역은 어느 쪽이든 검게 칠한 뒤 보낸다.
 SCREENSHOT_SCOPES = ("focus", "all")
 FOCUS_PADDING = 60          # 찾던 곳만 덩그러니 오려 내면 어디인지 알 수 없다 - 둘레를 조금 붙인다
-PHOTO_LABELS = {"focus": "찾던 곳·묶은 창", "monitor": "모니터 한 대", "all": "모든 모니터"}
+PHOTO_LABELS = {"focus": "실패한 액션 주변 화면", "monitor": "모니터 한 대", "all": "모든 모니터"}
 
 
 def _hidden_rects(config):
@@ -192,6 +192,7 @@ def masked_grab_screen(config, region=None):
     return image, origin
 
 
+@recording_media.outside_capture
 def _window_only_image(config, hwnd):
     """그 창 자체의 그림 + 직접 지정한 가릴 영역. 가릴 프로그램의 창이면 찍지 않는다(None → 영역 찍기로 칠해진다)."""
     import window_utils
@@ -245,13 +246,18 @@ def capture_judgment_png(config, region=None, max_side=1600):
     return image_png_bytes(image)
 
 
+@recording_media.outside_capture
+def _alert_image():
+    return ImageGrab.grab(all_screens=True)
+
+
 def capture_alert_png(config=None, focus=None):
     """(PNG 바이트, 사진 종류) - 실패하면 (None, None). focus는 화면 좌표 [left, top, right, bottom]."""
     config = config or {}
     try:
         import window_utils
         stack = window_stack_before_grab(config)
-        img = ImageGrab.grab(all_screens=True)
+        img = _alert_image()
         ox, oy = window_utils.virtual_screen_origin()
         paint_hidden_areas(img, ox, oy, config, stack_before=stack)
         kind = "all"

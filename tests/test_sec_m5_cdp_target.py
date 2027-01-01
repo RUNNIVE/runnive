@@ -94,4 +94,4 @@ def test_비밀이_없는_옛_방식_단계는_그대로_돈다():
     conn = _FakeConnection({"evaluate": {"found": True}})
     engine = _engine(conn, 이름="홍길동")
     _run(engine, op="fill", selector="#name", value="${이름}")
-    assert conn.sent, "비밀이 없는데도 막았다"
+    assert conn.sent, "비밀이 없는데도 차단했다"

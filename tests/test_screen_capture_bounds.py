@@ -60,11 +60,11 @@ def test_완전히_화면_밖이면_검은_그림_대신_이유를_말한다():
                 image, _origin = screen_capture.grab_screen(region)
             except ValueError as exc:
                 assert "화면 밖" in str(exc), str(exc)
-                assert "1920" in str(exc), f"지금 화면 범위를 안 알려줍니다: {exc}"
+                assert "1920" in str(exc), f"현재 화면 범위를 안 알려줍니다: {exc}"
             else:
                 assert False, (
                     f"{region}를 받아들였습니다 — 검은 픽셀 {_black_ratio(image):.0%}짜리 "
-                    "그림이 진짜 화면으로 읽힙니다.")
+                    "이미지가 진짜 화면으로 읽힙니다.")
     finally:
         _restore(saved)
 

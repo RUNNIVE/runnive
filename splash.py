@@ -26,9 +26,9 @@ import threading
 import time
 
 STAGES = (
-    ("start", "RUNNIVE를 시작하는 중…"),
-    ("engine", "자동화 엔진 준비 중…"),
-    ("window", "화면 준비 중…"),
+    ("start", "RUNNIVE를 시작하는 중"),
+    ("engine", "자동화 엔진 준비 중"),
+    ("window", "화면 준비 중"),
 )
 STAGE_KEYS = tuple(key for key, _ in STAGES)
 

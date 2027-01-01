@@ -90,7 +90,7 @@ def test_사이클_탭의_실행_취소는_액션_탭의_삭제를_되살리지_
 
     res = _post(s, "/api/engine/undo", {"scope": "action"}, tab="action")
     assert res["status"] == "undone", res
-    assert aid in s.engine.actions and _steps(s) == [aid], "지운 액션이 사이클 속 자리까지 돌아오지 않았다"
+    assert aid in s.engine.actions and _steps(s) == [aid], "삭제한 액션이 사이클 속 위치까지 돌아오지 않았다"
 
 
 def test_화면_상태에_탭별_버튼_상태가_실린다():
@@ -150,8 +150,8 @@ def test_액션_전체_삭제는_사이클_속_자리까지_정리하고_한_번
     res = _post(s, "/api/engine/clear_scope", {"scope": "action"}, tab="action")
     assert res["status"] == "cleared", res
     assert s.engine.actions == {} and s.engine.action_order == []
-    assert _steps(s) == [], "지운 액션을 가리키는 스텝이 사이클에 남았다"
-    assert len(s.engine.cycles) == 2, "액션 전체 삭제가 사이클까지 지웠다"
+    assert _steps(s) == [], "삭제한 액션을 가리키는 스텝이 사이클에 남았다"
+    assert len(s.engine.cycles) == 2, "액션 전체 삭제가 사이클까지 삭제했다"
 
     res = _post(s, "/api/engine/undo", {"scope": "action"}, tab="action")
     assert res["status"] == "undone", res
@@ -168,7 +168,7 @@ def test_사이클_전체_삭제는_액션_풀을_남기고_빈_사이클_하나
     res = _post(s, "/api/engine/clear_scope", {"scope": "cycle"}, tab="cycle")
     assert res["status"] == "cleared", res
     assert len(s.engine.cycles) == 1 and s.engine.cycles[0]["actions"] == []
-    assert a1 in s.engine.actions, "사이클 전체 삭제가 액션 풀까지 지웠다"
+    assert a1 in s.engine.actions, "사이클 전체 삭제가 액션 풀까지 삭제했다"
     assert all(item.get("cycle_index", 0) == 0 for item in s.engine.global_sequence), \
         "없어진 사이클을 가리키는 실행 순서가 남았다"
     assert _post(s, "/api/engine/undo", {"scope": "cycle"}, tab="cycle")["status"] == "undone"
@@ -198,7 +198,7 @@ def test_전체_실행_전체_삭제는_시퀀스만_비운다():
     res = _post(s, "/api/engine/clear_scope", {"scope": "global"}, tab="global")
     assert res["status"] == "cleared", res
     assert s.engine.global_sequence == [] and s.engine.global_cycles == []
-    assert s.engine.global_loop_mode == loop_mode, "반복 설정까지 지웠다"
+    assert s.engine.global_loop_mode == loop_mode, "반복 설정까지 삭제했다"
     assert _post(s, "/api/engine/undo", {"scope": "global"}, tab="global")["status"] == "undone"
     assert s.engine.global_sequence == [{"type": "cycle", "cycle_index": 0}]
 

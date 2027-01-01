@@ -23,7 +23,7 @@ from backend.agent_runtime import AgentRuntime
 from backend.agent_workflows import AgentWorkflowStore
 
 빠짐 = "읽기만 하고 어디에도 만들어 두지 않았습니다"
-비밀없음 = "🔐 비밀 값에 없습니다"
+비밀없음 = "🔐 보안 키 보관함에 없습니다"
 진짜값 = "S3cret-값-9x!"
 
 

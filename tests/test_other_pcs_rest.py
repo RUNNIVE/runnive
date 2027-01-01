@@ -34,7 +34,7 @@ def test_키보드_보안_PC에서_글자를_넣은_실행의_실패는_사람�
     eng.human_judgment_callback = lambda *a: None
     asked = []
     monkeypatch.setattr(eng, "_request_judgment",
-                        lambda cond, wait, internal_output=None: asked.append(cond) or {"status": "decided", "value": "멈추기"})
+                        lambda cond, wait, internal_output=None: asked.append(cond) or {"status": "decided", "value": "정지"})
     assert eng._on_error_choice({"type": "paste", "name": "비밀번호", "on_error": "ask"}, "확인 실패") == "stop"
     cond = asked[0]
     assert cond["agent_executors"] == ["human"] and cond["remote_exclude"] == ["다시 시도"]
@@ -73,7 +73,7 @@ def test_Edge_정책은_앱_화면이_읽고_골랐을_때_알린다(monkeypatch
 def test_찾지_못하면_실패_카드와_지금_찾아보기에_화면_설정_차이(monkeypatch):
     monkeypatch.setattr(window_utils, "display_look", lambda: {"dark": True, "high_contrast": False, "text_scale": 100})
     hints = MacroEngine._look_hints({"capture_look": {"dark": False, "high_contrast": False, "text_scale": 125}})
-    assert any("라이트 모드에서 잡은" in h for h in hints) and any("텍스트 크기 125%" in h for h in hints)
+    assert any("라이트 모드에서 캡처한" in h for h in hints) and any("텍스트 크기 125%" in h for h in hints)
     assert MacroEngine._look_hints({}) == []
     import inspect
     import backend.server as server
@@ -85,7 +85,7 @@ def test_화면_설정은_스크립트로_오간다():
     look = {"dark": True, "high_contrast": True, "text_scale": 125}
     text = script_format._capture_look_text(look)
     assert text == "dark,hc,text125"
-    back = script_format._capture_look_value(text, "그림", types.SimpleNamespace(line_no=1))
+    back = script_format._capture_look_value(text, "이미지", types.SimpleNamespace(line_no=1))
     assert back == look
     assert script_format._capture_look_text({"dark": None, "high_contrast": False, "text_scale": 100}) == ""
 
@@ -97,7 +97,7 @@ def test_그림_조건의_화면_설정이_ams에_실린다(tmp_path):
     buf = io.BytesIO()
     Image.new("RGB", (8, 8), (10, 200, 30)).save(buf, format="PNG")
     eng = MacroEngine()
-    eng.conditions = [{"name": "확인 단추", "cond_type": "image", "threshold": 0.8,
+    eng.conditions = [{"name": "확인 버튼", "cond_type": "image", "threshold": 0.8,
                        "images": [base64.b64encode(buf.getvalue()).decode()],
                        "capture_scale": 125, "capture_look": {"dark": True, "high_contrast": False, "text_scale": 100}}]
     data = eng.macro_data_dict()

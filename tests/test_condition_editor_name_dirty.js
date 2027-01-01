@@ -86,7 +86,7 @@ const dirty = () => context.isDirty(modal);
 
     // ── 1. 이름 칸 ──────────────────────────────────────────────────────
     open(() => c.openEditConditionModal(1));
-    assert.strictEqual(get('cond-name').value, '완료 글자', '고칠 때 기존 이름이 안 보인다');
+    assert.strictEqual(get('cond-name').value, '완료 글자', '수정할 때 기존 이름이 안 보인다');
     assert.strictEqual(dirty(), false, '열자마자 바뀐 것으로 본다');
     // 이름을 안 바꾸고 저장하면 이름을 보내지 않는다(서버가 그대로 둔다)
     await c.saveCondition();
@@ -149,7 +149,7 @@ const dirty = () => context.isDirty(modal);
     c.removeConditionText(2);
     assert.strictEqual(dirty(), false, '처음으로 되돌렸는데 아직 바뀐 것으로 본다');
     c.removeConditionText(0);
-    assert.strictEqual(dirty(), true, 'OCR 글자를 뺐는데 바뀐 것으로 안 본다');
+    assert.strictEqual(dirty(), true, 'OCR 글자를 제외했는데 바뀐 것으로 안 본다');
     // ESC: 묻고, "아니오"면 창이 그대로
     confirmAnswer = false;
     assert.strictEqual(context.closeTopModalOnEscape(), true);
@@ -169,7 +169,7 @@ const dirty = () => context.isDirty(modal);
     c.removeConditionImage(1);
     assert.strictEqual(dirty(), false, '이미지를 되돌렸는데 바뀐 것으로 본다');
     c.removeConditionImage(0);
-    assert.strictEqual(dirty(), true, '이미지를 뺐는데 바뀐 것으로 안 본다');
+    assert.strictEqual(dirty(), true, '이미지를 제외했는데 바뀐 것으로 안 본다');
     // 바뀐 것이 없으면 묻지 않고 닫힌다
     c._conditionImages.push(state.conditions[0].images[0]);
     c.renderConditionImagesList();
@@ -249,7 +249,7 @@ const dirty = () => context.isDirty(modal);
         if (stored.length) {
             // 삭제 → dirty, 같은 좌표로 복원 → not dirty
             c.removeSearchRegion(0);
-            assert.strictEqual(dirty(), true, `${cond.cond_type}: 영역을 뺐는데 바뀐 것으로 안 본다`);
+            assert.strictEqual(dirty(), true, `${cond.cond_type}: 영역을 제외했는데 바뀐 것으로 안 본다`);
             await capture(stored[0].slice());
             assert.strictEqual(dirty(), false, `${cond.cond_type}: 삭제를 되돌렸는데 바뀐 것으로 본다`);
             // 교체(빼고 다른 영역) → dirty, 원래 좌표로 다시 바꾸면 → not dirty

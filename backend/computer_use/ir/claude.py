@@ -15,12 +15,15 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any, Dict, List, Optional
 
-from ..sources import CLAUDE_BROWSER_PREFIX, CLAUDE_PREFIX, ClaudeCodeSource, _epoch, browser_batch_members, browser_op
+from ..sources import CLAUDE_PREFIX, ClaudeCodeSource, _epoch, browser_batch_members, browser_op, claude_app_acting, \
+    claude_browser_tool
 from . import media
 from .browser_refs import RefBook
+from .. import page_script, scanner
 from .model import READONLY_PREFIXES, TraceIR, settle
 
 POINTER = {"left_click": ("left", 1), "right_click": ("right", 1), "middle_click": ("middle", 1),
@@ -31,7 +34,14 @@ _READONLY_TOOLS = {"Read", "Glob", "Grep", "LS", "WebFetch", "WebSearch", "Noteb
 _READONLY_PREFIXES = READONLY_PREFIXES
 _OP_CLS = {"act": "action", "observe": "observation", "control": "control", "script": "control"}
 _REJECTED = ("doesn't want to proceed", "tool use was rejected", "user rejected")
-_IGNORED_TOOLS = {"ToolSearch", "Skill", "SendUserFile", "ListAgents", "ScheduleWakeup", "ReportFindings"}
+_IGNORED_TOOLS = {"ToolSearch", "Skill", "SendUserFile", "ListAgents", "ScheduleWakeup", "ReportFindings",
+                  "ReadNotifications", "SubagentHandback", "TaskStop", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet",
+                  "EnterPlanMode", "ExitPlanMode", "PushNotification"}
+# 다른 AI·사람과 주고받거나 뒤에서 도는 일을 지켜본 도구. 그 결과 한 일은 그쪽 기록·뒤 동작에 따로 있다.
+_TALK_TOOLS = {"SendMessage": "다른 AI 세션에 말을 건 것이라 재생할 동작이 아닙니다. 그 세션이 한 일은 그 세션의 기록에 있습니다.",
+               "Monitor": "뒤에서 실행되는 일을 지켜본 것이라 재생할 동작이 아닙니다."}
+# Claude 앱 자체를 다루는 도구(할 일 목록·세션·창 배치…). PC나 웹을 바꾸지 않는다.
+_APP_PREFIXES = ("mcp__ccd_", "mcp__visualize__")
 
 
 def context_kind(name: str) -> str:
@@ -71,10 +81,14 @@ def context_op(name: str, kind: str, readonly: bool, inp: dict) -> str:
 
 class ClaudeAdapter:
     provider = "claude_code"
-    version = 4          # 2: IR 0.4 공통 칸 + 앱 안 브라우저(browser surface)  3: ref → element(증명될 때만)
+    version = 8          # 8: 실제로 돌다 실패한 명령(Exit code N)을 '허락 안 됨'으로 보지 않음
+    #                      2: IR 0.4 공통 칸 + 앱 안 브라우저(browser surface)  3: ref → element(증명될 때만)
+    #                      7: 하위 AI 기록을 그 자리에 이어 읽음, 읽기만 한 페이지 코드, 말 건 도구는 재생 불필요, 미리보기 주소
+    #                      6: Claude in Chrome·앱 하나를 다루는 도구(app_*)
+    #                      5: 파일 고치기의 내용(files)·뒤에서 돌린 명령(background)
     #                      4: 키 반복 횟수(repeat)·누르고 있기·보조키(modifiers) 칸을 버리지 않는다
 
-    def __init__(self, ir: TraceIR):
+    def __init__(self, ir: TraceIR, identity: Optional[dict] = None):
         self.ir = ir
         self.turn_id = "start"
         self.frame: Optional[tuple] = None         # (w, h) - 지금 좌표 기준
@@ -85,6 +99,9 @@ class ClaudeAdapter:
         self.seen: set = set()                              # 받은 tool_use ID
         self.refs = RefBook()                               # 앱 안 브라우저 ref 장부(메모리)
         self.batches: set = set()                           # browser_batch 호출 ID
+        self.main_path: Optional[str] = None                # 부모 기록 파일(하위 AI 기록을 찾는 기준)
+        self.subs: Optional[Dict[str, str]] = None          # 하위 AI 기록 {부른 호출 ID: 파일}
+        self.sub_depth = 0
 
     @staticmethod
     def wanted(line: bytes) -> bool:
@@ -96,9 +113,13 @@ class ClaudeAdapter:
             if obj.get("sessionId"):
                 self.ir.stats["copies_dropped"] += 1
             return
+        if not self.sub_depth and self.main_path is None:
+            self.main_path = path
         at = _epoch(obj.get("timestamp"))
         message = obj.get("message") if isinstance(obj.get("message"), dict) else {}
         content = message.get("content")
+        if self.sub_depth and ClaudeCodeSource.is_prompt(obj):
+            return              # 하위 AI가 받은 지시 - 부모의 Agent 호출이 보낸 글이다. 새 요청(턴)이 아니다
         if ClaudeCodeSource.is_prompt(obj):
             self.turn_id = str(obj.get("uuid") or f"turn@{start}")
             turn = self.ir.turn(self.turn_id, at)
@@ -126,27 +147,35 @@ class ClaudeAdapter:
     def _tool_use(self, block: dict, at):
         name, native = block.get("name"), block.get("id")
         if not isinstance(name, str) or not isinstance(native, str):
+            self.ir.unreadable(str(native or f"tool@{at}"), str(name or "?"), self.turn_id)
             return
         if native in self.seen:
             return              # 같은 호출 줄이 한 파일에 다시 적힌 것(실측: 재개·재시도 때) - 한 번만 받는다
         self.seen.add(native)
         inp = block.get("input") if isinstance(block.get("input"), dict) else {}
-        if name.startswith(CLAUDE_BROWSER_PREFIX):
-            tool = name[len(CLAUDE_BROWSER_PREFIX):]
+        tool = claude_browser_tool(name)
+        if tool is not None:
             self.refs.issue(native)
             if tool == "browser_batch":
                 self.batches.add(native)
                 members = browser_batch_members(inp)
                 evs = [self._pane(t, i, native if k == 0 else f"{native}#{k}", at, call=native)
                        for k, (t, i) in enumerate(members)]
+                if not evs:
+                    self.ir.unreadable(native, tool, self.turn_id)
             else:
                 evs = [self._pane(tool, inp, native, at)]
             self.pending[native] = evs
+            return
+        if name in ("Agent", "Task") and self._subagent(native):
             return
         if not name.startswith(CLAUDE_PREFIX):
             self._context(name, native, inp, at)
             return
         tool = name[len(CLAUDE_PREFIX):]
+        if tool.startswith("app_"):
+            self.pending[native] = self._app(tool, native, inp, at)
+            return
         if tool == "computer_batch":
             actions = [a for a in (inp.get("actions") or []) if isinstance(a, dict)]
             evs = []
@@ -156,6 +185,8 @@ class ClaudeAdapter:
                 evs.append(self._cu(sub_tool, native if k == 0 else f"{native}#{k}", sub, at, call=native,
                                     batch=len(actions)))
             self.pending[native] = [e for e in evs if e]
+            if not evs:
+                self.ir.unreadable(native, tool, self.turn_id)
             return
         ev = self._cu(tool, native, inp, at)
         self.pending[native] = [ev] if ev else []
@@ -213,6 +244,71 @@ class ClaudeAdapter:
             return ir.add(cls="control", kind="display.switch", **base)
         return ir.add(cls="action", kind="claude." + tool[:40], **base)
 
+    def _app(self, tool: str, native: str, inp: dict, at) -> List[Dict[str, Any]]:
+        """앱 하나를 창 뒤에서 다루는 도구(app_*) → desktop 사건. 좌표는 전체 화면이 아니라 **그 창 그림**의 자리이고
+        번호(element_index)는 그 그림의 목록 번호다. 실제 기록으로 확인하지 못해 실행 단계로는 옮기지 않는다
+        (promote=False) - 전체 화면 좌표로 잘못 누르지 않게."""
+        if isinstance(inp.get("app"), str):
+            self.app = inp["app"].replace("\\", "/").rsplit("/", 1)[-1][:60]
+        kinds = {"click": "pointer.click", "type": "text.input", "key": "key.press", "scroll": "pointer.scroll",
+                 "menu": "app.menu", "screenshot": "screenshot", "zoom": "zoom", "ax_find": "window_state",
+                 "list_windows": "window_list"}
+        rows = [(str(a.get("action") or "?"), a) for a in inp.get("actions") or [] if isinstance(a, dict)] \
+            if tool == "app_batch" else [(tool[len("app_"):], inp)]
+        evs = []
+        for k, (word, args) in enumerate(rows):
+            acting = claude_app_acting("app_" + word, args)
+            base = dict(native_id=native if k == 0 else f"{native}#{k}", turn_id=self.turn_id, at=at, call=native,
+                        tool="app_" + word[:30], cu=True, surface="desktop", app=self.app, promote=False,
+                        description=_short(args.get("action_summary")), **self.line)
+            kind = kinds.get(word, "app." + word[:20])
+            if not acting:
+                seen = word in ("screenshot", "zoom", "ax_find", "list_windows", "menu")
+                evs.append(self.ir.add(cls="observation" if seen else "control", kind="window_state" if word == "menu" else kind, **base))
+                continue
+            text = args.get("text") if word == "type" and isinstance(args.get("text"), str) else None
+            evs.append(self.ir.add(cls="action", kind=kind, text=text, keys=str(args.get("combo"))[:40] if word == "key" else None,
+                                   button=args.get("button") if word == "click" else None, **base))
+        if not evs:
+            self.ir.unreadable(native, tool, self.turn_id)
+        return evs
+
+    def _subagent(self, native: str) -> bool:
+        """하위 AI에게 맡긴 호출: 그 AI의 기록을 이 자리에 이어 읽는다(순서가 맞게). 기록이 없으면 False."""
+        if self.subs is None:
+            self.subs = scanner.subagent_files(self.main_path, self.ir.session_id) if self.main_path else {}
+        path = self.subs.pop(native, None)
+        if not path or self.sub_depth >= 4:
+            return False
+        try:
+            handle = scanner.open_source(path)
+        except OSError:
+            return False
+        self.ir.skip(native, "Agent", "하위 AI에게 요청한 일입니다. 그 AI가 한 동작은 바로 뒤에 따로 들어 있습니다.",
+                     turn_id=self.turn_id)
+        saved = (self.line, self.turn_id, self.cwd, self.app, self.frame)
+        self.sub_depth += 1
+        try:
+            with handle:
+                pos = 0
+                for line in handle:
+                    start, pos = pos, pos + len(line)
+                    if len(line) > scanner.HUGE_LINE or not self.wanted(line):
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(obj, dict):
+                        self.feed(obj, path, start, pos)
+        except OSError:
+            self.ir.stats["subagent_errors"] = self.ir.stats.get("subagent_errors", 0) + 1
+        finally:
+            self.sub_depth -= 1
+            self.line, self.turn_id, self.cwd, self.app, self.frame = saved
+        self.ir.stats["subagents"] = self.ir.stats.get("subagents", 0) + 1
+        return True
+
     def _pane(self, tool: str, inp: dict, native: str, at, call: str = None):
         """앱 안 브라우저 호출 하나(묶음이면 원소 하나) → surface=browser 사건. 요소 번호(ref)는 풀지 않는다."""
         op, kind = browser_op(tool, inp)
@@ -224,7 +320,8 @@ class ClaudeAdapter:
                     ref_id=inp.get("ref") if isinstance(inp.get("ref"), str) else None,
                     tab=tab if isinstance(tab, (int, str)) and not isinstance(tab, bool) else None, **self.line)
         if op == "script":
-            base["readonly"] = None          # 무엇을 바꿨는지 구조로 모른다 - 읽기 전용이라고 보지 않는다
+            # 무엇을 바꿨는지 구조로 모른다. 아는 읽기 호출만 있는 코드일 때만 읽기 전용으로 본다(page_script).
+            base["readonly"] = True if page_script.reads_only(inp.get("text") or inp.get("expression")) else None
         elif op == "control":
             base["readonly"] = False
         point = _point(inp.get("coordinate"), None)
@@ -247,7 +344,7 @@ class ClaudeAdapter:
                           amount=inp.get("scroll_amount") if isinstance(inp.get("scroll_amount"), int) else None, **base)
         if kind == "pointer.drag":
             return ir.add(cls="action", kind=kind, point=_point(inp.get("start_coordinate"), None), point2=point, **base)
-        if kind == "browser.navigate":
+        if kind in ("browser.navigate", "browser.preview_start"):
             url = inp.get("url")
             return ir.add(cls="action", kind=kind, url=url if isinstance(url, str) else None, **base)
         if kind == "wait":
@@ -256,9 +353,14 @@ class ClaudeAdapter:
         return ir.add(cls=_OP_CLS[op], kind=kind, point=point, **base)
 
     def _context(self, name: str, native: str, inp: dict, at):
-        if name in _IGNORED_TOOLS:
+        if name in _IGNORED_TOOLS or name.startswith(_APP_PREFIXES):
+            self.ir.skip(native, name, "AI 앱 안에서만 뜻이 있는 일이라 재생할 동작이 아닙니다.", turn_id=self.turn_id)
+            return
+        if name in _TALK_TOOLS:
+            self.ir.skip(native, name, _TALK_TOOLS[name], turn_id=self.turn_id)
             return
         if name == "TodoWrite":
+            self.ir.skip(native, name, "AI가 할 일 목록을 적은 것이라 재생할 동작이 아닙니다.", turn_id=self.turn_id)
             items = [{"text": str(t.get("content") or t.get("activeForm") or "")[:200], "status": t.get("status")}
                      for t in (inp.get("todos") or []) if isinstance(t, dict)]
             self.ir.plans.append({"at": at, "items": items, "turn_id": self.turn_id})
@@ -276,7 +378,9 @@ class ClaudeAdapter:
         timeout = inp.get("timeout") if isinstance(inp.get("timeout"), (int, float)) else None
         readonly = name in _READONLY_TOOLS or label.startswith(_READONLY_PREFIXES)
         ev = self.ir.add(native_id=native, turn_id=self.turn_id, cls="context", kind=kind, at=at, tool=label[:40],
-                         app=self.app, shell=shell, command=command, cwd=self.cwd if shell else None,
+                         app=self.app, shell=shell, command=command, files=_file_changes(name, inp),
+                         background=True if command and inp.get("run_in_background") is True else None,
+                         cwd=self.cwd if shell or kind == "file" else None,
                          timeout_s=(timeout / 1000.0) if timeout else (120.0 if shell else None),
                          readonly=readonly, surface=context_surface(name, kind),
                          op=context_op(name, kind, readonly, inp), **self.line)
@@ -294,10 +398,15 @@ class ClaudeAdapter:
         texts = [b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"]
         text = "\n".join(t for t in texts if isinstance(t, str))
         error_kind = _error_kind(text) if outcome == "error" else None
+        # 'Exit code N'은 명령이 실제로 돌았다는 뜻이다. 출력에 'Permission denied'가 있어도 허락이 안 된 것이 아니다 -
+        # 그렇게 보면 '실행되지 않은 동작'이라며 재생에서 빠진다(실측: 거절로 본 셸 명령 46개 중 14개).
+        ran = evs[0].get("kind") == "shell" and bool(re.match(r"\s*(?:<tool_use_error>\s*)?Exit code -?\d+", text))
+        if ran and error_kind == "permission":
+            error_kind = "error"
         status = None                   # 결과 글은 판정에만 쓰고 남기지 않는다
         if isinstance(tool_result, dict) and tool_result.get("interrupted"):
             status = "interrupted"
-        elif outcome == "error" and (error_kind == "permission" or any(w in text.lower() for w in _REJECTED)):
+        elif outcome == "error" and not ran and (error_kind == "permission" or any(w in text.lower() for w in _REJECTED)):
             status = "denied"
         for ev in evs:
             settle(ev, outcome, at, "line", status)
@@ -322,6 +431,26 @@ class ClaudeAdapter:
 
     def finish(self):
         self.pending.clear()            # 결과를 못 찾은 호출은 outcome·status가 unknown 그대로다
+
+
+def _file_changes(name: str, inp: dict) -> Optional[List[Dict[str, Any]]]:
+    """파일 고치기의 내용(계획 문서의 files 모양). 칸이 하나라도 빠졌으면 None - 반쪽만 옮기지 않는다."""
+    path = inp.get("file_path")
+    if not isinstance(path, str) or not path:
+        return None
+    if name == "Write":
+        return [{"op": "write", "path": path, "content": inp["content"]}] if isinstance(inp.get("content"), str) else None
+    if name not in ("Edit", "MultiEdit"):
+        return None                             # NotebookEdit은 칸(cell) 단위라 글자 바꾸기로 옮길 수 없다
+    raw = inp.get("edits") if name == "MultiEdit" else [inp]
+    edits = []
+    for e in raw if isinstance(raw, list) else []:
+        if not isinstance(e, dict) or not isinstance(e.get("old_string"), str) or not isinstance(e.get("new_string"), str):
+            return None
+        edits.append({"old": e["old_string"], "new": e["new_string"], "all": e.get("replace_all") is True})
+    if len(edits) == 1 and not edits[0]["old"]:     # 빈 텍스트를 바꾸기 = 새 파일 만들기
+        return [{"op": "write", "path": path, "content": edits[0]["new"]}]
+    return [{"op": "edit", "path": path, "edits": edits}] if edits else None
 
 
 def _point(coord, frame) -> Optional[Dict[str, Any]]:

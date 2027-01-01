@@ -33,7 +33,7 @@ def validate_op(op: Dict[str, Any]) -> Dict[str, Any]:
         text = " ".join(text.split())
         if len(text) > 80:
             raise ValueError("이름은 80자까지입니다")
-        out["text"] = text          # 빈 글자 = 자동 이름으로 되돌림
+        out["text"] = text          # 빈 텍스트 = 자동 이름으로 되돌림
     if kind == "unfold":
         out["on"] = bool(op.get("on", True))
     return out

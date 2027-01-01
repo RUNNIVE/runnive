@@ -44,7 +44,7 @@ class _보낸기록:
 
     def __init__(self, 결과=None):
         self.호출 = []
-        self.결과 = 결과 or {"sent": True, "detail": "보냄"}
+        self.결과 = 결과 or {"sent": True, "detail": "전송"}
 
     def __call__(self, **kwargs):
         self.호출.append(kwargs)
@@ -92,7 +92,7 @@ def test_한도_미리_켜기는_내용을_안_적어도_된다():
     만든것 = store.create({"kind": "prime", "time": "02:00", "repeat": "daily",
                         "window_title": "Codex"})
     assert 만든것["text"].strip()
-    assert 만든것["name"] == "한도 미리 켜기"
+    assert 만든것["name"] == "한도 미리 시작"
 
 
 def test_개수에_상한이_있다():
@@ -166,7 +166,7 @@ def test_한참_지난_예약은_보내지_않고_놓쳤다고_남긴다():
     늦은시각 = datetime(2026, 9, 13, 0, 3 + int(GRACE_SECONDS // 60) + 5)
     결과 = _scheduler(store, 보냄, 늦은시각).tick()
     assert 결과 and 결과[0]["result"] == "missed", 결과
-    assert 보냄.호출 == [], "한참 지났는데 보냈다"
+    assert 보냄.호출 == [], "한참 지났는데 전송했다"
     assert store.list()[0]["last_result"] == "missed"
     assert "놓" in store.list()[0]["last_detail"] or "지나서" in store.list()[0]["last_detail"]
 
@@ -202,7 +202,7 @@ def test_입력을_쓰는_중이면_건너뛴다():
                             busy_callback=lambda: "매크로가 실행 중입니다")
     결과 = sched.tick()
     assert 결과[0]["result"] == "skipped_busy", 결과
-    assert 보냄.호출 == [], "다른 것이 키보드를 쓰는데 끼어들었다"
+    assert 보냄.호출 == [], "다른 것이 키보드를 사용하는데 끼어들었다"
     assert store.list()[0]["last_detail"] == "매크로가 실행 중입니다"
 
 
@@ -285,7 +285,7 @@ def _send_with(가짜, text="안녕", title="Codex"):
 def test_창이_없으면_아무것도_치지_않는다():
     결과, 친것 = _send_with(_가짜창([]))
     assert 결과["sent"] is False
-    assert 친것 == [], "창도 못 찾았는데 키를 쳤다"
+    assert 친것 == [], "창도 찾지 못했는데 키를 쳤다"
     assert "찾지 못했" in 결과["detail"]
 
 
@@ -305,8 +305,8 @@ def test_창을_앞으로_못_가져오면_아무것도_치지_않는다():
     가짜 = _가짜창([{"hwnd": 7, "title": "Codex"}], focus_ok=False)
     결과, 친것 = _send_with(가짜)
     assert 결과["sent"] is False
-    assert 친것 == [], "포커스가 막혔는데 키를 쳤다"
-    assert "막았습니다" in 결과["detail"]
+    assert 친것 == [], "포커스가 차단됐는데 키를 쳤다"
+    assert "차단했습니다" in 결과["detail"]
 
 
 def test_앞으로_왔는지_다시_확인하고_친다():
@@ -326,7 +326,7 @@ def test_앞으로_왔는지_다시_확인하고_친다():
     assert 친것.index("ctrl+v") < 친것.index("enter")
 
 
-# ── 보낼 내용의 길이 한도 ─────────────────────────────────────────────────────
+# ── 전송 내용의 길이 한도 ─────────────────────────────────────────────────────
 def test_긴_프롬프트도_받는다():
     """AI에게 이어서 시킬 일을 적다 보면 수만 자가 쉽게 된다.
 
@@ -350,7 +350,7 @@ def test_한도를_넘으면_몇_자인지_알려준다():
             "kind": "prompt", "time": "03:00", "repeat": "daily",
             "window_title": "메모장", "text": "가" * (ps.MAX_PROMPT_TEXT + 1),
         })
-        raise AssertionError("한도를 넘었는데 그냥 받았습니다")
+        raise AssertionError("한도를 넘었는데 받았습니다")
     except AssertionError:
         raise
     except Exception as exc:
@@ -376,7 +376,7 @@ def test_바쁘면_유예_시간_안에서_다시_해_본다():
                         busy_callback=lambda: 바쁨[0], status_callback=said.append)
     assert s.tick()[0]["result"] == "skipped_busy"
     assert s.tick()[0]["result"] == "skipped_busy"
-    assert len([m for m in said if "아직 보내지 못했습니다" in m]) == 1    # 같은 말을 되풀이하지 않는다
+    assert len([m for m in said if "아직 전송하지 못했습니다" in m]) == 1    # 같은 말을 되풀이하지 않는다
     바쁨[0] = None
     now[0] = datetime(2026, 9, 13, 0, 4, 30)
     assert s.tick()[0]["result"] == "sent" and len(보냄.호출) == 1
@@ -398,7 +398,7 @@ def test_보낸_직후_앱을_다시_켜도_두_번_보내지_않는다(repeat):
     보냄 = _보낸기록()
     _다시_켠_예약기(store, 보냄, datetime(2026, 9, 13, 0, 3, 5)).tick()
     assert _다시_켠_예약기(store, 보냄, datetime(2026, 9, 13, 0, 4, 30)).tick() == []
-    assert len(보냄.호출) == 1, "다시 켠 앱이 같은 글을 또 보냈다"
+    assert len(보냄.호출) == 1, "다시 켠 앱이 같은 글을 또 전송했다"
 
 
 def test_보낸_뒤_한참_지나_다시_켜도_놓쳤다고_덮지_않는다():
@@ -504,7 +504,7 @@ def test_지금_보내기와_예약이_겹쳐_치지_않는다():
 
 def test_유예_내내_바빴으면_앱이_꺼졌다고_하지_않고_바빴던_까닭을_남긴다():
     """r20(2026-11-27): 앱은 켜져 있었고 제 시각에 알았는데, 3분 내내 매크로가 돌아 못 보내면 기록이
-    '3분 지나서 알았습니다 (앱이 꺼져 있었거나 PC가 잠들어 있었던 것 같습니다)'로 남아 진짜 까닭이 사라졌다."""
+    '3분 지나서 확인했습니다 (앱이 꺼져 있었거나 PC가 절전 모드였을 수 있습니다)'로 남아 진짜 까닭이 사라졌다."""
     store = _store()
     만든것 = store.create(dict(기본, time="00:03"))
     _만든시각(store, 만든것, datetime(2026, 9, 12, 12, 0))
@@ -594,13 +594,13 @@ def test_바빴던_까닭이_서버의_실제_문구여도_글이_어색하지_�
     now = [datetime(2026, 9, 13, 0, 3, 5)]
     said = []
     s = PromptScheduler(store, sender=_보낸기록(), now_callback=lambda: now[0], status_callback=said.append,
-                        busy_callback=lambda: "매크로 또는 액션 테스트 실행을 먼저 끝내세요.")
+                        busy_callback=lambda: "매크로 또는 액션 테스트 실행을 먼저 종료하세요.")
     for sec in (5, 185):
         now[0] = datetime(2026, 9, 13, 0, 3, 0) + timedelta(seconds=sec)
         s.tick()
     detail = store.list()[0]["last_detail"]
     assert ".." not in detail and ".." not in said[-1], (detail, said[-1])
-    assert "까닭: 매크로 또는 액션 테스트 실행을 먼저 끝내세요)" in detail, detail
+    assert "이유: 매크로 또는 액션 테스트 실행을 먼저 종료하세요)" in detail, detail
 
 
 def test_이미_지난_시각으로_만든_예약은_3분_안이어도_바로_보내지_않는다():
@@ -613,4 +613,4 @@ def test_이미_지난_시각으로_만든_예약은_3분_안이어도_바로_�
     s = PromptScheduler(store, sender=보냄, now_callback=lambda: datetime(2026, 9, 13, 0, 4, 10))
     assert s.tick() == [] and 보냄.호출 == []
     다음날 = PromptScheduler(store, sender=보냄, now_callback=lambda: datetime(2026, 9, 14, 0, 3, 5))
-    assert 다음날.tick()[0]["result"] == "sent", "다음 회차는 보내야 한다"
+    assert 다음날.tick()[0]["result"] == "sent", "다음 회차는 전송해야 한다"

@@ -26,7 +26,7 @@ def test_실행_순서가_비면_그_까닭을_기억한다():
 
 def test_다음_시작은_지난_까닭을_끌고_오지_않는다():
     e = MacroEngine()
-    e.last_start_refusal = "지난번 까닭"
+    e.last_start_refusal = "지난번 이유"
     e.is_running = True                                       # 이미 도는 중 - 조용히 거절하는 길
     assert e.start_macro() is False
     assert e.last_start_refusal is None

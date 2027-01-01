@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ORNel
 # SPDX-License-Identifier: GPL-3.0-only
-"""에이전트 설명서(Agent Skills) 내보내기 - Ornel 워크플로를 Claude Code·Codex가 읽는 SKILL.md로 알린다.
+"""에이전트 설명서(Agent Skills) 내보내기 - Ornel 매크로를 Claude Code·Codex가 읽는 SKILL.md로 알린다.
 
 지키는 것: 단계·기본값·비밀 값은 설명서에 안 들어간다 / Ornel이 만든 폴더(표식 파일)만 쓰고 지운다 /
 명령줄 입력은 JSON 파일로도 넘긴다(셸마다 따옴표 처리가 달라서) / 다른 AI 앱 폴더에 쓰는 경로는 앱 창 요청만.
@@ -74,7 +74,7 @@ def test_알려_두기는_표식_폴더만_쓰고_남의_설명서는_건드리�
     state = manager.status()["installed"][wid]
     assert state == {"claude_code": {"name": name, "stale": False, "missing": False}}
     # 작업 설명을 바꾸면 '다시 알려 두기'가 필요하다
-    store.set_metadata(wid, {"description": "바뀐 설명", "aliases": ["주간 보고 정리해줘"]})
+    store.set_metadata(wid, {"description": "변경된 설명", "aliases": ["주간 보고 정리해줘"]})
     assert manager.status()["installed"][wid]["claude_code"]["stale"] is True
     # 지우기는 표식 폴더만(휴지통으로 보내는 함수에 넘긴다)
     out = manager.uninstall([wid], ["claude_code", "codex"])

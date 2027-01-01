@@ -34,6 +34,9 @@ NATIVE_KEEP_BYTES = 256 * 1024
 # 살아 있다는 표시. 지난번 실행의 마지막 표시 **뒤에** 네이티브 기록이 쓰였을 때만 '충돌로 멈춤'이라고 본다 -
 # 처리된 예외 기록 뒤에도 표시가 이어졌으면 그 뒤로 앱이 살아 있었다는 뜻이다.
 HEARTBEAT_SECONDS = 60.0
+# 처리된 예외가 적혔는데 다음 표시(최대 60초) 전에 강제로 닫히면 '충돌'로 잘못 알렸다 - 켤 때마다 WebView2가 하나쯤 적어,
+# 켜자마자 닫힌 경우가 그랬다. 기록이 늘었는지 이 간격으로 보고, 늘었으면 바로 표시를 남긴다.
+NATIVE_CHECK_SECONDS = 5.0
 
 
 class CrashLog:
@@ -138,7 +141,7 @@ class CrashLog:
             tail = tail[cut + 1:] if cut >= 0 else tail
             tmp = self.native_path + ".tmp"
             with open(tmp, "wb") as handle:
-                handle.write("(오래된 앞부분은 크기 제한으로 지웠습니다)\n".encode("utf-8") + tail)
+                handle.write("(오래된 앞부분은 크기 제한으로 삭제했습니다)\n".encode("utf-8") + tail)
                 handle.flush()
                 os.fsync(handle.fileno())     # 전원이 끊겨도 빈 파일이 기록을 덮지 않게
             os.replace(tmp, self.native_path)
@@ -185,11 +188,22 @@ class CrashLog:
             return
         self._write_marker(dict(session, alive_at=self.clock()))
 
-    def start_heartbeat(self, interval: float = HEARTBEAT_SECONDS):
+    def _native_size(self) -> int:
+        try:
+            return os.path.getsize(self.native_path)
+        except OSError:
+            return 0
+
+    def start_heartbeat(self, interval: float = HEARTBEAT_SECONDS, check: float = NATIVE_CHECK_SECONDS):
         def loop():
+            size, waited = self._native_size(), 0.0
             while not self._ended:
-                time.sleep(interval)
-                self.heartbeat()
+                time.sleep(min(check, interval))
+                waited += min(check, interval)
+                now = self._native_size()
+                if now != size or waited >= interval:
+                    self.heartbeat()
+                    size, waited = now, 0.0
         threading.Thread(target=loop, name="ornel-crash-heartbeat", daemon=True).start()
 
     def end_session(self):
@@ -249,5 +263,5 @@ class CrashLog:
         else:
             lines.append(tr("최근 오류 기록은 없습니다."))
         lines.append("")
-        lines.append(tr("무엇을 하던 중이었는지 한두 줄 적어 주세요:"))
+        lines.append(tr("무엇을 하던 중이었는지 한두 줄 입력해 주세요:"))
         return "\n".join(line for line in lines if line is not None)

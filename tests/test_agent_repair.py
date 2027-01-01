@@ -21,7 +21,7 @@ def _package(root, failure_id, **overrides):
         "failure": {
             "at": time.time(), "kind": "target_not_found", "macro_name": "내매크로",
             "action_name": "로그인 버튼 찾기", "action_index": 6, "cycle_name": "로그인",
-            "why": "저장된 대상을 지금 화면에서 찾지 못했습니다.",
+            "why": "저장된 대상을 현재 화면에서 찾지 못했습니다.",
             "outcome": "매크로 정지",
             "detail": {"요구 유사도": "90%", "최고 탐지 유사도": "46.2%"},
         },
@@ -220,7 +220,7 @@ def test_실패_아이디로_폴더를_벗어날_수_없다():
 # ── 수정안 제출 (적용은 아직 아니다) ────────────────────────────────────────
 
 def _propose(store, **over):
-    payload = dict(workflow_id="내매크로.ams", patch="patch text", reason="이미지가 바뀌었습니다",
+    payload = dict(workflow_id="내매크로.ams", patch="patch text", reason="이미지가 변경됐습니다",
                    expected_fingerprint="fp-1", target="액션 7", before="유사도 90%",
                    after="유사도 70%", connection="codex")
     payload.update(over)
@@ -256,7 +256,7 @@ def test_이유_없는_수정안은_받지_않는다():
                 raise AssertionError(f"빈 값이 통과했다: {bad}")
 
 
-def test_대상_워크플로가_빈_수정안은_성공으로_대기시키지_않는다():
+def test_대상_매크로가_빈_수정안은_성공으로_대기시키지_않는다():
     """빈 workflow_id도 문자열 스키마는 통과한다. 이를 제안 성공으로 받으면 사용자가
     적용을 누른 뒤에야 실패하고, 적용할 수 없는 항목이 제한된 대기열까지 차지한다."""
     with tempfile.TemporaryDirectory() as folder:
@@ -429,7 +429,7 @@ def test_취소한_수정안은_해결됨으로_기록되지_않는다():
 
         store.close(proposal["proposal_id"], "cancelled")
         store.record("f1", {"state": "cancelled", "agent": "codex",
-                            "reason": "이미지가 바뀌었습니다"})
+                            "reason": "이미지가 변경됐습니다"})
 
         history = store.history("f1")
         assert len(history) == 1
@@ -447,7 +447,7 @@ def test_적용한_수정안은_되돌릴_버전과_함께_남는다():
         store.note_rehearsal(proposal["proposal_id"], {"preview": "ok"})
         store.close(proposal["proposal_id"], "applied")
         store.record("f1", {"state": "applied", "agent": "codex", "mode": "offline",
-                            "reason": "이미지가 바뀌었습니다", "target": "액션 7",
+                            "reason": "이미지가 변경됐습니다", "target": "액션 7",
                             "before": "유사도 90%", "after": "유사도 70%",
                             "rehearsal": {"preview": "ok"}, "version_id": "0007",
                             "workflow_id": "내매크로.ams"})
@@ -456,7 +456,7 @@ def test_적용한_수정안은_되돌릴_버전과_함께_남는다():
         assert entry["state"] == "applied"
         assert entry["version_id"] == "0007", "되돌릴 지점이 없으면 복구를 못 한다"
         assert entry["rehearsal"] == {"preview": "ok"}
-        assert entry["before"] and entry["after"], "무엇이 바뀌었는지 남아야 한다"
+        assert entry["before"] and entry["after"], "무엇이 변경됐는지 남아야 한다"
 
 
 def test_수리_이력은_실패_패키지_안에_남는다():
@@ -465,7 +465,7 @@ def test_수리_이력은_실패_패키지_안에_남는다():
         root = os.path.join(folder, "Failures")
         pkg = _package(root, "f1")
         store = _store(root)
-        store.record("f1", {"state": "applied", "agent": "codex", "reason": "고침"})
+        store.record("f1", {"state": "applied", "agent": "codex", "reason": "수정함"})
 
         with open(os.path.join(pkg, "failure.json"), encoding="utf-8") as handle:
             saved = json.load(handle)
@@ -577,7 +577,7 @@ def test_동시에_끝난_수리결과도_둘_다_실패패키지에_남는다()
         assert sorted(item["agent"] for item in store.history("f1")) == ["A", "B"]
 
 
-def test_같은_AI수정안을_동시에_적용해도_워크플로는_한번만_바뀐다():
+def test_같은_AI수정안을_동시에_적용해도_매크로는_한번만_바뀐다():
     """적용 버튼을 두 번 누르거나 요청이 재전송되면 둘 다 proposal을 읽을 수 있다.
     패치 뒤에야 대기열에서 지우면 매크로는 두 번 바뀌고 한 요청은 예외로 끝난다."""
     import backend.server as server
@@ -653,7 +653,7 @@ def test_같은_AI수정안을_동시에_적용해도_워크플로는_한번만_
         assert len(results) == 2
 
 
-def test_AI수정안을_낸_뒤_워크플로가_바뀌면_오래된_패치를_적용하지_않는다():
+def test_AI수정안을_낸_뒤_매크로가_바뀌면_오래된_패치를_적용하지_않는다():
     """AI가 본 버전과 사용자가 승인하는 시점의 버전이 다르면 다시 읽어야 한다.
     승인 순간의 최신 지문을 오래된 패치에 대신 붙이면 충돌 검사가 무력화된다."""
     import backend.server as server
@@ -676,7 +676,7 @@ def test_AI수정안을_낸_뒤_워크플로가_바뀌면_오래된_패치를_�
                 if expected_fingerprint != "fp-new":
                     raise WorkflowStoreError(
                         "workflow_conflict",
-                        "워크플로가 조회한 뒤 변경되었습니다. 다시 읽고 수정해 주세요.",
+                        "매크로가 조회한 뒤 변경되었습니다. 다시 읽고 수정해 주세요.",
                         409,
                     )
                 return {"status": "preview"}
@@ -685,7 +685,7 @@ def test_AI수정안을_낸_뒤_워크플로가_바뀌면_오래된_패치를_�
                 if expected_fingerprint != "fp-new":
                     raise WorkflowStoreError(
                         "workflow_conflict",
-                        "워크플로가 조회한 뒤 변경되었습니다. 다시 읽고 수정해 주세요.",
+                        "매크로가 조회한 뒤 변경되었습니다. 다시 읽고 수정해 주세요.",
                         409,
                     )
                 self.patch_calls += 1
@@ -721,12 +721,12 @@ def test_AI수정안을_낸_뒤_워크플로가_바뀌면_오래된_패치를_�
 
         assert rehearsal.status_code == 409
         assert result.status_code == 409
-        assert workflows.patch_calls == 0, "바뀐 워크플로에 오래된 AI 패치를 적용함"
+        assert workflows.patch_calls == 0, "변경된 매크로에 오래된 AI 패치를 적용함"
         assert repair.pending_count() == 1, "충돌한 수정안은 다시 검토할 수 있어야 함"
 
 
 def test_AI수정은_성공했는데_이력기록만_실패해도_적용실패라고_거짓보고하지_않는다():
-    """워크플로 패치 뒤의 실패 패키지 기록은 부가 작업이다. 디스크 문제로 그 기록만
+    """매크로 패치 뒤의 실패 패키지 기록은 부가 작업이다. 디스크 문제로 그 기록만
     실패했을 때 요청까지 예외가 되면, 이미 바뀐 매크로를 안 바뀐 것으로 오해한다."""
     import backend.server as server
 
@@ -750,7 +750,7 @@ def test_AI수정은_성공했는데_이력기록만_실패해도_적용실패�
 
         workflows = WorkflowStore()
         repair.record = lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            OSError("failure.json 쓰기 실패"))
+            OSError("failure.json 사용 실패"))
         real_values = (
             server.agent_repair, server.workflow_versions,
             server._workflow_store_or_error, server._not_desktop_window,
@@ -782,11 +782,11 @@ def test_사람용_보고서가_적용_여부를_정확히_말한다():
     from backend.failure_package import _repairs_html
 
     applied = _repairs_html([{"state": "applied", "at": time.time(), "agent": "codex",
-                              "reason": "고침", "target": "액션 7"}])
-    assert "적용됨" in applied and "매크로가 실제로 바뀌었습니다" in applied
+                              "reason": "수정함", "target": "액션 7"}])
+    assert "적용됨" in applied and "매크로가 실제로 변경됐습니다" in applied
 
     cancelled = _repairs_html([{"state": "cancelled", "at": time.time(), "agent": "codex",
-                                "reason": "고침"}])
+                                "reason": "수정함"}])
     assert "취소됨" in cancelled
     assert "사용자가 적용하지 않았습니다" in cancelled
     assert "적용되었습니다" not in cancelled, "취소인데 적용된 것처럼 읽힌다"

@@ -19,9 +19,9 @@ def _ask(cond, lap=0, note=""):
 def test_시각_질문은_예_아니오의_뜻을_말한다():
     cond = {"cond_type": "time", "name": "매일 18:00 예약", "time_mode": "daily", "scheduled_time": "18:00:00"}
     first = _ask(cond)
-    assert "예 = 그 시각이 됐다고 치고" in first and "■ 정지" not in first
+    assert "예 = 지정한 시각이 됐다고 가정하고" in first and "■ 정지" not in first
     again = _ask(cond, lap=1)
-    assert again.startswith("[전체 반복 2바퀴째]") and "■ 정지로 끝내세요" in again
+    assert again.startswith("[전체 반복 2회차]") and "■ 정지를 누르세요" in again
 
 
 def test_다른_조건과_따로_준_말은_그대로():

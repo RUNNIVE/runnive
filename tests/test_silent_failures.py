@@ -52,7 +52,7 @@ def _run_with_broken_keyboard(action):
 def test_키를_못_보내면_사용자에게_알린다():
     """예전에는 `except: pass`였다. 키가 하나도 안 눌렸는데 매크로는 성공한 척 넘어갔다."""
     notices = _run_with_broken_keyboard({"type": "key_down", "key": "enter"})
-    assert notices, "키 입력이 통째로 실패했는데 아무 말이 없다"
+    assert notices, "키 입력이 전체 실패했는데 아무 말이 없다"
     assert any("키" in n for n in notices), notices
 
 
@@ -65,7 +65,7 @@ def test_키_실패를_알려도_매크로가_죽지_않는다():
         engine._execute_single_action({"type": "key_down", "key": "enter"})
     finally:
         macro_core.keyboard = saved
-    assert engine.is_running is True, "키 하나 실패로 실행이 멈췄다"
+    assert engine.is_running is True, "키 하나 실패로 실행이 정지했다"
 
 
 def test_같은_키가_계속_실패해도_알림이_도배되지_않는다():
@@ -97,7 +97,7 @@ def test_이미지를_한장도_못_읽으면_화면탓을_하지_않는다():
     joined = " ".join(f"{k} {v}" for k, v in diag.items())
     assert "읽지 못했습니다" in joined, f"원인을 안 알려준다: {diag}"
     assert "유사도" not in joined, f"화면 탓하는 진단이 그대로 남아있다: {diag}"
-    assert notices, "읽기 실패를 조용히 넘어갔다"
+    assert notices, "읽기 실패를 알림 없이 넘어갔다"
 
 
 def test_일부만_못_읽으면_몇_장인지_알려준다():
@@ -136,14 +136,14 @@ def _tiny_png():
 # ── C. 절대 맞을 수 없는 조건 ─────────────────────────────────────────────────
 
 def test_찾을것이_없는_조건을_검사가_잡아낸다():
-    """AI가 만든 워크플로가 validate를 통과하고 나서 영원히 안 맞는 일을 막는다."""
+    """AI가 만든 매크로가 validate를 통과하고 나서 영원히 안 맞는 일을 막는다."""
     import script_format
     state = {"actions": {}, "action_order": [], "cycles": [], "global_sequence": [],
              "conditions": [{"name": "빈이미지", "cond_type": "image", "images": []},
                             {"name": "빈글자", "cond_type": "text", "texts": []}]}
     warnings = " / ".join(script_format.check_state(state))
     assert "빈이미지" in warnings and "찾을 이미지가 하나도 없습니다" in warnings, warnings
-    assert "빈글자" in warnings and "찾을 글자가 하나도 없습니다" in warnings, warnings
+    assert "빈글자" in warnings and "찾을 텍스트가 하나도 없습니다" in warnings, warnings
 
 
 def test_멀쩡한_조건은_경고하지_않는다():
