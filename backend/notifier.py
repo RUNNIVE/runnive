@@ -27,7 +27,7 @@ class _LazyRequests:
 requests = _LazyRequests()
 from PIL import ImageGrab
 
-from . import outbound_log, recording_media
+from . import native_text, outbound_log, recording_media
 
 # 알림에는 사용자 화면 전체가 첨부된다. 엉뚱한 호스트로 나가면 그 자체가 사고이므로 Discord
 # URL은 저장할 때(backend/server.py)와 보낼 때 양쪽에서 형태를 확인한다. Telegram은 URL을
@@ -39,6 +39,50 @@ DISCORD_WEBHOOK_RE = re.compile(
 _HTTP_TIMEOUT = 15  # 스크린샷 업로드까지 감안한 값
 _DISCORD_CONTENT_LIMIT = 2000
 _TELEGRAM_CAPTION_LIMIT = 1024  # sendPhoto의 caption 상한 (sendMessage의 text는 4096)
+_TELEGRAM_TEXT_LIMIT = 4096
+# 메신저로 보내는 사진의 크기(가린 **뒤에** 줄인다). 4K 화면 PNG는 10MB를 넘기도 하고 텔레그램은 너무 길쭉한 사진을 안 받아,
+# 사진 하나 때문에 알림 글까지 안 갔다. 받는 쪽 한도를 실제 서비스로 재지는 못해 넉넉히 작게 잡았다.
+PHOTO_MAX_SIDE = 2560
+PHOTO_MAX_BYTES = 8_000_000
+PHOTO_MAX_RATIO = 10
+_NO_PHOTO_NOTE = "(사진은 전송하지 못했습니다)"
+_PHOTO_UNSURE_NOTE = "(사진이 도착했는지 확인하지 못했습니다)"     # 답을 못 받았다 - 이미 도착했을 수 있다
+# 주소·권한이 틀렸거나 너무 자주 보낸 거절은 글만 보내도 똑같이 거절된다 - 다시 보내지 않는다.
+_TEXT_RETRY_USELESS = (401, 403, 404, 429)
+
+
+def text_units(text):
+    """텔레그램이 세는 글자 수(UTF-16 단위 - 그림 글자는 2)."""
+    return len(str(text).encode("utf-16-le", "surrogatepass")) // 2
+
+
+def fit_text(text, limit=_TELEGRAM_TEXT_LIMIT):
+    """한도를 넘는 글은 앞부분만 남기고, 잘렸다는 것과 얼마나 잘렸는지를 적는다."""
+    text = str(text or "")
+    if text_units(text) <= limit:
+        return text
+    raw = text.encode("utf-16-le", "surrogatepass")[:2 * max(0, limit - 60)]
+    kept = raw.decode("utf-16-le", "ignore")
+    return kept + "\n" + native_text.tr(f"…(전체 {len(text)}자 중 앞 {len(kept)}자)")
+
+
+def messenger_png(image):
+    """메신저가 받을 수 있는 크기의 PNG. 이미 가린 사진만 넘긴다 - 너무 길쭉하면 검은 여백을 붙인다(화면을 더 넣지 않는다)."""
+    from PIL import Image
+    image = image.convert("RGB")
+    image.thumbnail((PHOTO_MAX_SIDE, PHOTO_MAX_SIDE))
+    width, height = image.size
+    wanted = (max(width, -(-height // PHOTO_MAX_RATIO)), max(height, -(-width // PHOTO_MAX_RATIO)))
+    if wanted != image.size:
+        canvas = Image.new("RGB", wanted, "black")
+        canvas.paste(image, ((wanted[0] - width) // 2, (wanted[1] - height) // 2))
+        image = canvas
+    while True:
+        buf = io.BytesIO()
+        image.save(buf, format="PNG")
+        if len(buf.getvalue()) <= PHOTO_MAX_BYTES or max(image.size) <= 400:
+            return buf.getvalue()
+        image = image.resize((max(1, image.width * 3 // 4), max(1, image.height * 3 // 4)))
 
 # 동시에 날아가는 전송 수 상한. "항상" 모드 트리거는 조건이 감지되어 있는 동안 매 폴링마다
 # 알림을 요청할 수 있는데(그 트리거 모드의 기존 반복 동작 그대로다), 그때마다 스레드를 새로
@@ -228,7 +272,7 @@ def masked_grab_judgment(config, region=None, window=None):
     return masked_grab_screen(config, region)
 
 
-def capture_judgment_png(config, region=None, max_side=1600):
+def capture_judgment_png(config, region=None, max_side=1600, messenger=False):
     """판단 질문에 붙일 사진(Telegram·창 없이 묻기). 못 찍거나 못 가리면 예외.
     region이 judgment.photo_target의 {"window", "region"}이면 그 창만 찍고, 안 되면 그 영역을 가려서 찍는다."""
     from .screen_capture import image_png_bytes
@@ -243,7 +287,7 @@ def capture_judgment_png(config, region=None, max_side=1600):
         image, _origin = masked_grab_screen(config, region)
     if max(image.size) > max_side:
         image.thumbnail((max_side, max_side))
-    return image_png_bytes(image)
+    return messenger_png(image) if messenger else image_png_bytes(image)
 
 
 @recording_media.outside_capture
@@ -273,9 +317,7 @@ def capture_alert_png(config=None, focus=None):
                     kind = "all"
             else:
                 kind = "all"
-        buf = io.BytesIO()
-        img.save(buf, format="PNG")
-        return buf.getvalue(), kind
+        return messenger_png(img), kind
     except Exception as e:
         print(f"[notifier] 스크린샷 캡처 실패: {e}")
         return None, None
@@ -287,26 +329,39 @@ def send_discord_alert(webhook_url, message, png=None, photo=None, kind="알림"
     webhook_url = (webhook_url or "").strip()
     if not DISCORD_WEBHOOK_RE.match(webhook_url):
         return False, "Discord 웹훅 URL 형식이 아닙니다."
-    message = str(message or "")[:_DISCORD_CONTENT_LIMIT]
+    message = str(message or "")
+    label = PHOTO_LABELS.get(photo) if png else None
+    size = len(png) if png else 0
     try:
+        content = message[:_DISCORD_CONTENT_LIMIT]
         if png:
             # multipart로 보낼 때 Discord는 JSON 본문을 payload_json 폼 필드로 받는다.
             resp = requests.post(
                 webhook_url,
-                data={"payload_json": json.dumps({"content": message})},
+                data={"payload_json": json.dumps({"content": content})},
                 files={"file": ("automouse.png", png, "image/png")},
                 timeout=_HTTP_TIMEOUT,
             )
         else:
-            resp = requests.post(webhook_url, json={"content": message}, timeout=_HTTP_TIMEOUT)
+            resp = requests.post(webhook_url, json={"content": content}, timeout=_HTTP_TIMEOUT)
         ok = 200 <= resp.status_code < 300
-        outbound_log.record("Discord", kind, photo=PHOTO_LABELS.get(photo) if png else None,
-                            size=len(png) if png else 0, ok=ok)
-        if ok:
-            return True, "Discord 전송 성공"
-        return False, f"Discord 전송 실패 (HTTP {resp.status_code})"
+        status = resp.status_code
+        detail = "Discord 전송 성공" if ok else f"Discord 전송 실패 (HTTP {status})"
     except Exception as e:
-        return False, f"Discord 전송 실패: {_scrub(str(e), webhook_url)}"
+        # 답을 못 받았을 뿐 이미 나갔을 수 있다 - 실패로라도 기록한다.
+        ok, status, detail = False, None, f"Discord 전송 실패: {_scrub(str(e), webhook_url)}"
+    outbound_log.record("Discord", kind, photo=label, size=size, ok=ok)
+    if ok or not png or status in _TEXT_RETRY_USELESS:
+        return ok, detail
+    note = _PHOTO_UNSURE_NOTE if status is None else _NO_PHOTO_NOTE
+    sent, text_detail = send_discord_alert(webhook_url, _without_photo(message, _DISCORD_CONTENT_LIMIT, note), kind=kind)
+    return sent, f"{text_detail} {note}" if sent else detail
+
+
+def _without_photo(message, limit, note):
+    """사진 전송에 실패해 글만 보낼 때의 글. 안내가 한도 밖으로 잘리지 않게 자리를 남긴다."""
+    note = "\n" + native_text.tr(note)
+    return fit_text(message, limit - text_units(note)) + note
 
 
 def send_telegram_alert(bot_token, chat_id, message, reply_markup=None,
@@ -317,34 +372,50 @@ def send_telegram_alert(bot_token, chat_id, message, reply_markup=None,
     chat_id = str(chat_id or "").strip()
     if not bot_token or not chat_id:
         return False, "Telegram 봇 토큰과 chat id가 모두 필요합니다."
+    message = str(message or "")
+    if png and text_units(message) > _TELEGRAM_CAPTION_LIMIT:
+        # 사진 설명 칸에는 1,024자만 들어간다 - 사진을 먼저 보내고 글은 따로 전부 보낸다(버튼은 글에 단다).
+        photo_ok, photo_detail = send_telegram_alert(bot_token, chat_id, "", png=png, photo=photo, kind=kind)
+        note = _PHOTO_UNSURE_NOTE if _PHOTO_UNSURE_NOTE in photo_detail else _NO_PHOTO_NOTE
+        text_ok, text_detail = send_telegram_alert(
+            bot_token, chat_id, message if photo_ok else _without_photo(message, _TELEGRAM_TEXT_LIMIT, note),
+            reply_markup=reply_markup, kind=kind)
+        return text_ok, f"{text_detail} {note}" if text_ok and not photo_ok else text_detail
+    label = PHOTO_LABELS.get(photo) if png else None
+    size = len(png) if png else 0
     try:
         extra = {"reply_markup": reply_markup} if reply_markup else {}
         if png:
             resp = requests.post(
                 f"https://api.telegram.org/bot{bot_token}/sendPhoto",
-                data={"chat_id": chat_id, "caption": message[:_TELEGRAM_CAPTION_LIMIT], **extra},
+                data={"chat_id": chat_id, "caption": message, **extra},
                 files={"photo": ("automouse.png", png, "image/png")},
                 timeout=_HTTP_TIMEOUT,
             )
         else:
             resp = requests.post(
                 f"https://api.telegram.org/bot{bot_token}/sendMessage",
-                data={"chat_id": chat_id, "text": message[:4096], **extra},
+                data={"chat_id": chat_id, "text": fit_text(message), **extra},
                 timeout=_HTTP_TIMEOUT,
             )
         try:
             body = resp.json() or {}
         except Exception:
             body = {}
-        outbound_log.record("Telegram", kind, photo=PHOTO_LABELS.get(photo) if png else None,
-                            size=len(png) if png else 0, ok=resp.status_code == 200 and bool(body.get("ok")))
-        if resp.status_code == 200 and body.get("ok"):
-            return True, "Telegram 전송 성공"
+        status = resp.status_code
+        ok = status == 200 and bool(body.get("ok"))
         # 텔레그램은 실패 사유를 description에 담아준다 ("chat not found" 등) - 토큰은 URL에만
         # 있고 응답 본문에는 없으므로 그대로 보여줘도 안전하다.
-        return False, f"Telegram 전송 실패: {body.get('description') or f'HTTP {resp.status_code}'}"
+        detail = "Telegram 전송 성공" if ok else f"Telegram 전송 실패: {body.get('description') or f'HTTP {status}'}"
     except Exception as e:
-        return False, f"Telegram 전송 실패: {_scrub(str(e), bot_token)}"
+        ok, status, detail = False, None, f"Telegram 전송 실패: {_scrub(str(e), bot_token)}"
+    outbound_log.record("Telegram", kind, photo=label, size=size, ok=ok)
+    note = _PHOTO_UNSURE_NOTE if status is None else _NO_PHOTO_NOTE
+    if ok or not png or not message or status in _TEXT_RETRY_USELESS:
+        return ok, f"{detail} {note}" if png and status is None else detail
+    sent, text_detail = send_telegram_alert(bot_token, chat_id, _without_photo(message, _TELEGRAM_TEXT_LIMIT, note),
+                                            reply_markup=reply_markup, kind=kind)
+    return sent, f"{text_detail} {note}" if sent else detail
 
 
 def send_all_configured_alerts_sync(config, message):

@@ -30,12 +30,14 @@ _refuses_secret_into_variable.)
 
 import base64
 import ctypes
+import functools
 import json
 import os
 import re
 import threading
 import time
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote, quote_plus
 
 # 매크로 안에서 비밀을 가리키는 방법. 기존 `${입력명}`과 같은 모양이라 새 문법을
 # 배울 필요가 없다.
@@ -279,6 +281,22 @@ class CredentialStore:
             value, _count = mask_typed_secrets(value, secrets)
         return _scrub_value(value, secrets)
 
+    def scrub_gap(self) -> str:
+        """가릴 값을 알 수 없는 까닭(보관함 파일이 있는데 읽지 못함). 읽었거나 파일이 없으면 "". 밖으로 보내는 길은 이 글이
+        있으면 보내지 않는다(server.scrub_outgoing) - scrub은 로그용이라 이때도 예외 없이 원문을 돌려준다."""
+        try:
+            stat = os.stat(self.path)
+        except FileNotFoundError:
+            return ""
+        except OSError:
+            stat = None
+        if stat is not None:
+            self._loaded_secrets()          # 읽으면 그 결과를 기억한다 - 뒤이은 scrub이 같은 값으로 가린다
+            if self._scrub_cache_key == (stat.st_mtime_ns, stat.st_size, self._generation):
+                return ""
+        return ("보안 키 보관함 파일을 읽을 수 없어 보안 키를 가리지 못합니다. RUNNIVE를 다시 실행해도 같으면 이 파일을 다른 폴더로 "
+                f"옮기고 보안 키를 다시 저장하세요: {self.path}")
+
     def mask_typed(self, data: Any):
         """녹화로 한 글자씩 저장된 키 입력을 이어 붙여 저장된 자격증명 값과 같은 글자가 나오면 그 키들을 가린
         **사본** → (사본, 가린 키 수). 꾸러미·AI가 읽는 원문처럼 매크로를 글로 내보내기 **전에** 부른다."""
@@ -306,18 +324,24 @@ class CredentialStore:
                 # 파일이 깨졌다. 마지막으로 알던 목록으로라도 가린다 - 못 읽는다고
                 # 원문을 그대로 흘리면, 가리기가 있으나 마나가 된다.
                 return self._scrub_cache
-            secrets, locked = [], []
+            secrets, locked, missed = [], [], False
             for name in entries:
                 try:
                     secret = self.get(name)
-                except CredentialError as exc:
-                    if exc.code == "credential_locked":
+                except Exception as exc:
+                    code = getattr(exc, "code", "")
+                    if code == "credential_locked":
                         locked.append(name)
+                    elif code != "credential_not_found":        # 방금 지운 이름이 아니다 - 값을 꺼내다 실패했다
+                        missed = True
                     continue
                 # 너무 짧은 값은 거르지 않는다. "1234"를 가리기 시작하면 멀쩡한 좌표와
                 # 시간까지 전부 ●로 바뀌어 로그가 못 쓰게 된다.
                 if secret and len(secret) >= 6:
                     secrets.append(secret)
+            if missed:
+                # 빠진 값이 있는 읽기는 기억하지 않는다 - scrub_gap이 알리고 다음에 다시 읽는다. 전에 알던 값은 계속 가린다.
+                return list(dict.fromkeys(self._scrub_cache + secrets))
             self._scrub_cache_key, self._scrub_cache, self._locked_cache = key, secrets, locked
             return secrets
 
@@ -641,14 +665,39 @@ def restore_masked(data: Any, before: Any, mask) -> Any:
     return out
 
 
+# 스크립트 따옴표 안의 표기(script_format._ESCAPES와 같다 - tests/test_promises_hold.py가 맞대 본다).
+_SCRIPT_ESCAPES = str.maketrans({"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"})
+
+
+def _spellings(secret: str) -> set:
+    """한 비밀번호가 글 속에 나타나는 모양들. 따옴표·역슬래시·줄바꿈·한글이 든 비밀번호는 글로 바뀌면서 표기가 달라져,
+    저장한 그대로만 찾으면 꾸러미와 AI가 읽는 원문에 그대로 나갔다(2027-01-02)."""
+    return {secret,
+            secret.translate(_SCRIPT_ESCAPES),                                          # .ams 스크립트
+            json.dumps(secret, ensure_ascii=False)[1:-1], json.dumps(secret)[1:-1],     # JSON
+            repr(secret)[1:-1],                                                         # 파이썬 오류 문구 속 경로·값
+            *(encode(secret, safe=safe, errors="replace")                               # 웹페이지 주소
+              for encode in (quote, quote_plus) for safe in ("", "*", "!'()*"))}
+
+
+@functools.lru_cache(maxsize=4)         # 상태 글 한 줄마다 부른다 - 보안 키가 그대로면 다시 만들지 않는다
+def spellings_of(secrets: frozenset) -> List[str]:
+    """가릴 글자들, 긴 것부터 - 일부만 가려 나머지가 남지 않게."""
+    return sorted({spelling for secret in secrets for spelling in _spellings(secret)}, key=len, reverse=True)
+
+
 def _scrub_value(value: Any, secrets: List[str]) -> Any:
+    return _mask_all(value, spellings_of(frozenset(secrets)))
+
+
+def _mask_all(value: Any, texts: List[str]) -> Any:
     if isinstance(value, str):
-        for secret in secrets:
-            if secret in value:
-                value = value.replace(secret, MASK)
+        for text in texts:
+            if text in value:
+                value = value.replace(text, MASK)
         return value
     if isinstance(value, dict):
-        return {key: _scrub_value(item, secrets) for key, item in value.items()}
+        return {key: _mask_all(item, texts) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_scrub_value(item, secrets) for item in value]
+        return [_mask_all(item, texts) for item in value]
     return value

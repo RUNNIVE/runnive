@@ -177,6 +177,64 @@ def test_판단_사진의_종류는_한_곳에서_적는다():
     assert 'photo=judgment.photo_label({"capture_region": region, "capture_window": window})' in server
 
 
+# 보안 키·비밀 입력 값이 밖으로 나가는 글에 섞이지 않는다(2027-01-02 자리 조사). {자리: 가리는 곳}
+# 표에 없는 자리가 생기면 실패한다. PC 안 AI(local_ai)도 같은 관문을 지난다 - 도움말의 약속에 예외가 없다.
+OUTGOING_TEXT = {
+    ("backend/headless_judge.py", "ask"): "_outgoing_payload(",               # 판단 질문·후보·변수 → Claude·Codex·PC 안 AI
+    ("backend/headless_judge.py", "ask_text"): "self._outgoing(prompt)",      # 말로 만들기·한도 미리 켜기(prime)
+    ("backend/headless_judge.py", "continue_work"): "text = self._outgoing(text)",   # 이어가기 예약
+    ("backend/headless_judge.py", "run_task"): "text = self._outgoing(text)",        # AI에게 작업 요청
+    ("backend/remote_answer.py", "_send"): "self._clean(pending.get(",        # 텔레그램 질문 글·버튼
+    ("backend/remote_answer.py", "_shown_options"): "self._clean(label)",
+    ("backend/remote_answer.py", "_close"): "self._clean(tr(note))",          # 질문 닫힘(고른 답 이름)
+    ("backend/remote_answer.py", "_handle"): "self._clean(tr(text))",         # 버튼을 누른 사람에게 뜨는 답
+    ("backend/server.py", "_send_notify_alert"): "text = scrub_outgoing(str(message))",     # 🔔 알림·실패 알림
+    ("backend/server.py", "weekly_digest_send"): "scrub_outgoing(weekly_digest(",           # 주간 일지
+    ("backend/server.py", "bundle_export"): "name=name, scrub=scrub_outgoing",              # 📦 패키지
+    ("backend/server.py", "scrub_outgoing"): "credentials.scrub_gap()",     # 위 자리 모두의 관문: 보관함을 못 읽으면 보내지 않는다
+    ("backend/server.py", "_protect_agent_api"): "await _withhold_agent_answer(path, response)",   # 연결된 AI·명령줄에게 가는 모든 답
+    ("backend/server.py", "_can_hide_secrets"): "scrub_outgoing(",
+    ("backend/rehearsal_scene_generation.py", "document_check"): "vault.scrub(prompt) != prompt",   # 예시 장면: 있으면 거절
+    ("backend/rehearsal_scene_generation.py", "document_check "): "vault.scrub_gap() or",
+}
+
+
+def test_보관함을_못_읽어도_처리하는_AI_경로는_정해_둔_것뿐이다():
+    """나머지는 아무 일도 하지 않고 오류로 끝난다. 여기에 더하려면 답에서 내용이 빠지는지(_withhold_agent_answer) 확인한다."""
+    import backend.server as server
+    passes = {(method, route.path.removeprefix("/api/agent")) for route in server.app.routes
+              if getattr(route, "path", "").startswith("/api/agent/") for method in route.methods
+              if method != "HEAD" and server._answers_without_vault(route.path.removeprefix("/api/agent"), method)}
+    assert passes == {
+        ("GET", "/capabilities"), ("GET", "/authoring-guide"), ("GET", "/info"), ("GET", "/health"),
+        ("POST", "/connections/heartbeat"), ("POST", "/usage"), ("POST", "/notify"), ("POST", "/signals"),
+        ("POST", "/runs"), ("POST", "/workflows/run"), ("GET", "/runs/active"), ("GET", "/runs/{run_id}"),
+        ("POST", "/runs/{run_id}/stop"), ("POST", "/runs/{run_id}/decision"), ("POST", "/hybrid/sessions/{session_id}/stop"),
+        ("POST", "/authoring/recordings/{session_id}/stop"), ("DELETE", "/authoring/recordings/{session_id}")}
+
+
+def test_밖으로_나가는_글은_모두_가린_뒤에_보낸다():
+    import ast
+    sources = {rel: open(os.path.join(ROOT, rel), encoding="utf-8").read() for rel in {rel for rel, _f in OUTGOING_TEXT}}
+
+    def functions(rel):
+        return {node.name: ast.get_source_segment(sources[rel], node) for node in ast.walk(ast.parse(sources[rel]))
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    found = {rel: functions(rel) for rel in sources}
+    for (rel, name), gate in OUTGOING_TEXT.items():
+        assert gate in found[rel][name.strip()], f"{rel}의 {name}이(가) 보안 키를 가리지 않습니다"
+    # AI를 실제로 부르는 함수는 위 표의 것뿐이다.
+    callers = {name for name, body in found["backend/headless_judge.py"].items()
+               if re.search(r"self\.(?:json_)?askers\[|_run\(job, _prefix\(exe\) \+", body)}
+    assert callers == {name for rel, name in OUTGOING_TEXT if rel == "backend/headless_judge.py"}
+    # 알림 채널로 보내는 자리: 위 둘과 '테스트' 버튼(정해진 글). 판단기·텔레그램은 가리기를 연결해서만 만든다.
+    senders = {name for name, body in found["backend/server.py"].items() if "notifier.send_all_configured_alerts" in _code_only(body)}
+    assert senders == {"_send_notify_alert", "weekly_digest_send", "test_notify"}, senders
+    for rel, text in _backend_files():
+        for made in re.findall(r"(?<!class )\b(?:HeadlessJudge|TelegramAnswerer)\([^\n]*", _code_only(text)):
+            assert "scrub=scrub_outgoing" in made, f"{rel}: {made}"
+
+
 def test_판단_찍기의_기본값은_안_가린_사진을_찍지_않는다():
     from backend.headless_judge import HeadlessJudge
     from backend.remote_answer import TelegramAnswerer
@@ -549,6 +607,7 @@ def test_바뀐_점을_쓰는_자리는_누가_보는지_정해져_있다():
 # 어느 회차를 보냈는지가 메모리에만 있어, 보낸 직후 앱이 다시 켜지면(업데이트·충돌) 같은 글이 또 나갔다.
 _PROMPT_FIRE_CALLERS = {
     ("backend/prompt_scheduler.py", "tick"): "정한 회차 - occurrence를 넘겨 전송하기 전에 파일에 저장한다",
+    ("backend/prompt_scheduler.py", "_send_to_window_later"): "한도를 기다리는 동안 전송 방법을 창으로 변경한 예약 - 회차는 기다리기 전에 남겼다",
     ("backend/server.py", "local_send_prompt_schedule_now"): "사용자가 누른 '지금 바로 전송' - 회차가 아니다",
 }
 
@@ -1286,7 +1345,7 @@ def test_recording_media_exit_inventory():
             'list_macros>_snapshot_current_target snapshot_unlocked>macro_data_dict '
         ).strip(),
         "backend/agent_workflows.py": (
-            '_ams_text>generate_script _mask_source>generate_script compile_simple>generate_script '
+            '_ams_text>generate_script _masked_source>generate_script compile_simple>generate_script '
             'get_source>generate_script '
         ).strip(),
         "backend/app_browser.py": (
@@ -1313,6 +1372,8 @@ def test_recording_media_exit_inventory():
             'masked_grab_screen>grab_screen send_all_configured_alerts_sync>capture_alert_png '
             'send_all_configured_alerts_sync>send_discord_alert '
             'send_all_configured_alerts_sync>send_telegram_alert '
+            'send_discord_alert>send_discord_alert send_telegram_alert>send_telegram_alert '
+            'send_telegram_alert>send_telegram_alert send_telegram_alert>send_telegram_alert '
         ).strip(),
         "backend/recording_media.py": "run>grab_screen",
         "backend/rehearsal_workspace.py": (
@@ -1358,11 +1419,12 @@ def test_recording_media_exit_inventory():
             'build>ZipFile build>generate_script build>writestr build>writestr read>ZipFile '
         ).strip(),
         "macro_core.py": (
-            '_apply_file_op>copy2 _apply_file_op>copytree _browser_control>_expand_placeholders _capture_for_conditions>_grab_screen '
-            '_crop_for_screenshot>_grab_screen _expand_command>_expand_placeholders '
+            # 파일 작업의 복사·다른 드라이브로 옮기기 - 사용자가 적은 경로끼리만 옮긴다(녹화 사진·영상은 읽지 않는다).
+            '_apply_file_op>copytree _browser_control>_expand_placeholders _capture_for_conditions>_grab_screen '
+            '_copy_file>copy2 _crop_for_screenshot>_grab_screen _expand_command>_expand_placeholders '
             '_find_all_matches>_grab_screen _grab_screen>grab _grab_screen>grab '
             '_grab_screen>screenshot _launch_program>_expand_placeholders _launch_program>_expand_placeholders '
-            '_on_mouse_recorded_event_locked>_grab_click_snap _paste_text>_expand_placeholders '
+            '_move_to_free_place>copytree _on_mouse_recorded_event_locked>_grab_click_snap _paste_text>_expand_placeholders '
             '_paste_text>_guard_secret_paste _private_checked_snap>grab _read_screen_code>_grab_screen _read_screen_text>_grab_screen '
             '_structure_fingerprint>macro_data_dict _ui_element_action>_expand_placeholders '
             '_verify_recorded_click>grab _wait_for_readable_screen>grab load_from_file>macro_data_dict '
@@ -1588,6 +1650,92 @@ def test_엔진이_값을_보이는_자리가_늘면_가리기를_따져_보게_
                     "shown_text", "format_variable_value"}:
                 found.add(method.name)
     assert found == set(ENGINE_SHOWS_VALUES)
+
+
+# 저장한 보안 키의 값을 꺼내 글과 맞대 보는 함수 전부. 글을 가리는 일은 _scrub_value(키의 여러 표기를 함께 찾는다) 하나가 한다.
+READS_STORED_SECRETS = {"locked_names", "scrub", "mask_typed", "scrub_gap"}
+
+
+def test_저장한_보안_키는_글로_바뀐_모양이어도_가린다(tmp_path):
+    """따옴표·역슬래시·줄바꿈·한글이 든 키가 꾸러미와 AI가 읽는 원문에 그대로 나갔다(2027-01-02)."""
+    import io
+    import json
+    import zipfile
+    from urllib.parse import quote, quote_plus
+    import script_format
+    from backend import credentials, workflow_bundle
+
+    store = credentials.CredentialStore(str(tmp_path / "credentials.json"))
+    secrets = {"역슬래시": "Pa\\\\ss99word", "따옴표": 'Pa"ss99word', "줄바꿈": "line1aaa\nline2bbb", "탭": "ab\tcd#99ef",
+               "한글": "비밀번호 가나다", "끝": "ending99\\", "보통": "PlainSecret99"}
+    for name, value in secrets.items():
+        store.set(name, value)
+    for value in secrets.values():
+        assert value.translate(credentials._SCRIPT_ESCAPES) == script_format._q(value)[1:-1]
+        for text in (value, script_format._q(value), json.dumps(value), json.dumps(value, ensure_ascii=False), repr(value),
+                     "https://a.b/?q=" + quote(value), "https://a.b/?q=" + quote_plus(value)):
+            assert credentials.MASK in store.scrub(f"앞 {text} 뒤"), text
+        for shape in ({"a": [value]}, [f"x{value}"]):
+            assert value not in str(store.scrub(shape))
+    state = script_format.parse_script('variable "v" text="a"\n')
+    state["variables"] = dict(secrets)
+    state["variable_initial"] = dict(secrets)
+    blob, info = workflow_bundle.build(state, name="작업", scrub=store.scrub)
+    written = zipfile.ZipFile(io.BytesIO(blob)).read(workflow_bundle.WORKFLOW).decode("utf-8")
+    assert info["masked"] and not set(secrets.values()) & set(script_format.parse_script(written)["variables"].values())
+    assert store.scrub("평범한 로그 line1 C:\\a") == "평범한 로그 line1 C:\\a"
+
+
+def test_JSON_글_안에_든_보안_키도_꾸러미와_AI가_읽는_원문과_실행_글에서_가린다(tmp_path):
+    """웹 요청의 답처럼 JSON 글이 된 변수 값은 스크립트로 쓰이며 표기가 한 번 더 바뀐다 - 글만 가리면 못 찾았다."""
+    import io
+    import json
+    import zipfile
+    import script_format
+    from backend import credentials, workflow_bundle
+    from backend.agent_workflows import AgentWorkflowStore
+    from macro_core import MacroEngine
+
+    store = credentials.CredentialStore(str(tmp_path / "credentials.json"))
+    for number, value in enumerate(("Pa\\ss99word", 'Pa"ss99word', "line1aaa\nline2bbb", "ending99\\")):
+        store.set("키", value)
+        state = script_format.parse_script('variable "답" text="a"\n')
+        state["variables"]["답"] = state["variable_initial"]["답"] = json.dumps({"pw": value})
+        blob, info = workflow_bundle.build(state, name="작업", scrub=store.scrub)
+        written = zipfile.ZipFile(io.BytesIO(blob)).read(workflow_bundle.WORKFLOW).decode("utf-8")
+        reader = AgentWorkflowStore.__new__(AgentWorkflowStore)
+        reader.source_masker, reader.source_scrub = store.mask_typed, store.scrub
+        reader.script, reader.assets_dir = script_format, str(tmp_path)
+        shown, masked = reader._mask_source("작업.ams", state, script_format.generate_script(state))
+        assert info["masked"] and masked
+        for text in (written, shown):
+            assert json.loads(script_format.parse_script(text)["variables"]["답"]) == {"pw": credentials.MASK}, number
+        engine = MacroEngine()
+        engine._resolved_secrets = {value}
+        assert engine._mask_known_secrets("답: " + json.dumps({"pw": value})) == '답: {"pw": "●●●●"}'
+
+
+def test_보안_키를_가리지_못하면_매크로_원문을_AI에게_주지_않는다():
+    from backend.agent_workflows import AgentWorkflowStore, WorkflowStoreError
+
+    def broken(_value):
+        raise OSError("보관함을 읽지 못함")
+    for masker, scrub in ((broken, None), (None, broken)):
+        reader = AgentWorkflowStore.__new__(AgentWorkflowStore)
+        reader.source_masker, reader.source_scrub = masker, scrub
+        with pytest.raises(WorkflowStoreError):
+            reader._mask_source("작업.ams", {}, "secret-text")
+
+
+def test_저장한_보안_키를_읽는_자리가_늘면_가리는_법을_따져_보게_한다():
+    import ast
+    found = set()
+    for _rel, src in _backend_files():
+        for node in ast.walk(ast.parse(src)):
+            if isinstance(node, ast.FunctionDef) and any(
+                    isinstance(c, ast.Call) and getattr(c.func, "attr", "") == "_loaded_secrets" for c in ast.walk(node)):
+                found.add(node.name)
+    assert found == READS_STORED_SECRETS
 
 
 def test_화면_글에_찾아_바꾸기의_찌꺼기가_남지_않는다():

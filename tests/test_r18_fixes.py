@@ -48,7 +48,7 @@ def test_기다리는_줄의_리허설_질문은_예_아니오가_무엇인지_�
     engine._dry_run_check_trigger(cond, {"check_once": True, "timeout": 30})
     assert "지금 한 번 확인합니다" in asked[-1]
     engine._dry_run_check_trigger(cond, {"timeout": 0})
-    assert asked[-1] == ""
+    assert "최대 대기가 0이라" in asked[-1] and "리허설을 종료합니다" in asked[-1]
     # 시간 조건은 원래의 시간 안내를 쓴다(덮어쓰지 않는다)
     engine._dry_run_check_trigger({"cond_type": "time", "scheduled_time": "09:00"}, {"timeout": 30})
     assert asked[-1] == ""

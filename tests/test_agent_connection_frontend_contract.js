@@ -41,19 +41,19 @@ check(/class _NoCacheStaticFiles\(StaticFiles\)/.test(serverPy)
 check(/serve_frontend[\s\S]{0,300}no-cache/.test(serverPy),
     'index.html 자체에 no-cache가 없습니다 - 그러면 새 main.js를 가리키는 태그를 못 봅니다.');
 check(html.includes('api.downloadDiagnostics(this, true)'), '홈 실패 카드의 진단 ZIP 버튼이 없습니다.');
-check(html.includes('기존 클립보드 내용을 덮어쓰며 자동 복원하지 않습니다.'),
+check(html.includes('붙여넣을 때 클립보드 내용을 덮어씁니다.'),
     'paste의 클립보드 덮어쓰기 경고가 도움말에 없습니다.');
 check(html.includes('confirmation_required') && html.includes('실행할 때마다 다시 확인합니다.'),
     '민감 매크로의 매 실행 승인 안내가 도움말에 없습니다.');
 check(js.includes("settings/agent-authoring/pending"), '녹화 승인 대기 조회가 없습니다.');
-check(html.includes('answerAgentRecording(true)') && js.includes('async answerAgentRecording'),
+check(html.includes('answerAgentRecording(true)') && /^    (async )?answerAgentRecording\(/m.test(js),
     '녹화 승인 동작이 없습니다.');
 
 // 연결된 AI가 **처음 돌리는** 매크로도 사람이 한 번 봐야 한다. 화면이 없으면 서버가
 // 막기만 하고 사용자는 허락할 방법이 없어, 그 매크로는 영영 실행되지 않는다.
 check(html.includes('agent-run-approval-modal'), 'AI 실행 승인 모달이 없습니다.');
 check(js.includes('settings/agent-run-approvals/pending'), '실행 승인 대기 조회가 없습니다.');
-check(html.includes('answerAgentRunApproval(true)') && js.includes('async answerAgentRunApproval'),
+check(html.includes('answerAgentRunApproval(true)') && /^    (async )?answerAgentRunApproval\(/m.test(js),
     '실행 승인 동작이 없습니다.');
 check(js.includes('pollAgentRunApproval'), '실행 승인 요청을 주기적으로 확인하지 않습니다.');
 // 승인 창에 이름만 뜨면 형식적인 절차가 된다 - 무엇을 하는 매크로인지 같이 보여야 한다.
@@ -63,7 +63,7 @@ check(html.includes('agent-run-approval-browser') && js.includes('browser_target
     '관리형 브라우저 클릭 승인 창에 실제 대상이 표시되지 않습니다.');
 check(html.includes('agent-hybrid-decision-modal')
     && js.includes("settings/agent-hybrid/pending")
-    && js.includes('async answerHybridDecision'),
+    && /^    (async )?answerHybridDecision\(/m.test(js),
     '사용자에게 넘긴 브라우저 판단을 앱에서 답할 수 없습니다.');
 check(toast.includes('settings/agent-hybrid/pending')
     && toast.includes("current.kind === 'hybrid'"),

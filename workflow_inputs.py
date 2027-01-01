@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import math
+from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 INPUT_TYPES = ("text", "number", "boolean", "secret")
@@ -253,13 +254,21 @@ def schema_to_declarations(schema: Any) -> Tuple[Optional[List[Dict[str, Any]]],
 
 
 # ---------------------------------------------------------------- 실행 중 값의 표기
+SIGNIFICANT_DIGITS = 12
+
+
 def format_number(value: float) -> str:
-    """숫자를 사람이 적었을 법한 모양으로(3.0 → "3"). macro_core.format_variable_value와 같은 규칙."""
+    """숫자를 사람이 적었을 법한 모양으로(3.0 → "3"). macro_core.format_variable_value도 이것을 쓴다.
+
+    1e-05나 1.23e+12 같은 표기는 쓰지 않는다 - 금액·비율 칸에 그대로 입력되면 받는 쪽이 거절한다."""
     if not math.isfinite(value):
         return repr(value)
     if float(value).is_integer():
         return str(int(value))
-    return f"{value:.12g}"     # MacroEngine.VALUE_SIGNIFICANT_DIGITS와 같다
+    text = f"{value:.{SIGNIFICANT_DIGITS}g}"
+    if "e+" in text:                # 12자리로는 정수 자리도 모자란다 - 줄이지 않는다
+        text = repr(float(value))
+    return format(Decimal(text), "f")
 
 
 def value_text(value: Any) -> str:

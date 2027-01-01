@@ -27,6 +27,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # (파일, 함수) -> 왜 fsync가 필요 없는지. 여기 적히지 않은 것은 전부 검사한다.
 쓰기가_아닌_것 = {
+    ("backend/web_servers.py", "_load"):
+        "읽지 못한 목록 파일을 .broken으로 치우는 것이다(이름 변경).",
     ("backend/diagnostics.py", "append_rotating_jsonl"):
         "로그 파일 회전(이름 변경)이다. 실제 기록은 append이고, 진단 로그 한 줄을 위해 "
         "매번 디스크를 기다리면 실행이 느려진다.",

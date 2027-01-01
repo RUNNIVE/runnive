@@ -861,6 +861,11 @@ class ApiClient {
                 // 화면을 실제 상태로 되돌린다.
                 await this.getAppState();
             }
+            // 사용자 지정 순서(order=)라 거절된 편집도 같다 - 줄을 옮기고 끄고 빼는 단추는 답을 보지 않는다. 블록 모드는 스스로 알린다.
+            if (data?.reason === 'custom_order' && !opts.blockSync) {
+                await this.reportRequestFailure(data, '변경할 수 없음');
+                await this.getAppState();
+            }
             if (data && ['not_started', 'already_running', 'agent_run_active'].includes(data.reason) && data.reason !== opts.handles) {
                 await this.reportRequestFailure(data, '실행 시작 실패', '매크로를 시작하지 못했습니다.');
             }
@@ -887,6 +892,20 @@ class ApiClient {
         const raw = String(text ?? '').trim();
         const plain = /^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(raw) ? raw.replace(/,/g, '') : raw;
         return /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(plain) ? Number(plain) : NaN;
+    }
+
+    /** 엔진 plain_number(macro_core.py)와 같은 규칙으로 읽은 숫자. 아니면 null - '007'·'01012345678'·16자리 이상·'1e3'은 텍스트다.
+     *  두 쪽이 다르면 저장한 조건이 화면에 적은 것과 다르게 판단한다(tests/plain_number_cases.json을 두 시험이 함께 본다). */
+    plainNumber(text) {
+        const plain = String(text ?? '').normalize('NFKC').trim();
+        return /^[+-]?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(plain) && plain.replace(/[^0-9]/g, '').length <= 15 ? Number(plain) : null;
+    }
+
+    /** 변수 조건의 비교값으로 저장할 값. '포함'은 늘 텍스트로, 크기 비교는 1,000처럼 적은 수도 숫자로 읽는다. */
+    conditionValue(operator, raw) {
+        if (operator === 'contains') return raw;
+        const number = ['>=', '<=', '>', '<'].includes(operator) ? this.userNumber(raw) : this.plainNumber(raw);
+        return Number.isFinite(number) ? number : raw;
     }
 
     /** 창에 보이는 숫자 입력란을 훑어, 잘못 적힌 첫 칸에 커서를 두고 알린다. 모두 맞으면 true.
@@ -945,7 +964,7 @@ class ApiClient {
     variableEditOk(prefix) {
         const at = part => document.getElementById(`${prefix}-var-edit-${part}`);
         const bad = !at('name').value.trim() ? ['name', '변수 이름을 입력하세요.']
-            : at('operator').value !== 'expr' && Number.isNaN(this.userNumber(at('value').value))
+            : !['expr', 'settext'].includes(at('operator').value) && Number.isNaN(this.userNumber(at('value').value))
                 ? ['value', '값에는 숫자를 입력해 주세요. ${변수}를 사용하려면 연산을 "수식"으로 선택하세요.'] : null;
         if (!bad) return true;
         this.showToast(bad[1]);
@@ -3380,7 +3399,7 @@ class ApiClient {
             details = `${opLabels[action.op] || action.op || '?'}: ${action.process_name || '이름 미지정'}`;
             if (action.var_name) details += ` · 결과→"${action.var_name}"`;
             if (action.op === 'wait_exit' && action.timeout != null) {
-                details += ` · 최대 ${action.timeout}초`;
+                details += ` · 최대 ${this._fmtSeconds(this._timeoutSeconds(action, 60))}`;
             }
             if (action.on_error === 'stop') details += ' · 시간 초과면 정지';
             if (action.on_error === 'ask') details += ' · 시간 초과면 사용자에게 확인';
@@ -3867,6 +3886,12 @@ class ApiClient {
     }
 
     /** macro_core.unit_to_seconds_multiplier와 같은 표. 모르는 철자·빈 값은 초. */
+    /** 액션의 제한 시간을 초로. 편집 창의 칸은 모두 '초'라서, 5분으로 적힌 것을 5초로 열고 저장하지 않게 한다. */
+    _timeoutSeconds(action, fallback) {
+        const seconds = this._pyFloat(action?.timeout ?? fallback) * this._engineUnitSeconds(action?.timeout_unit);
+        return Number.isFinite(seconds) && seconds > 0 ? Number(seconds.toFixed(3)) : fallback;
+    }
+
     _engineUnitSeconds(unit) {
         const key = String(unit || '').trim().toLowerCase();
         if (['ms', '밀리초', 'millisecond', 'milliseconds', 'msec', 'msecs'].includes(key)) return 0.001;
@@ -4454,7 +4479,14 @@ class ApiClient {
         const cycle = s.cycles[cycleIdx];
         this._renderCycleHead(s, cycleIdx);
         this._renderCycleFailBanner(s, cycleIdx);
-        // 고른 스텝은 사이클이 바뀌면 비운다(번호가 다른 사이클의 것이 된다).
+        // 고른 스텝은 번호로 기억한다 - 다른 매크로를 열거나 줄이 늘고 빠지고 옮겨져 번호가 다른 액션의 것이 되면 비운다.
+        const selRows = JSON.stringify([s.opened_seq, (cycle?.actions || []).map(st =>
+            [st && typeof st === 'object' ? { ...st, enabled: undefined } : st, s.actions?.[st?.action_id]?.name])]);
+        if (this._cycleSelRows !== selRows) {
+            this._cycleSel = new Set();
+            this._cycleSelAnchor = null;
+            this._cycleSelRows = selRows;
+        }
         if (this._cycleSelFor !== cycleIdx || !this._cycleSel) {
             this._cycleSel = new Set();
             this._cycleSelFor = cycleIdx;
@@ -7054,7 +7086,7 @@ class ApiClient {
         return next;
     }
 
-    _showCommonModal({ title, message, okText, cancelText, danger, input, extraText = '', extraValue = null }) {
+    _showCommonModal({ title, message, okText, cancelText, danger, input, extraText = '', extraValue = null, guard }) {
         return new Promise(resolve => {
             const modal = document.getElementById('common-modal');
             const okBtn = document.getElementById('common-modal-ok');
@@ -7130,6 +7162,8 @@ class ApiClient {
             document.addEventListener('keydown', onKey);
             inputEl.addEventListener('input', onInput);
 
+            // guard: 사용자가 연 것이 아니라 스스로 뜨는 승인 창 - 하던 클릭·Enter가 답이 되지 않게 한다.
+            if (guard) _armAnswerGuard(modal); else delete modal._answerReadyAt;
             modal.style.display = 'flex';
             if (input) { inputEl.focus(); inputEl.select(); onInput(); }
             else okBtn.focus();
@@ -7142,8 +7176,8 @@ class ApiClient {
     }
 
     /** confirm() 대체. true/false를 돌려준다. danger=true면 확인 버튼이 빨간색. */
-    confirmDialog(message, { title = '확인', okText = '확인', cancelText = '취소', danger = false, link = null } = {}) {
-        return this._openCommonModal({ title, message, okText, cancelText, danger, link });
+    confirmDialog(message, { title = '확인', okText = '확인', cancelText = '취소', danger = false, link = null, guard = false } = {}) {
+        return this._openCommonModal({ title, message, okText, cancelText, danger, link, guard });
     }
 
     /** prompt() 대체. 입력값(문자열) 또는 취소 시 null. onChange로 실시간 안내 문구를 띄운다. */
@@ -7969,6 +8003,18 @@ class ApiClient {
         await this.notify(res?.message || (res?.results || []).filter(x => !x.ok).map(x => x.detail).join(' / ') || '전송하지 못했습니다.', '📅 주간 일지');
     }
 
+    /** 승인·질문 창의 답을 보낸다. 보내는 동안 같은 창의 답은 받지 않는다. */
+    async _answerOnce(modalId, send) {
+        const modal = document.getElementById(modalId);
+        if (modal?._answerBusy) return;
+        if (modal) modal._answerBusy = true;
+        try {
+            return await send();
+        } finally {
+            if (modal) modal._answerBusy = false;
+        }
+    }
+
     async pollAgentRecordingApproval() {
         const data = await this.get('settings/agent-authoring/pending');
         const pending = data?.pending;
@@ -7988,10 +8034,15 @@ class ApiClient {
             const countdown = Number(pending.countdown_seconds || 0);
             cycle.textContent = `기록 위치: ${pending.cycle_name} · 준비 시간 ${countdown}초`;
         }
+        _armAnswerGuard(modal);
         modal.style.display = 'flex';
     }
 
-    async answerAgentRecording(approved) {
+    answerAgentRecording(approved) {
+        return this._answerOnce('agent-record-approval-modal', () => this._sendAgentRecordingAnswer(approved));
+    }
+
+    async _sendAgentRecordingAnswer(approved) {
         const sessionId = this._pendingAgentRecordingId;
         if (!sessionId) return;
         const modal = document.getElementById('agent-record-approval-modal');
@@ -8119,6 +8170,7 @@ class ApiClient {
                         : '한 번 승인하면 다음 실행에서 다른 값을 입력해도 다시 확인하지 않습니다.'}</div></div>`
                 : '';
         }
+        _armAnswerGuard(modal);
         modal.style.display = 'flex';
     }
 
@@ -8205,6 +8257,7 @@ class ApiClient {
         // 돌려 봤는데 실패했으면 그래도 저장할지는 사람이 정한다(막지 않는다) - 버튼 글자로 한 번 더 알린다.
         const okBtn = document.getElementById('agent-write-approval-ok');
         if (okBtn) okBtn.textContent = trial && trial.result_state === 'failed' ? '그래도 저장' : '저장 승인';
+        _armAnswerGuard(modal);
         modal.style.display = 'flex';
     }
 
@@ -8329,7 +8382,7 @@ class ApiClient {
                 `AI 연결 '${pending.label}'이(가) 이 PC의 화면을 보려고 합니다.\n\n승인하면 이 연결은 앞으로 화면을 볼 수 있습니다. `
                 + '영역을 정하지 않으면 맨 앞 창만 AI에게 전송합니다(⚙️ 설정 → AI 연결에서 변경하거나 권한을 끌 수 있습니다). '
                 + '볼 때마다 상태 바에 "👁 연결된 AI가 화면을 봤습니다"가 표시됩니다.',
-                { title: '🖼 AI가 화면을 보려고 합니다', okText: '승인', cancelText: '거절' });
+                { title: '🖼 AI가 화면을 보려고 합니다', okText: '승인', cancelText: '거절', guard: true });
             const res = await this.post('settings/agent-capture-requests/answer', { connection: pending.connection, approved: !!ok });
             if (res?.status === 'error') await this.reportRequestFailure(res, '화면 권한 처리 실패');
             this.loadAgentConnections?.(false);
@@ -8346,7 +8399,11 @@ class ApiClient {
         }
     }
 
-    async answerAgentWriteApproval(approved) {
+    answerAgentWriteApproval(approved) {
+        return this._answerOnce('agent-write-approval-modal', () => this._sendAgentWriteAnswer(approved));
+    }
+
+    async _sendAgentWriteAnswer(approved) {
         const requestId = this._pendingAgentWriteId;
         if (!requestId) return;
         const result = await this.post(
@@ -8408,7 +8465,11 @@ class ApiClient {
         }
     }
 
-    async answerAgentRunApproval(approved) {
+    answerAgentRunApproval(approved) {
+        return this._answerOnce('agent-run-approval-modal', () => this._sendAgentRunAnswer(approved));
+    }
+
+    async _sendAgentRunAnswer(approved) {
         const requestId = this._pendingAgentRunId;
         if (!requestId) return;
         const result = await this.post(
@@ -10000,6 +10061,7 @@ class ApiClient {
         const err = document.getElementById('judgment-modal-error');
         err.style.display = 'none';
         const box = document.getElementById('judgment-modal-answer');
+        _armAnswerGuard(modal);
         box.replaceChildren();
         const submit = document.getElementById('judgment-modal-submit');
         const button = (label, value) => {
@@ -10060,7 +10122,11 @@ class ApiClient {
         err.style.display = '';
     }
 
-    async answerJudgment(value, cannotDecide) {
+    answerJudgment(value, cannotDecide) {
+        return this._answerOnce('judgment-modal', () => this._sendJudgmentAnswer(value, cannotDecide));
+    }
+
+    async _sendJudgmentAnswer(value, cannotDecide) {
         const pending = this._pendingJudgment;
         if (!pending) return;
         const result = await this.post(
@@ -10092,6 +10158,7 @@ class ApiClient {
         this._pendingHybridDecision = pending;
         document.getElementById('agent-hybrid-decision-question').textContent = pending.question;
         const choices = document.getElementById('agent-hybrid-decision-choices');
+        _armAnswerGuard(modal);
         choices.replaceChildren();
         for (const choice of pending.choices || []) {
             const button = document.createElement('button');
@@ -10104,7 +10171,11 @@ class ApiClient {
         modal.style.display = 'flex';
     }
 
-    async answerHybridDecision(choice) {
+    answerHybridDecision(choice) {
+        return this._answerOnce('agent-hybrid-decision-modal', () => this._sendHybridAnswer(choice));
+    }
+
+    async _sendHybridAnswer(choice) {
         const pending = this._pendingHybridDecision;
         if (!pending) return;
         const result = await this.post(
@@ -11052,6 +11123,12 @@ class ApiClient {
         if (!box) return;
         const st = await this.get('settings/start-at-signin');
         box.checked = !!st?.enabled;
+        // 압축본과 소스판을 함께 쓰거나 새 판을 새 폴더에 풀면, 로그인할 때 켜지는 것이 지금 연 RUNNIVE가 아닐 수 있다.
+        const other = document.getElementById('start-at-signin-other');
+        if (other) {
+            other.hidden = !st?.other;
+            other.textContent = st?.other ? `⚠️ 로그인하면 지금 열린 RUNNIVE가 아니라 다른 위치의 RUNNIVE가 켜집니다: ${st.other}\n지금 열린 RUNNIVE로 변경하려면 이 설정을 껐다가 다시 켜세요.` : '';
+        }
     }
 
     async setStartAtSignIn(enabled) {
@@ -11457,6 +11534,7 @@ class ApiClient {
         if (data.kind === 'question') {
             const textEl = document.getElementById('dryrun-question-text');
             if (textEl) textEl.textContent = data.message;
+            _armAnswerGuard(document.getElementById('dryrun-question-modal'));
             document.getElementById('dryrun-question-modal').style.display = 'flex';
         }
     }
@@ -14379,7 +14457,7 @@ class ApiClient {
         if (!target) return;
         const fields = this.readVariableEditFields('varstep');
         const errorEl = document.getElementById('var-step-error');
-        if (fields.var_edit_operator !== 'expr') {
+        if (!['expr', 'settext'].includes(fields.var_edit_operator)) {
             const raw = document.getElementById('varstep-var-edit-value').value.trim();
             // readVariableEditFields는 숫자가 아니면 0으로 바꾼다. 여기서는 "abc"를 0으로 조용히
             // 저장하지 않고 되묻는다 - 수식을 쓰려던 거라면 연산을 "수식"으로 바꾸면 된다.
@@ -14602,21 +14680,33 @@ class ApiClient {
 
     setVariableEditFields(prefix, item = {}) {
         const op = item.var_edit_operator || '=';
+        const select = document.getElementById(`${prefix}-var-edit-operator`);
+        // 텍스트 저장(settext)은 AI나 글 형식(.ams)이 만든다. 그런 항목을 열었을 때만 선택지에 넣는다 - 없으면 선택이 비어
+        // 최대 대기 시간만 고쳐도 저장이 거절됐다.
+        const textOption = [...(select.options || [])].find(opt => opt.value === 'settext');
+        if (op === 'settext' && !textOption) {
+            const opt = document.createElement('option');
+            opt.value = 'settext';
+            opt.text = '텍스트 저장';
+            select.appendChild(opt);
+        } else if (op !== 'settext') textOption?.remove();
         document.getElementById(`${prefix}-var-edit-name`).value = item.var_edit_name || '';
-        document.getElementById(`${prefix}-var-edit-operator`).value = op;
-        document.getElementById(`${prefix}-var-edit-value`).value = op === 'expr'
-            ? (item.var_edit_expression || '')
+        select.value = op;
+        document.getElementById(`${prefix}-var-edit-value`).value = op === 'expr' ? (item.var_edit_expression || '')
+            : op === 'settext' ? (item.var_edit_text ?? item.var_edit_value ?? '')
             : (item.var_edit_value ?? 1);
     }
 
     readVariableEditFields(prefix) {
         const op = document.getElementById(`${prefix}-var-edit-operator`).value;
-        const raw = document.getElementById(`${prefix}-var-edit-value`).value.trim();
+        const typed = document.getElementById(`${prefix}-var-edit-value`).value;
+        const raw = typed.trim();
         return {
             var_edit_name: document.getElementById(`${prefix}-var-edit-name`).value.trim(),
             var_edit_operator: op,
-            var_edit_value: op === 'expr' ? 0 : (this.userNumber(raw) || 0),
+            var_edit_value: op === 'expr' || op === 'settext' ? 0 : (this.userNumber(raw) || 0),
             var_edit_expression: op === 'expr' ? raw : null,
+            ...(op === 'settext' ? { var_edit_text: typed } : {}),
         };
     }
 
@@ -15750,7 +15840,18 @@ class ApiClient {
                     idSelect.appendChild(opt);
                 });
             }
-            idSelect.onchange = () => { task.target_id = idSelect.value; };
+            // 화면에 골라져 보이는 항목과 저장할 대상을 같게 둔다. 종류를 막 바꿨으면 첫 항목을 대상으로 삼고,
+            // 대상이 삭제됐거나 고를 항목이 없으면 빈 항목을 보여 준다 - 첫 항목이 골라진 것처럼 보이지 않게.
+            if (!task.target_id && task.target_id !== 0) task.target_id = idSelect.options[0]?.value ?? '';
+            if (![...idSelect.options].some(opt => opt.value === String(task.target_id))) {
+                const blank = document.createElement('option');
+                blank.value = '';
+                blank.text = task.target_type === 'action' ? '— 실행할 액션을 선택하세요 —' : '— 실행할 사이클을 선택하세요 —';
+                idSelect.insertBefore(blank, idSelect.options[0] || null);
+                idSelect.value = '';
+                task._missing = true;
+            } else delete task._missing;
+            idSelect.onchange = () => { task.target_id = idSelect.value; if (idSelect.value) delete task._missing; else task._missing = true; };
 
             const modeSelect = document.createElement('select');
             modeSelect.className = 'input-field';
@@ -15858,6 +15959,8 @@ class ApiClient {
         } else {
             delete item.var_edit_expression;
         }
+        if (variableEdit.var_edit_text !== undefined) item.var_edit_text = variableEdit.var_edit_text;
+        else delete item.var_edit_text;
 
         item.new_order = document.getElementById('trigger-block-new-order').value;
         item.change_order_loop_mode = document.getElementById('trigger-block-change-order-mode').value;
@@ -15867,7 +15970,13 @@ class ApiClient {
         // (사이클 내부 트리거와 달리 CycleTriggerEditRequest를 거치지 않는다).
         item.remote_alert_on_trigger = document.getElementById('trigger-block-remote-alert').value === '1';
 
-        item.sequence_tasks = this._triggerBlockSequenceTasks || [];
+        const tasks = this._triggerBlockSequenceTasks || [];
+        const missing = item.after_trigger === 'sequence' ? tasks.find(task => task._missing) : null;
+        if (missing) {
+            this.showToast(missing.target_type === 'action' ? '작업 목록에서 실행할 액션을 선택하세요.' : '작업 목록에서 실행할 사이클을 선택하세요.');
+            return;
+        }
+        item.sequence_tasks = tasks.map(({ _missing, ...task }) => task);
         item.after_sequence = document.getElementById('trigger-block-after-sequence').value;
 
         if (!item.is_background) {
@@ -15964,6 +16073,7 @@ class ApiClient {
             const idx = this._editingCycleStep.cycleIdx;
             const seq = [...this.appState.global_sequence];
             seq[idx] = { ...seq[idx], ...body };
+            if (body.var_edit_operator !== 'settext') delete seq[idx].var_edit_text;
             const afterLoop = parseFloat(document.getElementById('step-after-loop-wait')?.value || '');
             if (Number.isFinite(afterLoop) && afterLoop > 0) seq[idx].after_loop_wait = afterLoop;
             else delete seq[idx].after_loop_wait;
@@ -16960,14 +17070,18 @@ class ApiClient {
     updateSignalPrompt() {
         const box = document.getElementById('cond-signal-prompt');
         if (!box) return;
+        if (!this._commandLine) {       // 전체 경로를 받은 뒤에 채운다 - 경로 없는 명령을 복사하지 않게
+            this.commandLine().then(c => c && this.updateSignalPrompt());
+            return;
+        }
         const name = (document.getElementById('cond-signal-name')?.value || '').trim() || '신호이름';
         const expect = document.getElementById('cond-signal-expect')?.value || 'ok';
 
         // 주소(포트)는 켤 때마다 바뀔 수 있다(8000이 막혀 있으면 다른 포트로 켜진다) - 명령을 먼저 안내한다.
-        // `Ornel.exe --agent signal`은 지금 포트를 스스로 찾는다.
+        // `--agent signal`은 지금 포트를 스스로 찾는다.
         const url = `${location.origin}/api/signal`;
         let p = `내 프로그램이 작업을 마치면 아래 명령을 한 번 실행하도록 수정해줘.\n\n`
-              + `  Ornel.exe --agent signal "${name}" --status ok\n\n`
+              + `  ${this._commandLine} --agent signal "${name}" --status ok\n\n`
               + `명령을 실행할 수 없는 프로그램이면 대신 이 요청을 전송해도 돼(주소의 포트는 변경될 수 있어):\n`
               + `  POST ${url}\n`
               + `  Content-Type: application/json\n`
@@ -16984,7 +17098,12 @@ class ApiClient {
         p += `\n\n이 프로그램은 내 컴퓨터에서만 접근되는 주소야. 별도 인증은 필요 없어.`;
         box.value = p;
         const command = document.getElementById('cond-signal-command');
-        if (command) command.value = `Ornel.exe --agent signal "${name}"`;
+        if (command) command.value = `${this._commandLine} --agent signal "${name}"`;
+        const note = document.getElementById('cond-signal-command-note');
+        if (note) {
+            note.textContent = this.commandPasteNote();
+            note.hidden = !note.textContent;
+        }
     }
 
     async copySignalCommand() {
@@ -17294,16 +17413,15 @@ class ApiClient {
             // 안내하니 그렇게 적기 쉽다, 2026-11-08 처음 쓰는 사람 시험).
             body.var_name = document.getElementById('cond-var-name').value.trim().replace(/^\$\{\s*(.*?)\s*\}$/, '$1');
             body.var_operator = document.getElementById('cond-var-operator').value;
-            // 숫자로 읽히면 숫자로(예전 그대로), 아니면 글자 그대로 보낸다.
+            // 평범한 숫자면 숫자로, 아니면 글자 그대로 보낸다(conditionValue).
             // parseFloat로 밀어버리면 "주문 완료"가 0이 되어, 서로 다른 글자가 전부
             // 같은 값으로 보인다.
             const rawVarValue = document.getElementById('cond-var-value').value ?? '';
             const trimmed = String(rawVarValue).trim();
             const sizing = ['>=', '<=', '>', '<'].includes(body.var_operator);
-            const asNumber = sizing ? this.userNumber(trimmed) : Number(trimmed);
-            body.var_value = (trimmed !== '' && Number.isFinite(asNumber)) ? asNumber : rawVarValue;
+            body.var_value = this.conditionValue(body.var_operator, rawVarValue);
             const missing = !body.var_name ? ['cond-var-name', '변수 이름을 입력하세요.']
-                : sizing && Number.isNaN(asNumber) && !trimmed.includes('${') ? ['cond-var-value', '크기를 비교할 값에 숫자를 입력하세요.'] : null;
+                : sizing && typeof body.var_value !== 'number' && !trimmed.includes('${') ? ['cond-var-value', '크기를 비교할 값에 숫자를 입력하세요.'] : null;
             if (missing) {
                 this.showToast(missing[1]);
                 document.getElementById(missing[0]).focus?.();
@@ -17899,7 +18017,7 @@ class ApiClient {
         set('ui-element-name', action ? (action.element_name || '') : '');
         set('ui-element-id', action ? (action.element_id || '') : '');
         set('ui-element-value', action ? (action.value || '') : '');
-        set('ui-element-timeout', action && action.timeout ? action.timeout : 10);
+        set('ui-element-timeout', this._timeoutSeconds(action, 10));
         set('ui-element-not-found', action && action.not_found_action === 'skip' ? 'skip' : 'stop');
         set('ui-element-action-name', action ? (action.name || '') : '');
         this.onUiElementOpChange();
@@ -17926,7 +18044,7 @@ class ApiClient {
             value: document.getElementById('ui-element-value').value || '',
             timeout: Number(get('ui-element-timeout')) || 10,
             not_found_action: get('ui-element-not-found'),
-            name: get('ui-element-action-name') || null,
+            name: get('ui-element-action-name'),
         };
         if (!body.element_role || (!body.element_name && !body.element_id)) {
             await this.notify('요소 종류와 이름을 입력해 주세요. 이름이 없는 요소만 ID로 찾을 수 있습니다.', '앱 요소');
@@ -18087,7 +18205,7 @@ class ApiClient {
         document.getElementById('capture-source').value =
             action ? (action.source || 'clipboard') : 'clipboard';
         const formatBox = document.getElementById('capture-format');
-        if (formatBox && action && action.format) formatBox.value = action.format;
+        if (formatBox) formatBox.value = action?.format || '%Y-%m-%d %H:%M:%S';      // 앞서 연 액션의 형식을 남기지 않는다
         const multipleBox = document.getElementById('capture-multiple');
         if (multipleBox) multipleBox.value = (action && action.on_multiple) || 'first';
         // 새 변수에 값 저장은 '정지', 칸이 없는 옛 변수에 값 저장은 예전처럼 '계속'으로 보여 준다(열어 저장해도 그대로).
@@ -18341,7 +18459,7 @@ class ApiClient {
         set('br-value', action ? (action.value || '') : '');
         set('br-script', action ? (action.script || '') : '');
         set('br-var-name', action ? (action.var_name || '') : '');
-        set('br-timeout', action && action.timeout != null ? action.timeout : 10);
+        set('br-timeout', this._timeoutSeconds(action, 10));
         set('br-port', action && action.port != null ? action.port : 9222);
         set('br-tab', action ? (action.url_filter || '') : '');
         // 새 웹 단계는 실패하면 멈춘다 - 페이지를 못 열었는데 다음 단계로 가면 엉뚱한 곳을 누른다(2026-11-08 처음 쓰는 사람
@@ -18779,7 +18897,7 @@ class ApiClient {
         set('pc-op', action ? (action.op || 'running') : 'running');
         set('pc-name', action ? (action.process_name || '') : '');
         set('pc-var-name', action ? (action.var_name || '') : '');
-        set('pc-timeout', action && action.timeout != null ? action.timeout : 60);
+        set('pc-timeout', this._timeoutSeconds(action, 60));
         set('pc-on-error', action ? (action.on_error || 'continue') : 'continue');
         set('pc-action-name', action ? (action.name || '') : '');
         this.onProcessCtlOpChange();
@@ -19060,7 +19178,7 @@ class ApiClient {
     async openQuickScheduleModal() {
         const existing = this._quickScheduleExisting(this.appState);
         const time = document.getElementById('qs-time');
-        if (time) time.value = existing ? String(existing.scheduled_time || '09:00').slice(0, 5) : '09:00';
+        if (time) time.value = existing ? String(existing.scheduled_time || '09:00').replace(/^(\d+:\d+):00$/, '$1') : '09:00';
         this.setQuickScheduleDays(existing ? (existing.weekdays || []) : [0, 1, 2, 3, 4]);
         document.getElementById('quick-schedule-modal').style.display = 'flex';
         time?.focus?.();
@@ -19549,7 +19667,7 @@ class ApiClient {
         set('rc-working-dir', action ? (action.working_dir || '') : '');
         set('rc-output-var', action ? (action.output_var || '') : '');
         set('rc-code-var', action ? (action.exit_code_var || '') : '');
-        set('rc-timeout', action && action.timeout != null ? action.timeout : 30);
+        set('rc-timeout', this._timeoutSeconds(action, 30));
         set('rc-on-error', action ? (action.on_error || 'continue') : 'continue');
         set('rc-action-name', action ? (action.name || '') : '');
         const waitBox = document.getElementById('rc-wait');
@@ -20116,7 +20234,7 @@ class ApiClient {
                 click_mode: clickMode,
                 click_button: clickButton,
                 not_found_action: notFound,
-                search_regions: regions,
+                search_regions: regions || [],      // null은 서버가 '안 바꿈'으로 본다 - 전체 화면으로 되돌린 것도 보낸다
                 repeat_mode: repeatMode,
                 repeat_duration: repeatDuration,
                 repeat_duration_unit: repeatUnit,
@@ -20807,15 +20925,34 @@ class ApiClient {
         this.refreshRecentFiles?.();   // 사이드바의 🎹 표시도 맞춘다
     }
 
+    /** 명령 앞에 붙일 실행 파일의 전체 경로(서버 app_identity.shell_command). 이름만 적은 Ornel.exe는 압축본에서 실행되지 않는다. */
+    async commandLine() {
+        if (!this._commandLine) this._commandLine = (await this.get('settings/command-line'))?.command || '';
+        return this._commandLine;
+    }
+
+    /** 경로 때문에 붙여넣은 뒤 고쳐야 할 때만 나오는 안내: 배치 파일은 %를 변수 표시로 읽고, PowerShell은 따옴표로 시작하는 줄을 실행하지 않는다. */
+    commandPasteNote() {
+        const exe = this._commandLine || '';
+        return [exe.includes('%') ? '배치 파일에 붙여넣을 때는 경로의 %를 %%로 변경하세요.' : '',
+                exe.includes('"') ? 'PowerShell에 붙여넣을 때는 명령의 맨 앞에 &와 빈칸을 추가하세요.' : ''].filter(Boolean).join('\n');
+    }
+
     async copyMacroRunCommand(file) {
         // 기다려야 결과가 종료 코드로 나온다 - 안 기다리면 늘 0(성공)이라 밤마다 점검이 실패를 몰랐다(4차 점검 D5).
-        const text = `Ornel.exe --agent run "${file}" --wait --timeout 0`;
+        const exe = await this.commandLine();
+        if (!exe) {
+            await this.notify('명령을 만들지 못했습니다. 잠시 뒤 다시 눌러 주세요.', '📋 명령줄로 실행');
+            return;
+        }
+        const text = `${exe} --agent run "${file}" --wait --timeout 0`;
         try {
             await navigator.clipboard.writeText(text);
             await this.notify(
                 `복사했습니다:\n${text}\n\nWindows 작업 스케줄러의 "프로그램 시작"이나 배치 파일에 추가하면 이 매크로를 실행합니다. `
-                + 'RUNNIVE가 켜져 있지 않으면 먼저 켭니다. 처음 한 번은 RUNNIVE 화면에서 승인해야 시작하니, 등록하기 전에 직접 한 번 실행해 승인해 두세요(내용이 그대로면 다시 확인하지 않습니다). '
-                + '실행하는 동안에는 마우스·키보드가 움직이니 PC를 사용하지 않는 시간에 예약하세요.',
+                + 'RUNNIVE 폴더를 이동하면 명령을 다시 복사하세요. RUNNIVE가 켜져 있지 않으면 먼저 켭니다. 처음 한 번은 RUNNIVE 화면에서 승인해야 시작하니, 등록하기 전에 명령 프롬프트에서 한 번 실행해 승인해 두세요(내용이 그대로면 다시 확인하지 않습니다). '
+                + '실행하는 동안에는 마우스·키보드가 움직이니 PC를 사용하지 않는 시간에 예약하세요.'
+                + (this.commandPasteNote() ? `\n\n${this.commandPasteNote()}` : ''),
                 '📋 명령줄로 실행');
         } catch (e) {
             await this.notify(`자동 복사가 안 됐습니다. 아래 명령을 직접 복사해 주세요.\n\n${text}`, '📋 명령줄로 실행');
@@ -21017,7 +21154,9 @@ class ApiClient {
         document.getElementById('repair-where').innerHTML =
             `<b>${esc(pending.workflow_id)}</b>`
             + (pending.target ? ` · 수정할 곳: ${esc(pending.target)}` : '')
-            + `<div class="text-muted text-sm">${esc(pending.connection || 'AI')} · ${esc(방식)}</div>`;
+            + `<div class="text-muted text-sm">${esc(pending.connection || 'AI')} · ${esc(방식)}</div>`
+            + (pending.failed_macro ? `<div style="color:var(--st-paused);"><b>⚠ 실패한 매크로와 수정할 매크로의 이름이 다릅니다.</b>`
+                + `<div>실패한 매크로: ${esc(pending.failed_macro)}</div><div>수정할 매크로: ${esc(pending.workflow_id)}</div></div>` : '');
         document.getElementById('repair-reason').textContent = pending.reason || '';
         document.getElementById('repair-before').textContent = pending.before || '(적지 않음)';
         document.getElementById('repair-after').textContent = pending.after || '(적지 않음)';
@@ -21048,10 +21187,15 @@ class ApiClient {
         } else {
             rehearsal.style.display = 'none';
         }
+        _armAnswerGuard(modal);
         modal.style.display = 'flex';
     }
 
-    async answerRepair(action) {
+    answerRepair(action) {
+        return this._answerOnce('repair-modal', () => this._sendRepairAnswer(action));
+    }
+
+    async _sendRepairAnswer(action) {
         const proposal_id = this._repairId;
         if (!proposal_id) return;
         if (action === 'apply') {
@@ -21654,6 +21798,49 @@ function _typesText(el) {
     if (!el) return false;
     if (el.tagName === 'INPUT') return !['checkbox', 'radio', 'range', 'button', 'submit', 'reset', 'file', 'color'].includes(el.type);
     return el.tagName === 'TEXTAREA' || !!el.isContentEditable;
+}
+
+// 🛡 스스로 뜨는 승인·질문 창(AI 판단·실패 처리·되돌릴 수 없는 액션·AI에게 보낼 글, 실행·저장·녹화·화면 권한 승인, AI 수정안,
+// 브라우저 판단, 리허설 질문)은 내용을 새로 그릴 때마다 _armAnswerGuard를 부른다. 같은 창·같은 자리에서 다음 질문으로 바로
+// 바뀌어, 버튼을 두 번 누르면 읽지도 못한 다음 질문까지 답해졌다(2027-01-02 디버깅). 막는 것은 버튼 누르기와 Enter·스페이스뿐이고
+// disabled를 쓰지 않는다 - 키보드 초점이 사라진다.
+const ANSWER_GUARD_MS = 500;
+function _armAnswerGuard(modal) {
+    if (!modal) return;
+    // 초점이 있던 버튼이 새 질문에서 사라져도 초점은 창 안에 둔다(답 버튼이 아니라 창 자체에).
+    const content = modal.querySelector?.('.modal-content');
+    if (content && _modalIsOpen(modal) && modal.contains(document.activeElement)) {
+        content.tabIndex = -1;
+        content.focus();
+    }
+    modal._answerReadyAt = performance.now() + ANSWER_GUARD_MS;
+    modal.classList?.add('answer-wait');
+    clearTimeout(modal._answerWaitTimer);
+    modal._answerWaitTimer = setTimeout(() => modal.classList?.remove('answer-wait'), ANSWER_GUARD_MS);
+}
+
+/** 이 클릭·키가 승인·질문 창의 답이 되면 안 되는가. */
+function _answerGuardBlocks(event) {
+    const modal = event.target?.closest?.('.modal-overlay');
+    if (!modal || modal._answerReadyAt === undefined) return false;
+    let again;
+    if (event.type === 'click') {
+        if (!event.target.closest('button')) return false;
+        again = event.detail > 1;                                   // 두 번 누르기의 두 번째
+    } else {
+        if (event.key !== 'Enter' && (event.key !== ' ' || _typesText(event.target))) return false;
+        again = event.repeat;                                       // 누르고 있는 키
+    }
+    return again || !!modal._answerBusy || performance.now() < modal._answerReadyAt;
+}
+if (typeof window !== 'undefined' && window.addEventListener) {
+    for (const type of ['click', 'keydown']) {
+        window.addEventListener(type, event => {
+            if (!_answerGuardBlocks(event)) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        }, true);
+    }
 }
 
 function _topOpenModal() {

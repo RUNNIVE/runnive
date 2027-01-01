@@ -140,13 +140,15 @@ APP_NAME = "Ornel"   # 제품명. 창 제목·로그·저장 폴더가 전부 �
 # **APP_NAME과 같은 이름을 넣으면 안 된다** - 같은 경로가 되어 복사가 통째로 건너뛰어진다.
 LEGACY_APP_NAMES = ("AutoMouse",)
 
+# 개발할 때 쓰라고 열어둔 문. 이걸 켜두면 테스트 매크로가 실제 사용 폴더에 섞이지 않는다.
+# 이름을 바꾼 뒤에도 예전 변수명을 계속 받는다 - 이미 그걸 써오던 스크립트를 깨지 않는다.
+_DATA_DIR_OVERRIDE = os.environ.get('ORNEL_DATA_DIR') or os.environ.get('AUTOMOUSE_DATA_DIR')
+
+
 def _resolve_data_dir():
     """사용자 데이터를 둘 곳을 정한다. 우선순위는 개발용 지정 > OS 표준 위치 > 예전 위치."""
-    # 개발할 때 쓰라고 열어둔 문. 이걸 켜두면 테스트 매크로가 실제 사용 폴더에 섞이지 않는다.
-    # 이름을 바꾼 뒤에도 예전 변수명을 계속 받는다 - 이미 그걸 써오던 스크립트를 깨지 않는다.
-    override = os.environ.get('ORNEL_DATA_DIR') or os.environ.get('AUTOMOUSE_DATA_DIR')
-    if override:
-        return os.path.abspath(override)
+    if _DATA_DIR_OVERRIDE:
+        return os.path.abspath(_DATA_DIR_OVERRIDE)
 
     # Windows 표준 위치. LOCALAPPDATA는 로밍되지 않으므로 PC에 묶인 데이터에 맞다.
     local_appdata = os.environ.get('LOCALAPPDATA')
@@ -279,7 +281,9 @@ def _migrate_legacy_saves():
             print(f"[{APP_NAME}] 기존 저장 폴더 복사 실패({legacy_dir}: {e})")
 
 
-_migrate_legacy_saves()
+# 데이터 폴더를 따로 정한 실행(시험·개발)에는 사용자의 옛 매크로를 복사하지 않는다.
+if not _DATA_DIR_OVERRIDE:
+    _migrate_legacy_saves()
 
 RECENT_FILES_PATH = os.path.join(SAVES_DIR, 'recent_files.json')
 
@@ -591,6 +595,51 @@ async def _no_framing(request, call_next):
     return response
 
 
+# 🔐 연결된 AI·명령줄에게 가는 답의 마지막 관문. 보관함 파일을 읽지 못해 보안 키를 가릴 수 없으면 AI 요청은 아무 일도 하지 않고
+# 오류로 끝난다. 아래 것만 그대로 처리한다 - 실행을 시작·정지하고 상태를 묻는 길이 막히면 예약 작업과 진행 중인 실행이 망가진다.
+# 그 답에서는 내용을 모두 빼고 번호와 상태만 남긴다. 새 경로는 저절로 막힌다.
+_WITHHELD_TEXT = ("보안 키 보관함을 읽지 못해 보안 키를 가릴 수 없으므로 내용을 전송하지 않았습니다. 사용자에게 RUNNIVE를 다시 실행하고 "
+                  "⚙️ 설정 → 보안 키 보관함을 확인하라고 알려 주세요.")
+_WITHHELD_ERROR = {"status": "error", "code": "secret_masking_failed", "message": _WITHHELD_TEXT}
+_ANSWERS_WITHOUT_USER_TEXT = frozenset({"/health", "/info", "/capabilities", "/authoring-guide", "/connections/heartbeat",
+                                        "/usage", "/runs/active"})     # 정해진 글뿐이다(active_run만 줄인다)
+_WITHHELD_KEEPS = ("status", "code", "run_id", "mode", "session_id")
+
+
+def _answers_without_vault(path, method):
+    if path in _ANSWERS_WITHOUT_USER_TEXT or path in ("/notify", "/signals", "/runs", "/workflows/run"):
+        return True
+    head, _, rest = path.strip("/").partition("/")
+    if head == "runs":
+        return not rest.endswith("/checkpoint-view")
+    return path.endswith("/stop") or (method.upper() == "DELETE" and path.startswith("/authoring/recordings/"))
+
+
+def _can_hide_secrets():
+    try:
+        scrub_outgoing("")
+        return True
+    except CredentialError:
+        return False
+
+
+async def _withhold_agent_answer(path, response):
+    """처리는 끝났다 - 결과(성공·실패, 번호, 상태)는 그대로 알리고 내용만 뺀다."""
+    def short(data):
+        kept = {key: data[key] for key in _WITHHELD_KEEPS if key in data}
+        return dict(kept, message=_WITHHELD_TEXT, last_message=_WITHHELD_TEXT, content_withheld=True)
+    try:
+        data = json.loads(b"".join([chunk async for chunk in response.body_iterator]))
+        if path in _ANSWERS_WITHOUT_USER_TEXT and response.status_code < 400:
+            if data.get("active_run"):
+                data["active_run"] = short(data["active_run"])
+        else:
+            data = short(data)
+    except (ValueError, AttributeError, TypeError):
+        data = _WITHHELD_ERROR
+    return JSONResponse(status_code=response.status_code, content=data)
+
+
 @app.middleware("http")
 async def _protect_agent_api(request, call_next):
     """Require the private local token for every state-changing/read agent endpoint."""
@@ -655,11 +704,15 @@ async def _protect_agent_api(request, call_next):
             _LAST_AGENT_API_AT = time.time()
             if not _is_bridge_heartbeat(request.url.path):
                 _LAST_AGENT_WORK_AT = _LAST_AGENT_API_AT
+        path = request.scope["path"].removeprefix("/api/agent")
+        if not _answers_without_vault(path, request.method) and not _can_hide_secrets():
+            return JSONResponse(status_code=503, content=_WITHHELD_ERROR)       # 아무 일도 하기 전에 - 다시 보내도 된다
         connection_token = _agent_connection_context.set(connection_id)
         permission_token = _agent_permissions_context.set(frozenset(permissions))
         door_token = _agent_write_door.set(True)
         try:
-            return await call_next(request)
+            response = await call_next(request)
+            return response if _can_hide_secrets() else await _withhold_agent_answer(path, response)
         finally:
             _agent_connection_context.reset(connection_token)
             _agent_permissions_context.reset(permission_token)
@@ -3316,6 +3369,8 @@ async def startup_event():
     _assert_edit_locked_paths_exist()
     _loop = asyncio.get_running_loop()
     outbound_log.configure(os.path.join(LOGS_DIR, "outbound_log.jsonl"))   # 📤 밖으로 보낸 기록(4차 점검 A7)
+    # 🔁 로그인하면 켜기가 지워진 옛 폴더를 가리키면 지금 경로로. 응답 없는 드라이브를 기다리느라 시작이 늦지 않게 따로 돈다.
+    threading.Thread(target=startup_launch.fix_missing_target, args=(_APP_ROOT,), daemon=True).start()
     _install_macro_run_defaults()   # 엔진보다 먼저 - 빈 매크로·자동 저장 되살리기가 기본값을 따른다
     engine = MacroEngine(update_status_callback=broadcast_status)
     engine._human_review = True
@@ -3370,7 +3425,7 @@ async def startup_event():
             remote_answerer.poke()
 
     judgment_desk = HumanJudgmentDesk(on_change=_judgment_desk_changed)
-    remote_answerer = TelegramAnswerer(judgment_desk, _load_notify_config, capture=_telegram_capture, scrub=scrub_secrets,
+    remote_answerer = TelegramAnswerer(judgment_desk, _load_notify_config, capture=_telegram_capture, scrub=scrub_outgoing,
                                        log=broadcast_status, run_key=_current_run_key,
                                        stop_run=lambda: _stop_by("텔레그램 ⏹"))
     if not SAFE_MODE:
@@ -3381,6 +3436,7 @@ async def startup_event():
     # 🧮 AI 질문 상한 - 사람 실행 엔진과 AI·단축키 실행 엔진 사본이 같은 하루 몫을 쓴다.
     engine.ai_call_limits = _ai_call_limits
     engine.ai_call_budget = _ai_call_daily
+    engine.secret_gap_callback = credentials.scrub_gap
     # 🤖 창 없이 터미널 AI(Claude Code·Codex CLI)에게 묻는 판단 실행기. 설정에서 켠 것만 쓴다.
     engine_judge = _headless_judge()
     engine_judge.attach(engine)
@@ -3400,6 +3456,7 @@ async def startup_event():
     agent_runtime.yield_gate = _yield_watch
     agent_runtime.browser_session_gate = _browser_session_refusal
     agent_runtime.preview_gate = recording_media.preview_open
+    agent_runtime.secret_gap = credentials.scrub_gap
     agent_runtime.scrub = scrub_secrets          # 먼저 - 가리기가 없으면 secret_resolver를 엔진에 주지 않는다
     agent_runtime.secret_resolver = credentials.resolve
     agent_runtime.desktop_notify = _show_desktop_notification   # 💻 AI·단축키 실행의 🔔 알림도 PC 화면에 뜬다
@@ -3440,7 +3497,7 @@ async def startup_event():
     workflow_store.secret_locked_names = credentials.locked_names
     # AI가 읽는 원문(get_source)에서 자격증명 값을 가린다 - 직접 적은 값과 녹화로 한 글자씩 저장된 값 둘 다.
     workflow_store.source_masker = credentials.mask_typed
-    workflow_store.source_scrub = scrub_secrets
+    workflow_store.source_scrub = scrub_outgoing        # 보관함을 못 읽으면 원문도 바뀐 점도 주지 않는다
     agent_authoring = AgentAuthoringRuntime(
         workflow_store, SCRIPT_ASSETS_DIR, capture_module=_MaskedScreenCapture(),
         conflict_callback=_agent_authoring_input_conflict,
@@ -4091,6 +4148,13 @@ def set_start_at_signin(req: StartAtSignInRequest, request: Request):
         return blocked
     result = startup_launch.set_enabled(_APP_ROOT, bool(req.enabled))
     return dict(result, status="ok" if result.get("enabled") == bool(req.enabled) else "error")
+
+
+@app.get("/api/settings/command-line")
+def get_command_line():
+    """📋 명령·신호 명령을 복사할 때 앞에 붙일 실행 명령(전체 경로). 이름만 적은 Ornel.exe는 압축본에서 실행되지 않는다."""
+    import app_identity
+    return {"command": app_identity.shell_command(_APP_ROOT)}
 
 
 def session_ending():
@@ -5427,6 +5491,8 @@ def clear_scope(req: ClearScopeRequest):
         count = len(engine.actions)
         if not count:
             return {"status": "empty", "message": "삭제할 액션이 없습니다."}
+        if refusal := _custom_order_refusal(_steps_without_actions(engine.actions)):
+            return refusal
         save_snapshot()
         for aid in list(engine.actions):
             _delete_action_everywhere(aid)
@@ -5448,6 +5514,8 @@ def clear_scope(req: ClearScopeRequest):
         variables = len(getattr(engine, "variables", {}) or {})
         if not conditions and not variables:
             return {"status": "empty", "message": "삭제할 조건·변수가 없습니다."}
+        if refusal := _custom_order_refusal(_steps_without_conditions(range(conditions))):
+            return refusal
         save_snapshot()
         for index in range(len(engine.conditions) - 1, -1, -1):
             _delete_condition_at(index)
@@ -6875,9 +6943,10 @@ class CycleTriggerAddRequest(BaseModel):
     var_edit_operator: Optional[str] = None
     var_edit_value: Optional[float] = None
     var_edit_expression: Optional[str] = None
+    var_edit_text: Optional[str] = None      # 텍스트 저장(settext)의 글자
     new_order: Optional[str] = None
     change_order_loop_mode: Optional[str] = None
-    change_order_loop_val: Optional[int] = None
+    change_order_loop_val: Optional[float] = None    # '시간 지정(초)'는 2.5초도 된다(엔진·실행 순서 트리거와 같다)
     sequence_tasks: Optional[List[Dict[str, Any]]] = None
     after_sequence: Optional[str] = None     # 액션 하나 실행 뒤: resume | break_cycle | stop
     check_once: Optional[bool] = None        # 🔀 조건 분기: 기다리지 않고 한 번만 확인(맞으면/아니면)
@@ -6931,6 +7000,43 @@ def _move_trigger_pair(steps, trigger_index, before_index):
     steps[:] = rest[:pos] + block + rest[pos:]
     return True
 
+def _custom_order_refusal(after_by_cycle):
+    """order="1-3"처럼 **줄 번호**로 순서를 정한 사이클의 줄을 바꾸면 번호가 다른 액션을 가리키는가. 그러면 거절할 답, 아니면 None.
+
+    after_by_cycle: {사이클 번호: 바꾼 뒤의 줄 목록}. 번호는 켜진 줄만 센 것이라 앞줄을 빼거나 끄기만 해도 밀린다.
+    남은 줄이 원래 순서대로 돌면(맨 끝에 추가, 마지막 줄 빼기·끄기·다시 켜기, 줄 설정만 바꾸기) 막지 않는다."""
+    from script_v2_writer import _effective_order, _runtime_steps
+
+    def kind(step):
+        return step.get("type") or "action", step.get("action_id")
+
+    def plain(step):
+        return {key: value for key, value in step.items() if key != "enabled"}
+
+    for index, after in after_by_cycle.items():
+        cycle = engine.cycles[index]
+        order = str(cycle.get("action_order_str") or "").strip()
+        if not order:
+            continue
+        was = _runtime_steps(cycle.get("actions") or [], engine.actions)
+        now = _runtime_steps(after, engine.actions)
+        source, left = [None] * len(now), list(range(len(was)))      # 바꾼 뒤의 줄마다 원래 몇 번째 줄이었는지
+        for same in (lambda a, b: plain(a) == plain(b), lambda a, b: kind(a) == kind(b)):
+            for j, step in enumerate(now):
+                found = next((i for i in left if same(was[i], step)), None) if source[j] is None else None
+                if found is not None:
+                    source[j] = found
+                    left.remove(found)
+        wanted = [i for i in _effective_order(order, len(was)) if i in source]
+        # 새로 들어온 줄(None)은 빼고 본다 - 순서의 마지막 줄을 껐다가 다시 켜는 것까지 막지 않게.
+        if [source[j] for j in _effective_order(order, len(now)) if source[j] is not None] != wanted:
+            name = cycle.get("name") or f"사이클 {index + 1}"
+            return {"status": "error", "reason": "custom_order",
+                    "message": f"'{name}' 사이클은 사용자 지정 순서로 실행되므로, 이렇게 변경하면 다른 액션이 실행됩니다. "
+                               "스크립트 모드에서 그 사이클의 order=를 삭제한 뒤 다시 시도하세요."}
+    return None
+
+
 @app.post("/api/cycle/trigger/add")
 def add_trigger_to_cycle(req: CycleTriggerAddRequest):
     if 0 <= req.cycle_index < len(engine.cycles):
@@ -6944,8 +7050,13 @@ def add_trigger_to_cycle(req: CycleTriggerAddRequest):
                 settings_error = _cycle_trigger_settings_error(req)
                 if settings_error is not None:
                     return settings_error
-            save_snapshot()
             cyc = engine.cycles[req.cycle_index]
+            after = [*(cyc.get("actions") or []), {"type": "trigger"}, {"type": "trigger_end"}]
+            if 0 <= req.target_step_index < len(after) - 2:
+                _move_trigger_pair(after, len(after) - 2, req.target_step_index)
+            if refusal := _custom_order_refusal({req.cycle_index: after}):
+                return refusal
+            save_snapshot()
             if "actions" not in cyc:
                 cyc["actions"] = []
 
@@ -6987,7 +7098,7 @@ def add_trigger_to_cycle(req: CycleTriggerAddRequest):
 # 목록에 한 줄도 안 그려진 채 실행만 됐다. 연산자는 .ams의 `var` 문과 같은 목록이다
 # (script_format._VAR_STMT_OPERATORS + ":=" 수식). 다른 값을 받으면 저장은 되는데
 # 스크립트로 내보낼 때 조용히 "="로 바뀌므로 여기서 막는다.
-VAR_STEP_OPERATORS = ("=", "+", "-", "*", "/", "%", "expr")
+VAR_STEP_OPERATORS = ("=", "+", "-", "*", "/", "%", "expr", "settext")
 
 
 class CycleVarStepRequest(BaseModel):
@@ -6997,6 +7108,7 @@ class CycleVarStepRequest(BaseModel):
     var_edit_operator: str = "="
     var_edit_value: Optional[float] = 0
     var_edit_expression: Optional[str] = None
+    var_edit_text: Optional[str] = None
 
 
 def _build_var_step(req: CycleVarStepRequest):
@@ -7018,6 +7130,8 @@ def _build_var_step(req: CycleVarStepRequest):
         except VariableExpressionError as exc:
             return None, f"수식이 올바르지 않습니다: {exc}"
         step["var_edit_expression"] = expression
+    elif op == "settext":
+        step["var_edit_text"] = req.var_edit_text or ""
     else:
         value = req.var_edit_value if req.var_edit_value is not None else 0
         if op in ("/", "%") and float(value) == 0:
@@ -7072,12 +7186,15 @@ def remove_action_from_cycle(req: CycleActionRemoveRequest):
     if 0 <= req.cycle_index < len(engine.cycles):
         a_ids = engine.cycles[req.cycle_index].get("actions", [])
         if 0 <= req.action_index_in_cycle < len(a_ids):
-            save_snapshot()
             # 트리거를 빼면 짝 trigger_end도 같이 뺀다(고아로 남지 않게).
             removing = ({req.action_index_in_cycle}
                         if _step_kind(a_ids[req.action_index_in_cycle]) != "trigger"
                         else _trigger_pair_indices(a_ids, req.action_index_in_cycle))
-            a_ids[:] = [s for i, s in enumerate(a_ids) if i not in removing]
+            after = [s for i, s in enumerate(a_ids) if i not in removing]
+            if refusal := _custom_order_refusal({req.cycle_index: after}):
+                return refusal
+            save_snapshot()
+            a_ids[:] = after
             broadcast_status("사이클에서 액션 제외됨")
             broadcast_state_update()
             return {"status": "removed"}
@@ -7100,6 +7217,9 @@ def set_cycle_step_enabled(req: CycleStepEnabledRequest):
             step = steps[req.step_index]
             if not isinstance(step, dict):
                 return {"status": "error", "message": "이 액션은 켜고 끌 수 없는 이전 형식입니다."}
+            after = [*steps[:req.step_index], dict(step, enabled=req.enabled), *steps[req.step_index + 1:]]
+            if refusal := _custom_order_refusal({req.cycle_index: after}):
+                return refusal
             save_snapshot()
             if req.enabled:
                 step.pop("enabled", None)
@@ -7120,11 +7240,11 @@ def move_action_in_cycle(req: CycleActionMoveRequest):
     if 0 <= req.cycle_index < len(engine.cycles):
         a_ids = engine.cycles[req.cycle_index].get("actions", [])
         if 0 <= req.from_index < len(a_ids) and 0 <= req.to_index < len(a_ids):
-            save_snapshot()
+            after = list(a_ids)
             if _step_kind(a_ids[req.from_index]) == "trigger" and req.from_index != req.to_index:
                 # 트리거는 짝 trigger_end와 함께 옮긴다. 화면에 안 보이는 구조 표시(짝 자신·다른
                 # 트리거의 끝·녹화 묶음)를 기준으로 삼으면 눈에 보이는 순서가 안 바뀌므로 건너뛴다.
-                pair = _trigger_pair_indices(a_ids, req.from_index)
+                pair = _trigger_pair_indices(after, req.from_index)
                 if req.to_index > req.from_index:
                     anchor = req.to_index if req.to_index not in pair else max(pair) + 1
                     while anchor < len(a_ids) and _step_kind(a_ids[anchor]) in _STEP_MARKERS:
@@ -7134,10 +7254,13 @@ def move_action_in_cycle(req: CycleActionMoveRequest):
                     before = req.to_index
                     while before > 0 and _step_kind(a_ids[before]) in _STEP_MARKERS:
                         before -= 1
-                _move_trigger_pair(a_ids, req.from_index, before)
+                _move_trigger_pair(after, req.from_index, before)
             else:
-                item = a_ids.pop(req.from_index)
-                a_ids.insert(req.to_index, item)
+                after.insert(req.to_index, after.pop(req.from_index))
+            if refusal := _custom_order_refusal({req.cycle_index: after}):
+                return refusal
+            save_snapshot()
+            a_ids[:] = after
             broadcast_state_update()
             return {"status": "moved"}
     return {"status": "error"}
@@ -7162,6 +7285,8 @@ def replace_cycle_steps(req: CycleStepsReplaceRequest):
                         "status": "error", "reason": "invalid_variable_expression",
                         "message": str(exc),
                     })
+        if refusal := _custom_order_refusal({req.cycle_index: req.steps}):
+            return refusal
         save_snapshot()
         engine.cycles[req.cycle_index]["actions"] = _fix_loop_counts(req.steps)
         broadcast_state_update()
@@ -7298,11 +7423,26 @@ def delete_action(req: ActionDeleteRequest):
     aid = req.action_id
     if aid not in engine.actions:
         return {"status": "error", "message": "액션을 찾을 수 없습니다."}
+    if refusal := _custom_order_refusal(_steps_without_actions({aid})):
+        return refusal
     save_snapshot()
     _delete_action_everywhere(aid)
     broadcast_status("액션 삭제됨")
     broadcast_state_update()
     return {"status": "deleted"}
+
+
+def _steps_without_actions(ids):
+    """그 액션들을 지우면 남을 사이클별 줄 목록."""
+    return {i: [s for s in cyc.get("actions") or [] if not (isinstance(s, dict) and s.get("action_id") in ids)]
+            for i, cyc in enumerate(engine.cycles)}
+
+
+def _steps_without_conditions(indices):
+    """그 조건들을 지우면 남을 사이클별 줄 목록(그 조건의 트리거가 빠진다)."""
+    return {i: [s for s in cyc.get("actions") or []
+                if not (_step_kind(s) == "trigger" and s.get("cond_index") in indices)]
+            for i, cyc in enumerate(engine.cycles)}
 
 
 def _delete_action_everywhere(aid):
@@ -7942,8 +8082,11 @@ def edit_ui_element(req: UiElementRequest):
         return {"status": "error", "message": error}
     save_snapshot()
     _apply_ui_element_fields(action, fields)
-    if req.name is not None and req.name.strip():
-        action["name"] = get_unique_action_name(req.name.strip(), req.action_id)
+    if req.name is not None:
+        if req.name.strip():
+            action["name"] = get_unique_action_name(req.name.strip(), req.action_id)
+        else:
+            action.pop("name", None)            # 다른 액션 수정(edit_action)과 같이 비우면 지운다
         engine.invalidate_action_name_cache()
     broadcast_state_update()
     return {"status": "updated", "action_id": req.action_id}
@@ -8718,7 +8861,7 @@ def create_text_edit(req: TextEditCreateRequest):
     if req.on_no_match and req.on_no_match not in TEXT_EDIT_NO_MATCH:
         return {"status": "error",
                 "message": f"알 수 없는 '찾지 못했을 때' 동작입니다: {req.on_no_match}"}
-    if req.op in ("replace", "count") and not (req.find or "").strip():
+    if req.op in ("replace", "count") and not req.find:      # 공백도 찾을 수 있는 텍스트다
         return {"status": "error", "message": "찾을 텍스트가 필요합니다."}
     if req.op == "extract" and not (req.pattern or "").strip():
         return {"status": "error", "message": "추출할 정규식이 필요합니다."}
@@ -9200,7 +9343,7 @@ def _action_settings_error(action):
             return "이동할 주소가 필요합니다."
         if op == "eval" and 빈칸("script"):
             return "실행할 스크립트가 필요합니다."
-        if op in BROWSER_OPS_RETURN_VALUE and 빈칸("var_name"):
+        if op in BROWSER_OPS_RETURN_VALUE and op != "wait_download" and 빈칸("var_name"):
             return "결과를 저장할 변수 이름이 필요합니다."
     elif atype == "file_op":
         if 빈칸("path"):
@@ -9259,7 +9402,7 @@ def _action_settings_error(action):
     elif atype == "text_edit":
         if 빈칸("var_name"):
             return "결과를 저장할 변수 이름이 필요합니다."
-        if op in ("replace", "count") and 빈칸("find"):
+        if op in ("replace", "count") and not action.get("find"):
             return "찾을 텍스트가 필요합니다."
         if op == "extract" and 빈칸("pattern"):
             return "추출할 정규식이 필요합니다."
@@ -9406,6 +9549,9 @@ def edit_action(req: ActionEditRequest):
 
         if req.var_name is not None and req.var_name.strip():
             action["var_name"] = req.var_name.strip()
+        elif req.var_name is not None and (action.get("type") == "screenshot" or action.get("type") == "process_ctl"
+                                           and (req.op or action.get("op")) == "wait_exit"):
+            action.pop("var_name", None)        # 비워도 되는 칸이다 - 비우면 지운다
         # source는 변수에 값 저장과 붙여넣기가 같은 칸을 쓰지만 허용값이 다르다. 액션 종류를
         # 보지 않고 한쪽 목록으로만 검사하면 다른 쪽 편집이 조용히 무시된다.
         if req.source is not None:
@@ -9499,6 +9645,12 @@ def edit_action(req: ActionEditRequest):
         # (source 칸을 변수에 값 저장과 붙여넣기가 나눠 쓰는 것과 같다). 잘못된 연산을 여기서
         # 막는다 - 통과시키면 실행 중에야 알게 되고, 그때는 왜 안 되는지 찾기 어렵다.
         if req.op is not None: action["op"] = req.op
+        if action.get("type") == "browser" and req.op is not None:
+            # 동작을 바꾸면 그 동작이 쓰지 않는 입력값·결과 변수를 지운다(남은 변수는 실행마다 경고를 냈다).
+            if req.op != "fill":
+                action.pop("value", None)
+            if req.op not in BROWSER_OPS_RETURN_VALUE:
+                action.pop("var_name", None)
         if req.on_no_match is not None: action["on_no_match"] = req.on_no_match
         for field in ("source_text", "find", "replace_with", "use_regex", "case_sensitive",
                       "pattern", "group", "extract_all", "start", "length",
@@ -9817,13 +9969,14 @@ class CycleTriggerEditRequest(BaseModel):
     var_edit_expression: Optional[str] = None
     new_order: Optional[str] = None
     change_order_loop_mode: Optional[str] = None
-    change_order_loop_val: Optional[int] = None
+    change_order_loop_val: Optional[float] = None
     sequence_tasks: Optional[List[Dict[str, Any]]] = None
     after_sequence: Optional[str] = None     # 액션 하나 실행 뒤: resume | break_cycle | stop
     check_once: Optional[bool] = None        # 🔀 조건 분기: 기다리지 않고 한 번만 확인(맞으면/아니면)
     nd_sequence_tasks: Optional[List[Dict[str, Any]]] = None   # '아니면 → 액션 하나 실행'
     nd_after_sequence: Optional[str] = None
     remote_alert_on_trigger: Optional[bool] = None
+    var_edit_text: Optional[str] = None      # 텍스트 저장(settext)의 글자
     # 감시할 조건을 바꾼다(트리거 설정 창의 "감시할 조건"). 없으면 그대로 둔다. 조건은 번호로 가리키므로
     # 저장되는 모양(cond_index)은 트리거를 처음 넣을 때와 같다 - 새 필드가 아니다.
     condition_index: Optional[int] = None
@@ -9889,6 +10042,10 @@ def _apply_cycle_trigger_settings(step, req):
         step["var_edit_expression"] = req.var_edit_expression.strip()
     elif req.var_edit_operator is not None and req.var_edit_operator != "expr":
         step.pop("var_edit_expression", None)
+    if req.var_edit_text is not None:
+        step["var_edit_text"] = req.var_edit_text
+    elif req.var_edit_operator is not None and req.var_edit_operator != "settext":
+        step.pop("var_edit_text", None)
     if req.new_order is not None: step["new_order"] = req.new_order
     if req.change_order_loop_mode is not None: step["change_order_loop_mode"] = req.change_order_loop_mode
     if req.change_order_loop_val is not None: step["change_order_loop_val"] = req.change_order_loop_val
@@ -9919,6 +10076,11 @@ def edit_cycle_trigger(req: CycleTriggerEditRequest):
             settings_error = _cycle_trigger_settings_error(req)
             if settings_error is not None:
                 return settings_error
+            if req.target_step_index not in (-1, req.step_index) and 0 <= req.target_step_index <= len(steps):
+                after = list(steps)
+                _move_trigger_pair(after, req.step_index, req.target_step_index)
+                if refusal := _custom_order_refusal({req.cycle_index: after}):
+                    return refusal
             save_snapshot()
             if req.condition_index is not None:
                 step["cond_index"] = req.condition_index
@@ -10231,7 +10393,7 @@ class ConditionAddRequest(BaseModel):
     after_trigger: Optional[str] = "resume"  # "resume", "stop", "restart", "change_order", "sequence"
     new_order: Optional[str] = "1"
     change_order_loop_mode: Optional[str] = "infinite"
-    change_order_loop_val: Optional[int] = 0
+    change_order_loop_val: Optional[float] = 0
     sequence_tasks: Optional[List[Dict[str, Any]]] = None
     after_sequence: Optional[str] = "resume"
     search_regions: Optional[List[List[int]]] = None
@@ -10818,6 +10980,8 @@ def _reindex_after_condition_delete(removed):
 @app.post("/api/condition/delete")
 def delete_condition(req: ConditionDeleteRequest):
     if 0 <= req.index < len(engine.conditions):
+        if refusal := _custom_order_refusal(_steps_without_conditions((req.index,))):
+            return refusal
         save_snapshot()
         name, 지운_트리거, 지운_재시도 = _delete_condition_at(req.index)
         따라감 = []
@@ -11597,6 +11761,8 @@ def first_example_name():
 _OLD_FIRST_EXAMPLES = {
     "ec6f0bd3bfe1e111f067fad214bd9d452edcb8c4f79920cf7701fa61da4f7103",
     "2cf34dd3381ef77b046db0d5c654159d550a29692413715b91d1a6c970280c99",
+    "c6302a6213b442bf0362a1557f3c62730eca472ce93b5db38d477174823ecb21",      # 1.0.0-rc4까지(클립보드 설명이 틀림)
+    "2c807940d6674f93f86628da5f51ff90897005f7c05ad8f07cdf4c7c882d686b",      # 영어판도
 }
 
 
@@ -11726,6 +11892,7 @@ def bundle_export(request: Request, save_dialog: bool = False):
         return denied
     name = (getattr(engine, "macro_name", "") or "").strip() or "작업"
     try:
+        scrub_outgoing("")      # 가릴 수 없으면 만들지 않는다
         # 녹화로 한 글자씩 저장된 비밀번호도 가린다(글자 그대로 찾는 scrub_secrets는 그것을 못 본다).
         state, typed_masked = credentials.mask_typed(_engine_state_for_script())
         # 내보낼 때마다 같은 작업 번호에 판을 하나 올린다 - 받는 쪽이 같은 작업의 새 판인지 안다(4차 점검 D6).
@@ -11734,7 +11901,7 @@ def bundle_export(request: Request, save_dialog: bool = False):
             mine = registry["exported"].get(name) or {"id": uuid.uuid4().hex, "version": 0}
             mine["version"] = int(mine.get("version") or 0) + 1
             registry["exported"][name] = mine
-        blob, info = workflow_bundle.build(state, name=name, scrub=scrub_secrets,
+        blob, info = workflow_bundle.build(state, name=name, scrub=scrub_outgoing,
                                            bundle_id=mine["id"], bundle_version=mine["version"])
         try:
             with _BUNDLE_REGISTRY_LOCK:
@@ -12868,6 +13035,15 @@ def scrub_secrets(value):
     return value
 
 
+def scrub_outgoing(value):
+    """AI 회사·메신저·꾸러미처럼 **이 PC 밖으로 나가는 글**의 가리기. 보관함 파일이 있는데 읽지 못하면 CredentialError -
+    부르는 쪽은 보내지 않고 이유를 알린다. 로그는 scrub_secrets를 쓴다(기록이 끊기면 안 된다)."""
+    gap = credentials.scrub_gap()
+    if gap:
+        raise CredentialError("credentials_unreadable", gap)
+    return scrub_secrets(value)
+
+
 def edit_author() -> str:
     """이 변경을 누가 했는지. 버전 목록에서 "내가 고친 것"과 "AI가 고친 것"을
     구분하려면 필요하다 - 되돌릴지 말지의 판단이 대개 여기서 갈린다."""
@@ -13911,6 +14087,10 @@ def _current_run_key():
     return None
 
 
+_NOTICE_WITHOUT_CONTENT = ("매크로 실행 알림이 있습니다. 보안 키 보관함을 읽지 못해 내용을 전송하지 않았습니다. "
+                           "RUNNIVE에서 확인하세요.")
+
+
 def _send_notify_alert(message, include_screenshot=None, focus=None, kind="알림", user_text=False):
     """engine.notify_alert_callback에 연결된다 (startup_event). 설정 파일을 그때그때 새로 읽으므로
     사용자가 실행 도중 웹훅을 바꿔도 다음 알림부터 바로 반영된다. 전송은 notifier가 데몬
@@ -13938,7 +14118,13 @@ def _send_notify_alert(message, include_screenshot=None, focus=None, kind="알�
     if markup:
         config = dict(config or {})
         config["telegram"] = dict(config.get("telegram") or {}, reply_markup=markup)
-    text = scrub_secrets(str(message))
+    try:
+        text = scrub_outgoing(str(message))
+    except CredentialError as exc:
+        # 아무것도 안 보내면 매크로가 멈춘 것도 모른다 - 내용과 사진을 빼고 정해진 글만 보낸다.
+        broadcast_status(f"⚠️ 알림의 내용을 전송하지 않았습니다. {exc}")
+        text, user_text = _NOTICE_WITHOUT_CONTENT, False
+        config["include_screenshot"] = False
     if not user_text:
         text = native_text.tr(text)
     보냈나 = notifier.send_all_configured_alerts(config, text, on_results=_report_notify_results)
@@ -14516,7 +14702,12 @@ def weekly_digest_send(req: DigestSendRequest, request: Request):
     if denied:
         return denied
     cfg = dict(_load_notify_config(), include_screenshot=False)
-    results = notifier.send_all_configured_alerts_sync(cfg, native_text.tr(weekly_digest(req.weeks_ago)["text"]))
+    # 일지에 적을 때도 가리지만, 그 뒤에 등록한 보안 키는 여기서 처음 걸린다 - 나가기 직전에 한 번 더.
+    try:
+        text = native_text.tr(scrub_outgoing(weekly_digest(req.weeks_ago)["text"]))
+    except CredentialError as exc:
+        return {"status": "error", "message": f"주간 일지를 전송하지 않았습니다. {exc}"}
+    results = notifier.send_all_configured_alerts_sync(cfg, text)
     if not results:
         return {"status": "error", "message": "켜 둔 알림 채널이 없습니다. ⚙️ 설정 → 원격 알림에서 켜 주세요."}
     return {"status": "ok" if all(r["ok"] for r in results) else "error", "results": results}
@@ -15676,10 +15867,10 @@ def _load_headless_judge_settings():
         return {}
 
 
-def _judgment_capture(region=None):
+def _judgment_capture(region=None, **options):
     """판단 질문 사진 - 알림과 같은 가리기를 거친다(5차 점검 A2)."""
     from .notifier import capture_judgment_png
-    return capture_judgment_png(_load_notify_config(), region)
+    return capture_judgment_png(_load_notify_config(), region, **options)
 
 
 def _mask_failure_screenshot(image):
@@ -15693,7 +15884,7 @@ failure_package.screenshot_masker = _mask_failure_screenshot
 def _telegram_capture(region=None):
     # 못 찍거나 못 가리면 사진 없이 글만 보낸다 - 안 가린 사진을 내보내지 않는다.
     try:
-        return _judgment_capture(region)
+        return _judgment_capture(region, messenger=True)
     except Exception:
         return None
 
@@ -15722,7 +15913,7 @@ def _note_ai_photo_sent(raw, region, window=None):
 def _headless_judge():
     global _HEADLESS_JUDGE
     if _HEADLESS_JUDGE is None:
-        _HEADLESS_JUDGE = HeadlessJudge(_load_headless_judge_settings, capture=_judgment_capture, scrub=scrub_secrets, log=broadcast_status)
+        _HEADLESS_JUDGE = HeadlessJudge(_load_headless_judge_settings, capture=_judgment_capture, scrub=scrub_outgoing, log=broadcast_status)
     return _HEADLESS_JUDGE
 
 
@@ -15815,7 +16006,7 @@ def headless_judge_test(req: HeadlessJudgeTestRequest, request: Request):
         return buffer.getvalue()
 
     judge = _headless_judge()
-    probe = HeadlessJudge(judge.settings_getter, capture=sample_image, scrub=scrub_secrets)
+    probe = HeadlessJudge(judge.settings_getter, capture=sample_image, scrub=scrub_outgoing)
     payload = {"checkpoint_id": "test", "prompt": "이미지 속 계산의 답은 얼마입니까?",
                "output": {"type": "number"}, "choices": ["예", "아니오"], "variables": {}}
     started = time.monotonic()
@@ -16172,7 +16363,10 @@ def _web_server_error(exc):
 
 @app.get("/api/web-servers")
 def web_servers_list():
-    return {"status": "ok", "servers": web_servers.list()}
+    try:
+        return {"status": "ok", "servers": web_servers.list(), "notice": web_servers.notice}
+    except WebServerError as exc:
+        return _web_server_error(exc)
 
 
 class WebServerSaveRequest(BaseModel):
@@ -16442,10 +16636,9 @@ def local_managed_browser_login(req: ManagedLoginRequest, request: Request):
         def work():
             from .managed_browser import ManagedBrowserRunner
             runner = ManagedBrowserRunner()
+            runner.human = True             # 사이트의 확인 창은 사람이 고른다
             try:
-                page = runner._page()
-                if url:
-                    page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                page = runner.open_page(url) if url else runner._page()
                 opened.set()
                 # 사람이 창을 닫거나 '닫기'를 누를 때까지 기다린다.
                 while not stop.is_set():
@@ -16453,9 +16646,13 @@ def local_managed_browser_login(req: ManagedLoginRequest, request: Request):
                     try:
                         if context is None or not context.pages:
                             break
+                        # 그냥 쉬면(stop.wait) 창이 닫혔다는 신호를 못 받아, 사람이 창을 닫아도 매크로를 계속
+                        # 시작할 수 없었다. Playwright로 쉬어야 신호가 온다.
+                        context.pages[0].wait_for_timeout(300)
                     except Exception:
-                        break
-                    stop.wait(0.5)
+                        if not context.pages:
+                            break           # 창이 닫혔다(탭 하나만 닫은 것이면 남은 탭으로 계속한다)
+                        stop.wait(0.3)
             except Exception as exc:
                 _LOGIN_BROWSER["error"] = f"Edge 창을 열지 못했습니다: {exc}"
                 opened.set()
@@ -16531,11 +16728,10 @@ def browser_pick_start(req: BrowserPickRequest, request: Request = None):
                 from .managed_browser import ManagedBrowserRunner
                 from .web_picker import pick_on_page
                 runner = ManagedBrowserRunner()
+                runner.human = True
                 result, error = None, ""
                 try:
-                    page = runner._page()
-                    if url:
-                        page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                    page = runner.open_page(url) if url else runner._page()
                     result = pick_on_page(page, should_continue=lambda: not stop.is_set(), persist=True)
                 except Exception as exc:
                     error = f"선택 창을 열지 못했습니다: {exc}"
@@ -17210,7 +17406,9 @@ def agent_propose_repair(failure_id: str, req: AgentRepairProposalRequest):
             failure_id, workflow_id=req.workflow_id, patch=req.patch, reason=req.reason,
             expected_fingerprint=req.expected_fingerprint,
             mode=req.mode, target=req.target, before=req.before, after=req.after,
-            connection=_agent_connection_context.get())
+            connection=_agent_connection_context.get(),
+            macro_exists=lambda name: any(os.path.isfile(os.path.join(SAVES_DIR, os.path.basename(name) + ext))
+                                          for ext in ("", ".ams", ".json")))
     except RepairError as exc:
         return _repair_error(exc)
     broadcast_status(f"🤖 AI가 '{req.workflow_id}' 수정안을 냈습니다. 화면에서 확인하세요.")
@@ -18935,6 +19133,10 @@ def receive_signal(req: SignalRequest):
             return result
         except AgentRuntimeError:
             accepted = False
+    elif not engine.is_running:
+        # 시작할 때 보관함을 비우므로 지금 받아도 버려진다 - '받음'이라고 답하지 않는다(/api/agent/signals와 같은 기준).
+        return {"status": "ignored",
+                "message": "매크로가 실행 중이 아니어서 신호를 받지 않았습니다. 매크로를 시작한 뒤 전송하세요."}
     else:
         accepted = engine.receive_signal(req.name, resolved_status, req.message or "")
     if not accepted:

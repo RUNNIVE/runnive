@@ -29,6 +29,11 @@ class _BusyButton:
     def count(self):
         return 1
 
+    def filter(self, **_kwargs):
+        return self
+
+    first = property(lambda self: self)
+
     def is_visible(self):
         return True
 

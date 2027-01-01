@@ -480,6 +480,7 @@ def test_기다리기는_같은_글자가_여러_곳에_있어도_통과한다(m
     monkeypatch.setenv("ORNEL_DATA_DIR", tempfile.mkdtemp(prefix="ornel_gap_wait_"))
     runner, _page, _ctx, _drv = _runner(Many(count=2))
     assert runner.run(op="wait_for", target_kind="text", target_value="저장되었습니다", timeout=1) == (True, None)
+    runner.close()
 
 
 # ---------------------------------------------------------------- ⑳ 로그인 화면의 '있나 확인'과 페이지 안 창
@@ -745,7 +746,10 @@ def test_로그인용_Edge_창은_열려_있는_동안_실행을_막고_닫으�
 
     class FakeContext:
         def __init__(self):
-            self.pages = ["page"]
+            self.pages = [self]
+
+        def wait_for_timeout(self, ms):
+            threading.Event().wait(ms / 1000)
 
     class FakeRunner:
         instances = []
@@ -756,13 +760,8 @@ def test_로그인용_Edge_창은_열려_있는_동안_실행을_막고_닫으�
             self.visited = []
             FakeRunner.instances.append(self)
 
-        def _page(self):
-            runner = self
-
-            class Page:
-                def goto(self, url, **_kw):
-                    runner.visited.append(url)
-            return Page()
+        def open_page(self, url):
+            self.visited.append(url)
 
         def close(self):
             self.closed.set()

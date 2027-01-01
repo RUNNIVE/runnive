@@ -12,6 +12,11 @@ from backend.agent_run_approvals import is_shell_action
 from backend.launch_safety import launch_script_reason
 
 
+def test_낱말_중간의_따옴표로_셸_이름을_숨기지_못한다():
+    for path, args in (("wt.exe", 'pow"ershell" -c dir'), ("wt.exe", '"power"shell -c dir'), ("explorer.exe", 'C:\\a\\run.b"at"')):
+        assert launch_script_reason({"type": "launch", "path": path, "args": args}), args
+
+
 def _launch(path, args=""):
     return {"type": "launch", "path": path, "args": args}
 

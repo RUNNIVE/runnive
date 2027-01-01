@@ -48,9 +48,11 @@ def _arg_tokens(args: str) -> List[str]:
     except ValueError:
         parts = text.split()
     out = []
+    # Windows는 낱말 중간의 따옴표를 떼고 읽는다(pow"ershell" = powershell) - 그렇게 나눈 낱말도 함께 본다.
+    parts += re.findall(r'(?:"[^"]*"?|[^\s"])+', text)
     for part in parts:
-        for piece in re.split(r"[=,;]", part.strip().strip('"').strip("'")):
-            piece = piece.strip().strip('"').strip("'")
+        for piece in re.split(r"[=,;]", part.replace('"', "").strip().strip("'")):
+            piece = piece.strip().strip("'")
             if piece:
                 out.append(_windows_name(os.path.basename(piece.replace("/", "\\"))).casefold())
     return out

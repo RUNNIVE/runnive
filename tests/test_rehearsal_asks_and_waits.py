@@ -66,7 +66,7 @@ def test_건너뛴_단계가_채우는_변수의_갈림은_묻고_답한_쪽으�
         seen = _directives(engine)
         engine._dry_run_simulate_action(dict(COUNT_FILES))
         waiter = _answer_when_asked(engine, events, answer)
-        engine._dry_run_check_trigger(COND, {"after_trigger": "stop", "not_detected_action": "restart"})
+        engine._dry_run_check_trigger(COND, {"after_trigger": "stop", "not_detected_action": "restart", "timeout": 5})
         waiter.join(timeout=5)
         questions = _messages(events, "question")
         assert len(questions) == 1, events

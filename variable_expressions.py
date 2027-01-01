@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import math
 import re
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Mapping
 
 
@@ -49,11 +50,19 @@ def _ifelse(condition, when_true, when_false):
 # 같은 계산을 하므로, 이런 식이 든 파일은 실행하기도 전에 앱이 멈춘다 - .ams는 서로
 # 주고받고 AI도 만든다.
 def _round(value, digits=None):
-    if digits is None:
-        return float(round(value))
-    if not float(digits).is_integer():
+    """엑셀처럼 반올림한다(5는 0에서 먼 쪽: 2.5 → 3, -2.5 → -3). 파이썬의 round는 2.5를 2로, 2.675를 2.67로 만들어
+    금액이 1원·0.01씩 어긋났다(2027-01-02)."""
+    if not math.isfinite(value):
+        raise OverflowError("round of a non-finite number")
+    digits = 0.0 if digits is None else float(digits)
+    if not digits.is_integer():
         raise VariableExpressionError("round의 자릿수는 정수여야 합니다.")
-    return float(round(value, int(digits)))
+    exact = Decimal(repr(float(round(value, 400))))      # 사람이 보는 숫자 그대로(2.675)를 반올림한다
+    if -digits <= exact.as_tuple().exponent:
+        return float(exact)                                     # 그 자리 아래에 숫자가 없다
+    if exact.adjusted() < -digits - 1:
+        return 0.0
+    return float(exact.quantize(Decimal(1).scaleb(-int(digits)), rounding=ROUND_HALF_UP))
 
 
 def _floor(value):

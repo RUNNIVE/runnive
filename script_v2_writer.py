@@ -1767,7 +1767,7 @@ def _statement_key(text):
 
 def _keyed_lines(text):
     """[(열쇠 경로, 줄 번호, 본문, 줄끝 주석)] 와 [(앞에 붙은 주석 줄들, 다음 문장 열쇠 경로)]."""
-    lines = text.replace("\r\n", "\n").split("\n")
+    lines = sf.script_lines(text)
     stack, counts, out, pending, comments = [], {}, [], [], []
     last_action_path = None
     for i, raw in enumerate(lines):
@@ -1849,7 +1849,7 @@ def transplant_comments(source, target, fragment=None):
     for path, idx, _b, _t in tgt_lines:
         if _leaf(path) is not None:
             by_leaf.setdefault(_leaf(path), idx)
-    lines = target.replace("\r\n", "\n").split("\n")
+    lines = sf.script_lines(target)
     before, after, orphans, head = {}, {}, [], []
     for path, side, comments in entries:
         if side == "head":

@@ -8,6 +8,8 @@ The session belongs to one macro worker thread. Legacy CDP actions never use it.
 import math
 import os
 import re
+import shutil
+import tempfile
 import threading
 import time
 from urllib.parse import urlsplit
@@ -298,7 +300,57 @@ class SceneTabs:
                 driver.stop()
 
 
+# 보이는 iframe인가(_frame_shown). 아래로 내려야 보이는 것은 보이는 것이다 - 페이지 밖으로 뺀 것만 가른다.
+_FRAME_SHOWN_SCRIPT = """el => {
+  const r = el.getBoundingClientRect(), root = el.ownerDocument.documentElement;
+  return r.width > 1 && r.height > 1 && el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})
+    && r.right + scrollX > 0 && r.bottom + scrollY > 0
+    && r.left + scrollX < Math.max(root.scrollWidth, innerWidth) && r.top + scrollY < Math.max(root.scrollHeight, innerHeight);
+}"""
+
+
+class BrowserDialogCancelled(LookupError):
+    """액션이 도는 중에 사이트가 확인·입력 창을 띄워 취소했다 - 누르기는 했지만 일은 끝나지 않았다. 브라우저는 멀쩡하다."""
+
+
+def _watch_task(page, start):
+    """Playwright 일을 시작만 해 둔다 → asyncio Task. 동기 함수는 끝날 때까지 돌아오지 않아(주소 이동·누를 수 있는지
+    확인·받은 파일 저장) 그동안 정지를 볼 수 없었다. 부르는 쪽이 page.wait_for_timeout으로 짧게 쉬며 done()을 본다."""
+    task = page._loop.create_task(start())
+    task.add_done_callback(lambda done: done.cancelled() or done.exception())   # 그만 기다린 일의 오류는 버린다
+    return task
+
+
+def open_until_dialog(page, direct, start, dialog_open):
+    """사람이 쓰는 창의 이동. 사이트가 확인 창을 띄우면 더 기다리지 않는다 - 사람이 답해야 페이지가 마저 열린다."""
+    if getattr(page, "_impl_obj", None) is None:
+        return direct()
+    task = _watch_task(page, start)
+    while not task.done():
+        if dialog_open():
+            return None
+        page.wait_for_timeout(30)
+    return task.result()
+
+
 class ManagedBrowserRunner:
+    # 사이트가 띄운 창·새 탭을 알리는 곳: (문구, 취소했나) -> None. 엔진이 채운다.
+    on_note = None
+    # 사람이 직접 쓰는 창(로그인해 두기·🎯 고르기)이면 True - 사이트의 확인 창을 닫지 않고 둔다.
+    human = False
+    # 창을 닫을 때 받던 파일을 계속 기다려도 되나. 엔진이 채운다(정지했으면 False).
+    keep_waiting = None
+    # 받는 파일이 이만큼(초) 더 늘지 않으면 그만둔다. 액션의 제한 시간이 더 길면 그 시간을 쓴다.
+    DOWNLOAD_STALL_SECONDS = 30.0
+    _between = False          # 액션과 액션 사이에 밀린 신호를 받는 중
+    _acting = False           # 지금 누르거나 넣는 중인가 - 그때 뜬 확인 창만 그 액션의 실패다
+    _last_op = None           # 바로 앞 액션의 동작
+    _asked = None             # 누르거나 넣는 중에 취소한 확인·입력 창
+    _open_dialog = None       # 사람이 답하게 둔 창(human)
+    _clicked = False          # 이 매크로가 누른 적이 있나 - 그 뒤에 열린 탭만 따라간다
+    _current = None           # 대상을 찾아 옮겨 간 탭(없으면 첫 탭)
+    _download_tmp = None
+
     def __init__(self, profile_dir=None, playwright_factory=None, headless=False):
         self.profile_dir = profile_dir or _profile_dir()
         self._playwright_factory = playwright_factory or _start_playwright
@@ -321,25 +373,114 @@ class ManagedBrowserRunner:
             driver = self._playwright_factory()
             try:
                 os.makedirs(self.profile_dir, exist_ok=True)
+                # 받는 중인 파일이 쌓이는 곳 - 크기가 느는지 보고 멈춘 받기를 알아챈다(_save_download).
+                self._download_tmp = tempfile.mkdtemp(prefix="ornel_download_")
                 context = driver.chromium.launch_persistent_context(
                     self.profile_dir, channel="msedge", headless=self._headless,
-                    accept_downloads=True)
+                    accept_downloads=True, downloads_path=self._download_tmp)
                 # 받기 신호는 창(Context)이 아니라 **탭(Page)마다** 온다 - 새로 열리는 탭에 달고, 처음부터 있던 탭은
                 # 쓸 때 단다(_watch_downloads - 시작할 때 있는 탭은 이 줄보다 먼저 생겨 'page' 신호를 놓친다).
                 try:
-                    context.on("page", self._watch_downloads)
+                    context.on("page", self._on_page)
                 except Exception:
                     pass
             except Exception:
                 driver.stop()
+                shutil.rmtree(self._download_tmp or "", ignore_errors=True)
                 self._owner_thread = None
                 raise
             self._playwright = driver
             self._context = context
-        pages = self._context.pages
-        page = pages[0] if pages else self._context.new_page()
+        page = self._current
+        if page is None or page.is_closed():
+            pages = self._context.pages
+            page = pages[0] if pages else self._context.new_page()
         self._watch_downloads(page)
         return page
+
+    def _live_page(self):
+        """이미 열려 있는 지금 페이지. 창을 새로 열지는 않는다(없으면 None)."""
+        return self._page() if self.__dict__.get("_context") is not None else None
+
+    def _on_page(self, page):
+        self._watch_downloads(page)
+        if self._clicked:
+            self.__dict__.setdefault("_opened_tabs", []).append(page)
+
+    def _other_tabs(self, page):
+        """지금 탭 말고 이 매크로가 쓰는 탭들: 누르기로 열린 탭(나중에 열린 것부터), 그리고 처음 탭."""
+        opened = self.__dict__.get("_opened_tabs")
+        if not opened:
+            return []
+        return [tab for tab in [*reversed(opened), *self._context.pages[:1]]
+                if tab is not page and not tab.is_closed() and not str(tab.url).startswith("edge:")]
+
+    def _note(self, text, cancelled=False):
+        if self.on_note is not None:
+            self.on_note(text, cancelled)
+
+    def _on_dialog(self, dialog):
+        """사이트가 띄운 창(alert·confirm·prompt). 듣는 곳이 없으면 Playwright가 말없이 닫아, '삭제'를 눌러도 확인 창이
+        취소된 채 성공으로 남았다. 매크로 중에는 지금도 취소하되(대신 '확인'을 누르지 않는다) 그 사실을 알린다."""
+        kind = dialog.type
+        if self.human and kind != "beforeunload":
+            self._open_dialog = dialog
+            return
+        words = " ".join(str(dialog.message or "").split())
+        words = words[:200] + ("…" if len(words) > 200 else "")
+        # 창을 닫는 동안 하던 일이 먼저 이어져 값이 바뀔 수 있다 - 뜬 때의 값을 잡아 둔다.
+        acting, between, last_op = self._acting, self._between, self._last_op
+        note = {"confirm": f"사이트가 확인 창을 표시해 취소했습니다: '{words}'",
+                "prompt": f"사이트가 입력 창을 표시해 취소했습니다: '{words}'"}.get(kind)
+        if note and acting:
+            self._asked = note            # 닫기 전에 적는다 - 닫는 순간 누르기가 끝나 결과를 본다
+        try:
+            dialog.accept() if kind == "beforeunload" else dialog.dismiss()
+        except Exception:
+            if acting:
+                self._asked = None
+            return                        # 이미 닫혔다(사람이 답했다)
+        if kind == "alert":
+            self._note(f"사이트가 알림 창을 표시해 닫았습니다: '{words}'")
+        elif note and not acting:
+            # 페이지가 스스로 띄운 창이다 - 이동·읽기의 결과는 그대로 둔다. 누르거나 넣은 바로 뒤에 늦게 뜬 것은 문제로 센다.
+            self._note(f"앞 액션 뒤에 {note}" if between else note, between and last_op in ("click", "fill"))
+
+    def _catch_up(self):
+        """쉬는 동안 밀린 신호(받기·확인 창·새 탭)를 받는다 - Playwright는 함수를 부를 때만 신호를 전한다."""
+        page = self._live_page()
+        if page is None:
+            return
+        self._between = True
+        try:
+            page.wait_for_timeout(1)
+        except Exception:
+            pass
+        finally:
+            self._between = False
+
+    def open_page(self, url, timeout_ms=30000):
+        """사람이 쓰는 창(human)에서 주소를 연다."""
+        page = self._page()
+        open_until_dialog(
+            page, lambda: page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms),
+            lambda: page._impl_obj.goto(url, waitUntil="domcontentloaded", timeout=timeout_ms),
+            lambda: self._open_dialog is not None)
+        return page
+
+    def _interruptible(self, page, direct, start, check):
+        """오래 걸릴 수 있는 일을 하며 짧은 간격으로 check()를 부른다(정지면 예외로 바로 빠져나온다)."""
+        if getattr(page, "_impl_obj", None) is None:
+            return direct()
+        task = _watch_task(page, start)
+        try:
+            while not task.done():
+                check()
+                page.wait_for_timeout(20)
+        except BaseException:
+            task.cancel()
+            raise
+        return task.result()
 
     def _on_download(self, download):
         # 보통 함수여야 한다 - Playwright의 신호 처리기는 list.append 같은 내장 함수를 부르지 않는다(실측).
@@ -354,6 +495,7 @@ class ManagedBrowserRunner:
         watched.add(id(page))
         try:
             page.on("download", self._on_download)
+            page.on("dialog", self._on_dialog)
         except Exception:
             pass
 
@@ -420,14 +562,61 @@ class ManagedBrowserRunner:
                 if type(exc).__name__ != "TimeoutError":
                     raise
 
-    def _wait_visible(self, locator, target_value, timeout_ms, should_continue):
-        """대상이 보일 때까지 제한 시간 동안 기다린다(실제 실행과 리허설이 함께 쓴다).
+    def _look_elsewhere(self, page, find):
+        """지금 탭의 맨 위 문서 말고 다른 곳에 **보이는** 대상: 누르기로 열린 탭·처음 탭과 보이는 iframe.
+        → [(탭, 대상, 개수, iframe인가), …]"""
+        found = []
+        for tab in [page, *self._other_tabs(page)]:
+            frames = list(getattr(tab, "frames", None) or [])[1:]
+            for scope in ([] if tab is page else [tab]) + frames:
+                try:
+                    locator = find(scope).filter(visible=True)
+                    count = locator.count()
+                    if count and (scope is tab or self._frame_shown(scope)):
+                        found.append((tab, locator, count, scope is not tab))
+                except Exception:
+                    continue                      # 그사이 닫히거나 바뀐 탭·틀
+        return found
+
+    @staticmethod
+    def _frame_shown(frame):
+        """사용자에게 보이는 iframe인가. 크기가 없거나 숨긴 것, 화면 밖으로 뺀 것(광고·추적용)은 아니다."""
+        while frame.parent_frame is not None:
+            if not frame.frame_element().evaluate(_FRAME_SHOWN_SCRIPT):
+                return False
+            frame = frame.parent_frame
+        return True
+
+    @staticmethod
+    def _places(found):
+        tabs = sum(count for _tab, _locator, count, framed in found if not framed)
+        frames = sum(count for _tab, _locator, count, framed in found if framed)
+        return ", ".join(([f"다른 탭에 {tabs}개"] if tabs else [])
+                         + ([f"페이지에 포함된 다른 페이지(iframe)에 {frames}개"] if frames else []))
+
+    def _use_tab(self, page, tab):
+        if tab is not page:
+            self._current = tab
+            self._note(f"다른 탭에서 대상을 찾아 그 탭에서 이어서 실행합니다: {urlsplit(str(tab.url)).netloc or '빈 페이지'}")
+
+    def _wait_visible(self, find, target_value, timeout_ms, should_continue):
+        """대상이 보일 때까지 제한 시간 동안 기다린다(실제 실행과 리허설이 함께 쓴다). → (대상, 맞는 개수를 세는 함수)
+        find는 탭·틀 하나에서 대상을 찾는 함수다. 제한 시간 동안은 지금 탭의 맨 위 문서만 본다 - 늦게 나오는 본문 버튼 대신
+        먼저 뜬 광고 iframe·팝업의 같은 이름을 누르지 않게. 끝까지 없을 때만 다른 곳을 한 번 본다(_look_elsewhere).
 
         Playwright의 wait_for(state="visible")를 짧게 나눠 불러, 사이사이 정지를 확인한다. 기다리는
         조건과 전체 제한 시간은 한 번에 기다릴 때와 같다."""
         message = f"'{target_value}'이(가) {timeout_ms / 1000:g}초 안에 나타나지 않았습니다."
+        page = self._page()
+        locator = find(page)
+        # 보이는 것만 센다 - 같은 글자의 숨은 복사본(휴대폰용 메뉴 등)이 앞에 있으면 보이는 것이 있어도 시간이 다 됐다.
+        # 여러 개일 때 wait_for를 그대로 부르면 Playwright가 영어 오류를 내서, 첫 번째 것만 기다리고 개수는 뒤에서 센다.
+        shown = locator.filter(visible=True).first
+
         try:
-            self._in_slices(lambda ms: locator.wait_for(state="visible", timeout=ms), timeout_ms, should_continue, message)
+            self._in_slices(lambda ms: shown.wait_for(state="visible", timeout=ms),
+                            timeout_ms, should_continue, message)
+            return locator, locator.count
         except TimeoutError:
             # 왜 안 나타났는지 한 마디 - '없음'과 '있는데 안 보임'은 할 일이 다르다. example.com의 큰 제목을 읽으라 했는데
             # 그 페이지에 제목이 아예 없어졌는데도, 내 설정이 틀렸는지 리허설 브라우저 탓인지 몰랐다(2026-11-23 19차 a).
@@ -436,19 +625,34 @@ class ManagedBrowserRunner:
             except Exception:
                 count = None
             if count == 0:
+                found = self._look_elsewhere(page, find)
+                if sum(item[2] for item in found) > 1:
+                    raise LookupError(
+                        f"'{target_value}'이(가) 현재 탭의 페이지에는 없고 다른 곳에 여러 개 있습니다({self._places(found)}). "
+                        "웹페이지 조작 창에서 찾는 방법·종류·이름을 더 정확하게 변경하세요.") from None
+                if found:
+                    self._use_tab(page, found[0][0])
+                    return found[0][1], lambda: 1
                 message += " 현재 페이지에 맞는 대상이 없습니다 — 페이지 내용이 변경됐거나 종류·이름이 다릅니다(오른쪽 브라우저에서 페이지를 보며 다시 선택하세요)."
             elif count:
                 message += f" 페이지에 {count}개 있지만 보이지 않습니다 — 숨겨져 있거나 아직 펼쳐지지 않았습니다."
             raise TimeoutError(message) from None
 
-    def _find_one(self, locator, target_value, timeout_ms, should_continue):
+    @staticmethod
+    def _several(target_value, count):
+        return LookupError(
+            f"'{target_value}'에 맞는 대상이 여러 개입니다({count}개). 웹페이지 조작 창에서 찾는 방법·종류·이름을 더 정확하게 "
+            "변경하거나 '페이지에서 눌러 선택'으로 하나를 선택하세요.")
+
+    def _find_one(self, find, target_value, timeout_ms, should_continue):
         """대상이 나타날 때까지 기다린 뒤 **딱 하나**인지 확인한다(실제 실행과 리허설이 함께 쓴다)."""
-        self._wait_visible(locator, target_value, timeout_ms, should_continue)
+        locator, how_many = self._wait_visible(find, target_value, timeout_ms, should_continue)
         self._check_running(should_continue)
-        count = locator.count()
+        count = how_many()
+        if count > 1:
+            raise self._several(target_value, count)
         if count != 1:
-            word = "여러 개" if count > 1 else "없습니다"
-            raise LookupError(f"'{target_value}'에 맞는 대상이 {word}.")
+            raise LookupError(f"'{target_value}'에 맞는 대상이 없습니다.")
         return locator
 
     def preview(self, *, op, target_kind=None, target_value=None, target_role=None,
@@ -464,7 +668,8 @@ class ManagedBrowserRunner:
         timeout_ms = self._timeout_ms(timeout)
         if target_kind not in TARGET_KINDS or not str(target_value or "").strip():
             raise ValueError("관리형 브라우저의 대상 방식과 이름이 필요합니다.")
-        locator = self._find_one(self._locator(self._page(), target_kind, target_value, target_role),
+        self._catch_up()
+        locator = self._find_one(lambda scope: self._locator(scope, target_kind, target_value, target_role),
                                  target_value, timeout_ms, should_continue)
         if op == "click":
             # 보이지만 아직 누를 수 없는(비활성·가려짐) 버튼도 실제 실행처럼 제한 시간 동안 기다리되, 나눠서
@@ -483,7 +688,41 @@ class ManagedBrowserRunner:
         os.makedirs(folder, exist_ok=True)
         return folder
 
-    def _drain_downloads(self):
+    def _downloaded_bytes(self):
+        """받는 중인 파일들의 지금 크기 합."""
+        total = 0
+        try:
+            for name in os.listdir(self._download_tmp):
+                # scandir의 entry.stat()은 안 된다 - Windows는 쓰는 중인 파일의 크기를 폴더 목록에 바로 적지 않는다(실측).
+                total += os.stat(os.path.join(self._download_tmp, name)).st_size
+        except (OSError, TypeError):
+            pass
+        return total
+
+    def _save_download(self, download, dest, stall, should_continue):
+        """받기가 끝나면 dest에 저장한다. 정지하거나, 받은 크기가 stall초 동안 늘지 않으면 받기를 취소한다 - 예전엔
+        save_as가 끝까지 기다려, 중간에 멈춘 받기 하나에 제한 시간도 정지도 듣지 않았다(실측 107초). 늘고 있는 동안은
+        제한 시간이 지나도 기다린다(큰 파일을 받던 매크로가 실패하지 않게)."""
+        seen = {"size": -1, "at": time.monotonic()}
+
+        def check():
+            seen["at"] += self._check_running(should_continue)
+            size = self._downloaded_bytes()
+            if size != seen["size"]:
+                seen.update(size=size, at=time.monotonic())
+            elif time.monotonic() - seen["at"] >= stall:
+                raise TimeoutError(f"{stall:g}초 동안 파일이 더 받아지지 않아 취소했습니다")
+        try:
+            self._interruptible(self._live_page(), lambda: download.save_as(dest),
+                                lambda: download._impl_obj.save_as(dest), check)
+        except Exception:
+            try:
+                download.cancel()
+            except Exception:
+                pass
+            raise
+
+    def _drain_downloads(self, stall=DOWNLOAD_STALL_SECONDS, should_continue=None):
         """받기 시작한 파일을 원래 이름으로 '다운로드' 폴더에 저장한다(같은 이름이 있으면 (2), (3)…). 끝날 때까지 기다린다."""
         pending = self.__dict__.setdefault("_pending_downloads", [])
         while pending:
@@ -496,9 +735,10 @@ class ManagedBrowserRunner:
                 while os.path.exists(dest):
                     dest = os.path.join(folder, f"{stem} ({n}){ext}")
                     n += 1
-                download.save_as(dest)
+                self._save_download(download, dest, stall, should_continue)
                 self.__dict__.setdefault("_saved_downloads", []).append(dest)
             except Exception as exc:
+                self._check_running(should_continue)      # 정지였으면 '받지 못함'이 아니라 정지다
                 self.__dict__.setdefault("_saved_downloads", []).append(f"(받지 못함: {exc})")
 
     def wait_download(self, timeout=30.0, should_continue=None):
@@ -514,7 +754,7 @@ class ManagedBrowserRunner:
                 self._page().wait_for_timeout(200)
             except Exception:
                 _time.sleep(0.2)
-        self._drain_downloads()
+        self._drain_downloads(max(self.DOWNLOAD_STALL_SECONDS, float(timeout)), should_continue)
         return True
 
     def pop_saved_downloads(self):
@@ -528,7 +768,29 @@ class ManagedBrowserRunner:
             return self._check_running(should_continue)
 
         check_running()
-        self._drain_downloads()
+        self._asked = None
+        self._catch_up()
+        if self.__dict__.get("_pending_downloads") and op != "wait_download":
+            self._drain_downloads(max(self.DOWNLOAD_STALL_SECONDS, self._timeout_ms(timeout) / 1000), should_continue)
+            # 앞 액션이 받은 파일이다 - 이 액션 뒤의 '파일 받기 대기'가 이 액션의 파일로 착각하지 않게 따로 적는다.
+            self.earlier_downloads = list(self.__dict__.get("_saved_downloads") or [])
+        self._last_op = op
+        try:
+            result = self._run_op(op, target_kind, target_value, target_role, value, url, timeout, should_continue)
+        except Exception as exc:
+            if self._asked:
+                raise BrowserDialogCancelled(self._asked) from exc
+            raise
+        finally:
+            self._acting = False
+        if self._asked:
+            raise BrowserDialogCancelled(self._asked)
+        return result
+
+    def _run_op(self, op, target_kind, target_value, target_role, value, url, timeout, should_continue):
+        def check_running():
+            return self._check_running(should_continue)
+
         if op not in OPS:
             raise ValueError(f"관리형 브라우저가 지원하지 않는 동작입니다: {op}")
         timeout_ms = self._timeout_ms(timeout)
@@ -537,7 +799,18 @@ class ManagedBrowserRunner:
             if not str(url).strip():
                 raise ValueError("이동할 주소가 비어 있습니다.")
             check_running()
-            self._page().goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+            self._current = None              # 주소 이동은 늘 처음 탭에서 한다(팝업으로 옮겨 가 있었어도)
+            page = self._page()
+            try:
+                self._interruptible(
+                    page, lambda: page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms),
+                    lambda: page._impl_obj.goto(url, waitUntil="domcontentloaded", timeout=timeout_ms), check_running)
+            except Exception as exc:
+                if should_continue is not None and not should_continue():
+                    self._stop_loading(page)
+                elif "Download is starting" in str(exc):
+                    return True, None         # 파일 주소였다 - 페이지는 그대로고 받기가 시작됐다
+                raise
             return True, None
 
         if op == "wait_download":
@@ -549,28 +822,39 @@ class ManagedBrowserRunner:
         nameless = not str(target_value or "").strip()
         if target_kind not in TARGET_KINDS or (nameless and not name_optional(op, target_kind)):
             raise ValueError("관리형 브라우저의 대상 방식과 이름이 필요합니다.")
-        locator = self._locator(self._page(), target_kind, target_value, target_role)
+        def find(scope):
+            return self._locator(scope, target_kind, target_value, target_role)
         if op == "exists":
+            page = self._page()
+            locator = find(page)
             count = locator.count()
+            if count == 0:
+                found = self._look_elsewhere(page, find)
+                if found:            # 결과는 그대로 0이다 - 광고 iframe의 '닫기'가 있다고 답하지 않게
+                    self._note(f"'{target_value or target_role}'이(가) 현재 탭의 페이지에는 없고 {self._places(found)} 있습니다. "
+                               "'있는지 확인'은 현재 탭의 페이지만 확인합니다.")
             check_running()
             if nameless:                                # 그 종류가 하나라도 보이면 있다
                 return True, 1.0 if count >= 1 and locator.first.is_visible() else 0.0
             if count > 1:
-                raise LookupError(f"'{target_value}'에 맞는 대상이 여러 개입니다.")
+                raise self._several(target_value, count)
             return True, 1.0 if count == 1 and locator.is_visible() else 0.0
 
         if op == "wait_for":
             # 기다리기는 누르거나 넣는 일이 아니라 '보이는가'만 본다 - 같은 글자가 두 곳(알림과 목록)에 떠도
             # 통과해야 한다. 예전엔 '딱 하나'를 요구해 결과 확인 단계가 그런 페이지에서 늘 실패했다.
-            self._wait_visible(locator.first, target_value or f"첫 번째 {target_role}", timeout_ms, should_continue)
+            self._wait_visible(find, target_value or f"첫 번째 {target_role}", timeout_ms, should_continue)
             return True, None
         if nameless:                                    # 읽기만 여기 온다(name_optional) - 그 종류의 첫 번째 것
-            locator = locator.first
-            self._wait_visible(locator, f"첫 번째 {target_role}", timeout_ms, should_continue)
+            locator = self._wait_visible(find, f"첫 번째 {target_role}", timeout_ms, should_continue)[0].first
         else:
-            self._find_one(locator, target_value, timeout_ms, should_continue)
+            locator = self._find_one(find, target_value, timeout_ms, should_continue)
         if op == "click":
-            locator.click(trial=True, timeout=timeout_ms)      # 보임·활성·멈춤·가려짐 확인(누르지 않음)
+            # 보임·활성·멈춤·가려짐 확인(누르지 않음). 정지를 바로 듣도록 시작만 해 두고 기다린다(제한 시간은 그대로 한 번).
+            self._interruptible(self._page(), lambda: locator.click(trial=True, timeout=timeout_ms),
+                                lambda: locator._impl_obj.click(trial=True, timeout=timeout_ms), check_running)
+            self._clicked = True
+            self._acting = True
             check_running()
             # 실제 누르기는 그 확인을 **다시 기다리지 않는다**(force). 예전엔 다시 기다리는 시간을 1초로 묶어, 바쁜 PC에서
             # 화면 그리기가 늦으면 방금 '눌러도 된다'를 확인한 단추가 단계의 제한 시간과 상관없이 'Timeout 1000ms
@@ -591,14 +875,41 @@ class ManagedBrowserRunner:
                     raise TimeoutError(
                         f"'{target_value}'이(가) {timeout_ms / 1000:g}초 안에 입력할 수 있는 칸이 되지 않았습니다.")
                 time.sleep(self.WAIT_SLICE_MS / 1000)
-            check_running()
-            locator.fill(value, timeout=timeout_ms)
+            self._acting = True
+            try:
+                check_running()
+                locator.fill(value, timeout=timeout_ms)
+            except Exception as exc:
+                if type(exc).__name__ != "Error" or "has been closed" in str(exc):
+                    raise
+                # 칸의 종류가 안 맞는 것이다 - 영어 원문에는 넣으려던 글이 그대로 들어 있어 싣지 않는다.
+                raise ValueError(f"'{target_value}'에는 이 텍스트를 입력할 수 없습니다. {self._fill_hint(str(exc))}") from None
             return True, None
         if op == "read":
+            # li의 value는 순번(0), button의 value는 보통 빈 글이라 보이는 글을 읽는다.
             text = locator.evaluate(
-                "el => 'value' in el ? String(el.value) : (el.innerText || el.textContent || '')")
+                "el => 'value' in el && !['LI', 'BUTTON'].includes(el.tagName) ? String(el.value)"
+                " : (el.innerText || el.textContent || '')")
             return True, str(text or "")
         return True, None  # wait_for
+
+    @staticmethod
+    def _fill_hint(reason):
+        if "input[type=number]" in reason:
+            return "숫자만 입력하는 칸입니다(쉼표·단위 없이 입력하세요)."
+        if "Malformed value" in reason:
+            return "날짜·시간을 입력하는 칸입니다(예: 2027-01-31, 09:30)."
+        return "텍스트 입력란이 아닙니다(목록 상자·체크 상자·버튼 등)."
+
+    @staticmethod
+    def _stop_loading(page):
+        """정지한 뒤에 페이지가 마저 옮겨 가지 않게 한다."""
+        try:
+            session = page.context.new_cdp_session(page)
+            session.send("Page.stopLoading")
+            session.detach()
+        except Exception:
+            pass
 
     def login_state(self):
         """열려 있는 창의 지금 페이지가 로그인 화면처럼 보이나(login_state). 창을 새로 열지는 않는다."""
@@ -606,10 +917,9 @@ class ManagedBrowserRunner:
                                      and threading.get_ident() != self._owner_thread):
             return None
         try:
-            pages = self._context.pages
+            return login_state(self._page()) if self._context.pages else None
         except Exception:
             return None
-        return login_state(pages[0]) if pages else None
 
     def observe(self, *, max_chars=4000, max_elements=80):
         """Read visible text and named controls, never field values or page HTML."""
@@ -622,7 +932,8 @@ class ManagedBrowserRunner:
     def close(self):
         try:
             if self._context is not None and threading.get_ident() == self._owner_thread:
-                self._drain_downloads()
+                self._catch_up()
+                self._drain_downloads(should_continue=self.keep_waiting)
         except Exception:
             pass
         if self._owner_thread is not None and threading.get_ident() != self._owner_thread:
@@ -637,3 +948,7 @@ class ManagedBrowserRunner:
         finally:
             if driver is not None:
                 driver.stop()
+            self._current = None
+            self._clicked = False
+            self.__dict__.pop("_opened_tabs", None)
+            shutil.rmtree(self._download_tmp or "", ignore_errors=True)

@@ -20,6 +20,13 @@ class _Locator:
     def count(self):
         return self.n
 
+    def filter(self, **_kwargs):
+        return self
+
+    @property
+    def first(self):
+        return self
+
     def click(self, **kwargs):
         self.calls.append(("click", kwargs))
 

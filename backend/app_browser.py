@@ -29,8 +29,9 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
+from contextlib import contextmanager
 
-from .managed_browser import ManagedBrowserRunner, OPS
+from .managed_browser import ManagedBrowserRunner, OPS, open_until_dialog
 
 
 # 리허설에서 **실제로 해도 되는** 동작 - 페이지를 읽거나 기다리거나 옮겨 갈 뿐 사이트에 무언가를
@@ -69,16 +70,34 @@ _MARK_SCRIPT = """(el, label) => {
 
 # "새 창 링크도 이 브라우저에서 열기": target=_blank 링크와 window.open을 지금 칸에서 연다.
 # 새 창이 따로 뜨면 Ornel 패널 밖에 주인 없는 창이 생기고, 매크로도 그 창을 모른다.
+# _top·_parent와 이미 있는 틀(frame)의 이름은 새 창이 아니다 - 예전엔 이것까지 가로채서, 틀로 나뉜 사이트의 메뉴를
+# 누르면 본문이 아니라 메뉴 칸이 바뀌었다. 링크는 누르는 동안만 target을 _self로 바꾼다 - 사이트가 이동을 막은
+# 링크(return false)는 막힌 채로 둔다.
 _LINKS_HERE_SCRIPT = """(() => {
   if (window.__ornelLinksHere) return;
   window.__ornelLinksHere = true;
   const go = u => { try { if (u) location.href = new URL(String(u), location.href).href; } catch (e) {} };
-  window.open = function (u) { go(u); return null; };
+  const hasFrame = (w, name, depth) => {
+    try { if (w.name === name) return true; } catch (e) {}
+    for (let i = 0; depth < 6 && i < w.length; i++) if (hasFrame(w[i], name, depth + 1)) return true;
+    try { return !!w[name] && w[name].window === w[name] && w[name].parent === w; } catch (e) { return false; }
+  };
+  const isNew = name => {
+    const t = String(name || '').toLowerCase();
+    return t === '_blank' || (!!t && !['_self', '_top', '_parent'].includes(t) && !hasFrame(window.top, String(name), 0));
+  };
+  const nativeOpen = window.open;
+  window.open = function (u, name, ...rest) {
+    if (name && !isNew(name)) return nativeOpen.call(window, u, name, ...rest);
+    go(u); return null;
+  };
   document.addEventListener('click', e => {
     const a = e.target && e.target.closest ? e.target.closest('a[target]') : null;
-    if (a && a.target && a.target !== '_self' && a.href && e.button === 0 && !e.defaultPrevented) {
-      e.preventDefault(); go(a.href);
-    }
+    if (!a || !a.href || typeof a.target !== 'string' || e.button !== 0 || !isNew(a.target)) return;
+    if (e.ctrlKey || e.shiftKey || e.metaKey) { e.preventDefault(); go(a.href); return; }
+    const before = a.getAttribute('target');
+    a.target = '_self';
+    setTimeout(() => a.setAttribute('target', before), 0);
   }, true);
 })();"""
 
@@ -275,6 +294,8 @@ class _PageRunner(ManagedBrowserRunner):
     def _page(self):
         return self._page_obj
 
+    _live_page = _page
+
 
 # ── 앱 브라우저 ──────────────────────────────────────────────────────────────
 
@@ -308,6 +329,11 @@ class AppBrowser:
         self._pw = None
         self._cdp = None
         self._page_obj = None
+        self._runner = None                  # 지금 매크로 액션을 하는 중이면 그 실행기(_on_dialog)
+        self._leave_dialog = False           # 사람이 연 페이지를 기다리는 중 - 확인 창이 뜨면 닫지 않는다
+        self._last_op = None                 # 앞 매크로 액션의 동작(실행기를 액션마다 새로 만들어 여기 적어 둔다)
+        self._open_dialog = None             # 사람이 답하게 둔 확인 창
+        self.on_note = None                  # 매크로 중 페이지가 한 일을 알리는 곳(엔진이 채운다)
         self._session = None                 # 페이지의 CDP 통로(화면 크기·데이터 삭제·링크 스크립트)
         self._links_script_id = None
         # ⋮ 메뉴 설정(서버가 앱 설정에서 채운다)
@@ -414,6 +440,8 @@ class AppBrowser:
     def _page(self):
         """일꾼 스레드 안에서만 부른다. 창이 없으면 띄우고 붙는다."""
         if self._page_obj is not None and self._alive():
+            if self._runner is None:
+                self._close_open_dialog()
             return self._page_obj
         self._drop_connection()
         self._kill_process()
@@ -437,11 +465,51 @@ class AppBrowser:
         except Exception:
             self._kill_process()
             raise
+        try:
+            self._page_obj.on("dialog", self._on_dialog)
+        except AttributeError:
+            pass                             # 시험용 가짜 페이지
         self._viewport = "responsive"
         self._apply_links_here()
         self._settle_session_data()
         self._refresh_status(self._page_obj)
         return self._page_obj
+
+    # ── 사이트의 확인 창 ─────────────────────────────────────────────────────
+    # 듣는 곳이 없으면 Playwright가 뜨자마자 취소해서, 사람이 패널에서 '삭제'를 눌러도 끝낼 수 없었다. 사람이 페이지를
+    # 쓰다 뜬 창은 그대로 둔다 - 사람이 답한다. 매크로 액션 중이거나 패널의 다른 일을 해야 하면 취소한다.
+    def _on_dialog(self, dialog):
+        if self._runner is not None:
+            self._runner._on_dialog(dialog)
+            return
+        if self._leave_dialog and dialog.type != "beforeunload":
+            self._open_dialog = dialog
+            return
+        try:
+            dialog.accept() if dialog.type == "beforeunload" else dialog.dismiss()
+        except Exception:
+            pass                             # 사람이 이미 답했다
+
+    def _close_open_dialog(self):
+        """열린 채 둔 확인 창을 취소한다 - 떠 있으면 페이지가 멈춰 있어 제목 읽기·이동이 끝나지 않는다."""
+        dialog, self._open_dialog = self._open_dialog, None
+        if dialog is not None:
+            self._on_dialog(dialog)
+        try:
+            self._page_obj.wait_for_timeout(1)     # 쉬는 동안 밀린 신호를 받는다 → _on_dialog
+        except Exception:
+            pass
+
+    def _human_go(self, page, method, **args):
+        """사람이 시킨 이동. 여는 중에 사이트가 확인 창을 띄우면 그대로 두고 돌아온다."""
+        impl_args = {("waitUntil" if k == "wait_until" else k): v for k, v in args.items()}
+        self._leave_dialog = True
+        try:
+            open_until_dialog(page, lambda: getattr(page, method)(**args),
+                              lambda: getattr(page._impl_obj, method)(**impl_args),
+                              lambda: self._open_dialog is not None)
+        finally:
+            self._leave_dialog = False
 
     # ── "로그인 유지: Ornel 끌 때까지" ────────────────────────────────────────────
     # 브라우저를 닫을 때(앱 종료 포함) WebView2 공식 기능으로 **사이트 세션 데이터만** 지운다 -
@@ -536,7 +604,7 @@ class AppBrowser:
 
     def _refresh_status(self, page):
         try:
-            title = page.title()
+            title = page.title() if self._open_dialog is None else ""     # 확인 창이 떠 있으면 답할 때까지 안 돌아온다
         except Exception:
             title = ""
         with self._lock:
@@ -569,7 +637,7 @@ class AppBrowser:
         def work():
             page = self._page()
             if url:
-                page.goto(url, wait_until="domcontentloaded", timeout=15000)
+                self._human_go(page, "goto", url=url, wait_until="domcontentloaded", timeout=15000)
             self._refresh_status(page)
             return self.status()
         return self._call(work, timeout=START_TIMEOUT_SECONDS + CALL_TIMEOUT_SECONDS)
@@ -597,7 +665,7 @@ class AppBrowser:
             reply = self._launcher.command(proc, "allow-file", timeout=10.0, uri=str(uri))
             if not reply.get("ok"):
                 raise AppBrowserError("open_failed", f"파일을 열지 못했습니다: {reply.get('error') or '알 수 없는 오류'}")
-            page.goto(str(uri), wait_until="domcontentloaded", timeout=15000)
+            self._human_go(page, "goto", url=str(uri), wait_until="domcontentloaded", timeout=15000)
             self._refresh_status(page)
             return self.status()
         return self._call(work, timeout=START_TIMEOUT_SECONDS + CALL_TIMEOUT_SECONDS)
@@ -611,13 +679,13 @@ class AppBrowser:
                     raise AppBrowserError("empty_url", "이동할 주소를 입력해 주세요.")
                 if "://" not in target and not target.startswith(("about:", "data:")):
                     target = "https://" + target
-                page.goto(target, wait_until="domcontentloaded", timeout=15000)
+                self._human_go(page, "goto", url=target, wait_until="domcontentloaded", timeout=15000)
             elif action == "back":
-                page.go_back(timeout=10000)
+                self._human_go(page, "go_back", timeout=10000)
             elif action == "forward":
-                page.go_forward(timeout=10000)
+                self._human_go(page, "go_forward", timeout=10000)
             elif action == "reload":
-                page.reload(timeout=15000)
+                self._human_go(page, "reload", timeout=15000)
             else:
                 raise AppBrowserError("bad_action", f"알 수 없는 이동입니다: {action}")
             self._refresh_status(page)
@@ -692,6 +760,7 @@ class AppBrowser:
 
         def work():
             if self._page_obj is not None and self._alive():
+                self._close_open_dialog()
                 self._apply_links_here()
         try:
             self._call(work)
@@ -737,14 +806,35 @@ class AppBrowser:
 
         def work():
             page = self._page()
-            result = _PageRunner(page).run(
-                op=op, target_kind=target_kind, target_value=target_value,
-                target_role=target_role, value=value, url=url, timeout=timeout,
-                should_continue=should_continue)
-            self._refresh_status(page)
+            with self._macro_dialogs(page) as runner:
+                result = runner.run(
+                    op=op, target_kind=target_kind, target_value=target_value,
+                    target_role=target_role, value=value, url=url, timeout=timeout,
+                    should_continue=should_continue)
+                self._refresh_status(page)
             return result
         return self._call(work, timeout=float(timeout) + START_TIMEOUT_SECONDS + CALL_TIMEOUT_SECONDS,
                           should_continue=should_continue)
+
+    @contextmanager
+    def _macro_dialogs(self, page):
+        """이 안에서 뜨는 사이트의 창은 매크로 액션의 것이다(취소하고 알린다)."""
+        runner = _PageRunner(page)
+        runner.on_note = self.on_note
+        runner._last_op = self._last_op
+        self._runner = runner
+        try:
+            dialog, self._open_dialog = self._open_dialog, None
+            if dialog is not None:
+                runner._between = True             # 액션 전에 떠 있던 창
+                try:
+                    runner._on_dialog(dialog)
+                finally:
+                    runner._between = False
+            yield runner
+        finally:
+            self._last_op = runner._last_op
+            self._runner = None
 
     def login_state(self):
         """지금 페이지가 로그인 화면처럼 보이나(managed_browser.login_state). 꺼져 있으면 켜지 않고 None."""
@@ -772,11 +862,12 @@ class AppBrowser:
         self._note_macro_use()
 
         def work():
-            locator = _PageRunner(self._page()).preview(
-                op=op, target_kind=target_kind, target_value=target_value, target_role=target_role,
-                timeout=timeout, should_continue=should_continue)
-            locator.scroll_into_view_if_needed(timeout=3000)
-            locator.evaluate(_MARK_SCRIPT, label)
+            with self._macro_dialogs(self._page()) as runner:
+                locator = runner.preview(
+                    op=op, target_kind=target_kind, target_value=target_value, target_role=target_role,
+                    timeout=timeout, should_continue=should_continue)
+                locator.scroll_into_view_if_needed(timeout=3000)
+                locator.evaluate(_MARK_SCRIPT, label)
             return 1
         return self._call(work, timeout=float(timeout) + START_TIMEOUT_SECONDS + CALL_TIMEOUT_SECONDS,
                           should_continue=should_continue)

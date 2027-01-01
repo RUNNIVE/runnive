@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import sys
 from typing import Any, Dict, Optional
 
@@ -49,8 +50,44 @@ def _launch_command(app_root: str) -> str:
     return " ".join(f'"{part}"' for part in [exe, *args]) + f" {STARTUP_ARG}"
 
 
+def _entry_files(command: str):
+    """Run 칸에 적힌 명령의 파일들(실행 파일, 소스 실행이면 main_app.py까지). _launch_command가 따옴표로 묶어 적은 것이다."""
+    return [os.path.expandvars(part) for part in re.findall(r'"([^"]+)"', command)]
+
+
+def _same_command(a: str, b: str) -> bool:
+    return [os.path.normcase(os.path.normpath(p)) for p in _entry_files(a)] == [
+        os.path.normcase(os.path.normpath(p)) for p in _entry_files(b)]
+
+
+def fix_missing_target(app_root: str) -> bool:
+    """켤 때 한 번: 시작 항목의 실행 파일이 **없어졌으면** 지금 경로로 다시 적는다 → 다시 적었으면 True.
+
+    압축본은 새 판을 새 폴더에 풀어 쓴다. 옛 폴더를 지우면 로그인해도 켜지지 않는데 설정에는 '켜짐'으로 보였다(2027-01-01).
+    이동식·네트워크 드라이브가 아직 연결되지 않은 것은 없어진 것이 아니다(\\\\로 시작하는 경로는 확인하지 않는다). 응답 없는
+    드라이브에서 오래 걸릴 수 있어 서버는 따로 도는 스레드에서 부른다.
+    파일이 아직 있으면 건드리지 않는다 - 압축본과 소스판을 함께 쓰는 사람이 고른 쪽이다. 설정 화면이 그 경로를 보여 준다(state의 other)."""
+    if _packaged() or os.environ.get("ORNEL_DATA_DIR"):
+        return False
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            current = str(winreg.QueryValueEx(key, RUN_VALUE)[0])
+        files = _entry_files(current)
+        if STARTUP_ARG not in current or not files or any(f.startswith(("\\\\", "//")) for f in files):
+            return False
+        if not all(os.path.exists(os.path.splitdrive(f)[0] + os.sep) for f in files) or all(map(os.path.exists, files)):
+            return False
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            winreg.SetValueEx(key, RUN_VALUE, 0, winreg.REG_SZ, _launch_command(app_root))
+        return True
+    except OSError:
+        return False
+
+
 def state(app_root: str) -> Dict[str, Any]:
-    """{"enabled", "how": store|registry, "detail"} - 못 읽으면 enabled False와 까닭."""
+    """{"enabled", "how": store|registry, "detail"} - 못 읽으면 enabled False와 까닭.
+    지금 켜진 것이 아닌 다른 RUNNIVE가 켜지게 적혀 있으면 "other"에 그 파일 경로."""
     if _packaged():
         try:
             value = int(_store_task().state)
@@ -62,7 +99,11 @@ def state(app_root: str) -> Dict[str, Any]:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
             current, _kind = winreg.QueryValueEx(key, RUN_VALUE)
-        return {"enabled": STARTUP_ARG in str(current), "how": "registry", "detail": ""}
+        result = {"enabled": STARTUP_ARG in str(current), "how": "registry", "detail": ""}
+        files = _entry_files(str(current))
+        if result["enabled"] and files and not _same_command(str(current), _launch_command(app_root)):
+            result["other"] = files[-1]
+        return result
     except FileNotFoundError:
         return {"enabled": False, "how": "registry", "detail": ""}
     except OSError as exc:

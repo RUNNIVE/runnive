@@ -136,7 +136,7 @@ def document_check(server, prompt):
     data = server.engine.macro_data_dict()
     text = json.dumps(data, ensure_ascii=False, sort_keys=True)
     vault = server.credentials
-    if (vault.locked_names() or vault.referenced_in(text) or vault.referenced_in(prompt)
+    if (vault.scrub_gap() or vault.locked_names() or vault.referenced_in(text) or vault.referenced_in(prompt)
             or json.dumps(vault.scrub(data), ensure_ascii=False, sort_keys=True) != text or vault.scrub(prompt) != prompt
             or any(i.get("secret") or i.get("type") in ("secret", "password") for i in data.get("inputs", []))):
         raise ValueError

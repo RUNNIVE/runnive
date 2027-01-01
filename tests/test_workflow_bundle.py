@@ -64,9 +64,10 @@ def test_내보낸_꾸러미를_다시_읽으면_같은_작업이고_그림도_�
 
 def test_자격증명_값이_글에_있으면_가린다():
     data = _data()
+    from backend.credentials import _scrub_value
     secret = "my-real-password-123"
     data["actions"][next(iter(data["actions"]))]["path"] = secret      # 실수로 값을 적었다
-    blob, info = wb.build(data, name="x", scrub=lambda text: text.replace(secret, "***"))
+    blob, info = wb.build(data, name="x", scrub=lambda value: _scrub_value(value, [secret]))
     assert info["masked"] and secret not in wb.read(blob)["script"]
 
 

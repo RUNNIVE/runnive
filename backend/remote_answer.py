@@ -33,6 +33,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # 🌐 텔레그램으로 나가는 RUNNIVE의 글은 화면 언어로(backend/native_text.py). 사용자가 쓴 질문·후보·조건 이름은 그대로.
 from .native_text import tr
+from .notifier import _NO_PHOTO_NOTE, _PHOTO_UNSURE_NOTE, _TELEGRAM_CAPTION_LIMIT, fit_text, text_units
 
 MAX_BUTTONS = 12
 POLL_SECONDS = 10          # 텔레그램 긴 대기. 짧을수록 '앱에서 답함'을 빨리 거두고 새 질문을 빨리 보낸다.
@@ -43,7 +44,7 @@ MAX_STOP_TOKENS = 50
 
 
 class RemoteError(Exception):
-    pass
+    unanswered = False      # True: 답을 못 받았을 뿐 이미 도착했을 수 있다(시간 초과·끊김)
 
 
 def _telegram_call(token: str, method: str, params: Optional[Dict[str, Any]] = None,
@@ -55,7 +56,9 @@ def _telegram_call(token: str, method: str, params: Optional[Dict[str, Any]] = N
                              files=files, timeout=timeout)
         body = resp.json() if resp.content else {}
     except Exception as exc:
-        raise RemoteError(_scrub(str(exc), token)) from exc
+        error = RemoteError(_scrub(str(exc), token))
+        error.unanswered = True
+        raise error from exc
     if not isinstance(body, dict) or not body.get("ok"):
         raise RemoteError(str((body or {}).get("description") or f"HTTP {resp.status_code}"))
     return body.get("result")
@@ -222,7 +225,11 @@ class TelegramAnswerer:
         self._last_error = message
         if self.log:
             try:
-                self.log(str(self.scrub(message)))
+                try:
+                    message = self.scrub(message)
+                except Exception:
+                    pass                # 보안 키 보관함을 못 읽었다는 안내 자신 - 화면으로만 간다(log가 한 번 더 가린다)
+                self.log(str(message))
             except Exception:
                 pass
 
@@ -238,7 +245,7 @@ class TelegramAnswerer:
         pending = self.desk.pending()
         if pending and pending["request_id"] not in self._sent:
             self._send(cfg, pending)
-        if (not any(item.get("token") and item.get("message_id") for item in self._sent.values())
+        if (not any(item.get("token") and (item.get("message_id") or item.get("arrived")) for item in self._sent.values())
                 and not self._stop_buttons_live()):
             return False                # 받을 버튼이 없다 - 질문이 끝나거나 정지 버튼을 붙이면 깨운다
         self._poll(cfg)
@@ -246,11 +253,19 @@ class TelegramAnswerer:
 
     def _send(self, cfg: Dict[str, Any], pending: Dict[str, Any]):
         rid = pending["request_id"]
+        unsent = {"token": None, "message_id": None, "options": []}             # 같은 질문을 되풀이해 보내지 않는다
+        try:
+            self._clean("")             # 가릴 수 없으면 아무것도 보내지 않는다
+        except RemoteError as exc:
+            self._report(f"📱 텔레그램으로 질문을 전송하지 못했습니다: {exc}")
+            self._sent[rid] = unsent
+            return
         options, excluded = answer_options(pending)
+        options = self._shown_options(options)
         token = secrets.token_urlsafe(9)
         keyboard = []
         if options:
-            keyboard = [[{"text": label[:60], "callback_data": f"oa:{token}:{i}"}] for i, (_v, label) in enumerate(options)]
+            keyboard = [[{"text": label, "callback_data": f"oa:{token}:{i}"}] for i, (_v, label) in enumerate(options)]
             keyboard.append([{"text": tr("모르겠음 (판단 못 함)"), "callback_data": f"oa:{token}:{CANNOT}"}])
             tail = "아래 버튼으로 답하세요."
         stop_button = self._stop_button()
@@ -261,30 +276,81 @@ class TelegramAnswerer:
         if excluded:
             tail += f" ('{', '.join(excluded)}'은(는) PC 앞에서만 선택할 수 있습니다.)"
         title = pending.get("condition_name") or tr("판단")
-        # 머리·끝 안내만 옮긴다 - 가운데 질문은 사용자가 쓴 글이다.
-        text = str(self.scrub(f"{tr('❓ RUNNIVE의 질문 — ' + title)}\n{pending.get('prompt') or ''}\n\n{tr(tail)}"))
+        # 머리·끝 안내만 옮긴다 - 가운데 질문은 사용자가 쓴 글이다. 가린 뒤에 줄인다(줄인 글에서는 키의 앞부분만 남아 안 걸린다).
+        head, tail = self._clean(tr("❓ RUNNIVE의 질문 — " + title)), self._clean(tr(tail))
+        question = self._clean(pending.get("prompt") or "")
         params: Dict[str, Any] = {"chat_id": cfg["chat_id"]}
         if keyboard:
             params["reply_markup"] = json.dumps({"inline_keyboard": keyboard}, ensure_ascii=False)
         import judgment
         png = self.capture(judgment.photo_target(pending)) if cfg["screenshot"] else None
+        text = f"{head}\n{question}\n\n{tail}"
+        arrived = False                 # 답을 못 받은 메시지가 대화창에 있을 수 있다 - 그 버튼은 번호 없이 표로만 확인한다
         try:
+            result = None
             if png:
-                result = self.call(cfg["token"], "sendPhoto", dict(params, caption=text[:1024]),
-                                   files={"photo": ("ornel.png", png, "image/png")})
-            else:
-                result = self.call(cfg["token"], "sendMessage", dict(params, text=text[:4096]))
+                # 사진 설명 칸에는 1,024자만 들어간다. 더 길면 사진을 먼저 보내고, 질문과 버튼은 글로 따로 보낸다.
+                fits = text_units(text) <= _TELEGRAM_CAPTION_LIMIT
+                try:
+                    result = self._send_photo(cfg, dict(params, caption=text) if fits else {"chat_id": cfg["chat_id"]},
+                                              png, pending)
+                except RemoteError as exc:
+                    arrived = exc.unanswered
+                    self._report((f"📱 텔레그램으로 사진이 도착했는지 확인하지 못해 질문을 텍스트로 다시 전송합니다: {exc}" if arrived else
+                                  f"📱 텔레그램으로 사진을 전송하지 못해 질문만 전송합니다: {exc}"))
+                    fits, tail = False, f"{tail}\n{tr(_PHOTO_UNSURE_NOTE if arrived else _NO_PHOTO_NOTE)}"
+                if not fits:
+                    result = None
+            if result is None:
+                room = text_units(f"{head}\n\n\n{tail}")
+                result = self._send_text(cfg, dict(params, text=f"{head}\n{fit_text(question, 4096 - room)}\n\n{tail}"))
         except RemoteError as exc:
             self._report(f"📱 텔레그램으로 질문을 전송하지 못했습니다: {exc}")
-            self._sent[rid] = {"token": None, "message_id": None, "options": []}    # 같은 질문을 되풀이해 보내지 않는다
+            self._sent[rid] = (dict(unsent, token=token, options=options, arrived=True)
+                               if options and (arrived or exc.unanswered) else unsent)
             return
         self._last_error = ""
-        from . import outbound_log          # 📤 밖으로 보낸 기록(4차 점검 A7) - 내용 없이
-        outbound_log.record("Telegram", "판단 질문",
-                            photo=judgment.photo_label(pending) if png else None,
-                            size=len(png) if png else 0, ok=True)
         self._sent[rid] = {"token": token if options else None, "message_id": (result or {}).get("message_id"),
-                           "options": options}
+                           "options": options, "arrived": arrived}
+
+    def _clean(self, text: Any) -> str:
+        """텔레그램으로 나가는 글의 마지막 관문: 보안 키와 비밀 입력 값을 가린다. 가릴 수 없으면 RemoteError - 보내지 않는다."""
+        try:
+            return str(self.scrub(str(text)))
+        except Exception as exc:
+            raise RemoteError(str(exc)) from exc
+
+    def _shown_options(self, options: List[Tuple[Any, str]]) -> List[Tuple[Any, str]]:
+        """버튼에 적을 글자. 보안 키를 가리거나 60자로 줄여 서로 같아지면 번호를 붙인다(값은 그대로)."""
+        labels = [self._clean(label)[:60] for _value, label in options]
+        if len(set(labels)) != len(labels):
+            labels = [f"{i}. {label}"[:60] for i, label in enumerate(labels, 1)]
+        return [(value, label) for (value, _label), label in zip(options, labels)]
+
+    # 답이 없거나 거절돼도 이미 나갔을 수 있다 - 실패로라도 📤 밖으로 보낸 기록에 남긴다(4차 점검 A7, 내용 없이).
+    def _send_photo(self, cfg: Dict[str, Any], params: Dict[str, Any], png: bytes, pending: Dict[str, Any]) -> Any:
+        from . import outbound_log
+        import judgment
+
+        def note(ok):
+            outbound_log.record("Telegram", "판단 질문", photo=judgment.photo_label(pending), size=len(png), ok=ok)
+        try:
+            result = self.call(cfg["token"], "sendPhoto", params, files={"photo": ("ornel.png", png, "image/png")})
+        except RemoteError:
+            note(False)
+            raise
+        note(True)
+        return result or {}
+
+    def _send_text(self, cfg: Dict[str, Any], params: Dict[str, Any]) -> Any:
+        from . import outbound_log
+        try:
+            result = self.call(cfg["token"], "sendMessage", params)
+        except RemoteError:
+            outbound_log.record("Telegram", "판단 질문", ok=False)
+            raise
+        outbound_log.record("Telegram", "판단 질문", ok=True)
+        return result or {}
 
     def _close(self, cfg: Dict[str, Any], rid: str, note: str):
         item = self._sent.pop(rid, None)
@@ -295,12 +361,19 @@ class TelegramAnswerer:
                 self.call(cfg["token"], "editMessageReplyMarkup",
                           {"chat_id": cfg["chat_id"], "message_id": item["message_id"],
                            "reply_markup": json.dumps({"inline_keyboard": []})})
-            self.call(cfg["token"], "sendMessage", {"chat_id": cfg["chat_id"], "text": tr(note),
+        except RemoteError:
+            return                      # 버튼이 남아도 표가 사라져 답이 되지 않는다
+        try:
+            text = self._clean(tr(note))
+        except RemoteError:
+            return
+        from . import outbound_log      # 📤 밖으로 보낸 기록 - 질문이 끝났다는 짧은 글도 남긴다
+        try:
+            self.call(cfg["token"], "sendMessage", {"chat_id": cfg["chat_id"], "text": text,
                                                     "reply_to_message_id": item["message_id"]})
-            from . import outbound_log  # 📤 밖으로 보낸 기록 - 질문이 끝났다는 짧은 글도 남긴다
             outbound_log.record("Telegram", "판단 질문 닫힘", ok=True)
         except RemoteError:
-            pass                        # 버튼이 남아도 표가 사라져 답이 되지 않는다
+            outbound_log.record("Telegram", "판단 질문 닫힘", ok=False)
 
     def _poll(self, cfg: Dict[str, Any]):
         params: Dict[str, Any] = {"timeout": POLL_SECONDS, "allowed_updates": json.dumps(["callback_query"])}
@@ -328,7 +401,8 @@ class TelegramAnswerer:
 
         def reply(text):
             try:
-                self.call(cfg["token"], "answerCallbackQuery", {"callback_query_id": query.get("id"), "text": tr(text)})
+                self.call(cfg["token"], "answerCallbackQuery", {"callback_query_id": query.get("id"),
+                                                                 "text": self._clean(tr(text))})
             except RemoteError:
                 pass
 
@@ -346,7 +420,7 @@ class TelegramAnswerer:
             found = next((rid for rid, item in self._sent.items()
                           if item.get("token")
                           and secrets.compare_digest(item["token"].encode("utf-8"), parts[1].encode("utf-8"))
-                          and item.get("message_id") == message.get("message_id")), None)
+                          and (item.get("arrived") or item.get("message_id") == message.get("message_id"))), None)
         if found is None:
             reply("이미 끝난 질문입니다.")
             return

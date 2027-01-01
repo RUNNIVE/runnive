@@ -993,6 +993,9 @@ class SimpleWorkflowCompiler:
             if shell not in command_shells.NAMES:
                 self._error(path + ".shell", "shell은 powershell(Windows PowerShell 5.1)·cmd·bash(Git Bash)·pwsh(PowerShell 7) 중 하나입니다.")
                 return
+            if command_shells.multiline_cmd(shell, command):
+                self._error(path + ".command", "CMD는 여러 줄 명령의 첫 줄만 실행합니다. shell을 powershell로 변경하거나 &&로 연결해 한 줄로 입력하세요.")
+                return
             # 기본은 멈춤(예전과 같다). AI가 '실패하면 물어보기'(ask)나 '계속'을 고를 수 있다.
             on_error = step.get("on_error", "stop")
             if on_error not in {"stop", "continue", "ask"}:

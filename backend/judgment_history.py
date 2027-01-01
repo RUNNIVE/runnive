@@ -23,6 +23,8 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
+import judgment
+
 PER_KEY = 30            # 판단 자리 하나에 남기는 최근 답 수
 MAX_KEYS = 300          # 판단 자리 수(오래 안 쓴 것부터 버린다)
 WINDOW = 10             # 제안에 쓰는 최근 답 수
@@ -125,6 +127,20 @@ class JudgmentHistory:
         return out
 
 
+def _fits_now(answer: Dict[str, Any], cond: Dict[str, Any]) -> bool:
+    """이 기록이 **지금** 판단의 답으로도 같은 뜻인가. 답 형식을 바꿨거나 답 이름의 순서를 바꾸면(예/아니오 → 아니오/예)
+    옛 참/거짓이 반대 이름을 가리킨다 - 그 기록으로 고정하면 기록과 반대로 고정됐다."""
+    output = cond.get("agent_output") or {}
+    kind, label = output.get("type") or "boolean", answer.get("label")
+    if (answer.get("kind") or "boolean") != kind:
+        return False
+    if kind == "boolean" and isinstance(answer.get("value"), bool):
+        return label == judgment.answer_label({"type": "boolean"}, answer["value"], judgment.choices_of(cond))
+    if kind == "choice" and label is not None:
+        return label in (output.get("options") or [])
+    return True
+
+
 def summarize(answers: List[Dict[str, Any]], cond: Dict[str, Any]) -> Dict[str, Any]:
     recent = answers[-WINDOW:]
     kind = recent[-1].get("kind") or "boolean"
@@ -136,6 +152,7 @@ def summarize(answers: List[Dict[str, Any]], cond: Dict[str, Any]) -> Dict[str, 
     # '같은 답'은 라벨이 있으면 라벨, 없으면 지문으로 본다
     marks = [a.get("label") if a.get("label") is not None else a.get("hash") for a in recent]
     same = len(recent) >= MIN_FOR_SUGGESTION and len(set(marks)) == 1 and marks[0] is not None
+    same = same and all(_fits_now(a, cond) for a in recent)
     executors: Dict[str, int] = {}
     for a in recent:
         if a.get("executor"):

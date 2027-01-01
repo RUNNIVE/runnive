@@ -59,11 +59,16 @@ def build(data: Dict[str, Any], *, name: str, scrub: Optional[Callable[[str], st
     with tempfile.TemporaryDirectory(prefix="ornel-bundle-") as tmp:
         assets_dir = os.path.join(tmp, "assets")
         os.makedirs(assets_dir)
-        text = script_format.generate_script(data, assets_dir=assets_dir)
         masked = False
         if scrub is not None:
+            # 글로 만들기 **전에도** 가린다 - JSON처럼 이미 표기가 바뀐 값은 글이 되면서 한 번 더 바뀌어 글에서는 못 찾는다.
+            hidden = scrub(data)
+            masked = json.dumps(hidden, default=str) != json.dumps(data, default=str)
+            data = hidden
+        text = script_format.generate_script(data, assets_dir=assets_dir)
+        if scrub is not None:
             cleaned = scrub(text)
-            masked = cleaned != text
+            masked = masked or cleaned != text
             text = cleaned
         files: Dict[str, bytes] = {WORKFLOW: text.encode("utf-8")}
         for fn in sorted(os.listdir(assets_dir)):

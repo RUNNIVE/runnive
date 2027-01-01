@@ -34,7 +34,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 # 사람이 답을 안 한 채 쌓이기만 하면, 나중에 돌아와서 무엇에 답하는지도 모르고 누른다.
 MAX_PENDING = 5
@@ -64,6 +64,12 @@ class RepairError(Exception):
         self.code = code
         self.message = message
         self.http_status = http_status
+
+
+def _macro_stem(name: str) -> str:
+    """'메일'과 '메일.ams'는 같은 매크로다. 실패 기록에는 확장자 없는 이름이 남는다."""
+    stem, ext = os.path.splitext(str(name or "").strip())
+    return (stem if ext.lower() in (".ams", ".json") else str(name or "").strip()).casefold()
 
 
 class RepairStore:
@@ -245,12 +251,21 @@ class RepairStore:
     # ── 수정안 (에이전트가 제출, 사람이 답함) ──────────────────────────────
     def propose(self, failure_id: str, *, workflow_id: str, patch: str, reason: str,
                 expected_fingerprint: str, mode: str = "offline", target: str = "",
-                before: str = "", after: str = "", connection: str = "") -> Dict[str, Any]:
-        """수정안을 대기열에 올린다. **적용하지 않는다.**"""
-        self._find(failure_id)          # 없는 실패에 대한 수정안은 받지 않는다
+                before: str = "", after: str = "", connection: str = "",
+                macro_exists: Callable[[str], bool] = lambda _name: True) -> Dict[str, Any]:
+        """수정안을 대기열에 올린다. **적용하지 않는다.**
+
+        macro_exists(이름): 그 매크로 파일이 아직 있나. 실패한 매크로와 다른 매크로의 수정안은 거절한다 - 적용하면 안 고친
+        실패가 '수정됨'으로 기록된다. 단 실패한 매크로 파일이 없으면(이름을 바꿨다) 받고, 승인 창이 두 이름을 모두 보인다."""
+        failure = self._find(failure_id).get("failure")      # 없는 실패에 대한 수정안은 받지 않는다
+        failed_macro = str((failure if isinstance(failure, dict) else {}).get("macro_name") or "").strip()
         resolved_workflow_id = str(workflow_id or "").strip()
         if not resolved_workflow_id:
             raise RepairError("workflow_required", "수정할 매크로를 지정해야 합니다.")
+        other_macro = bool(failed_macro) and _macro_stem(failed_macro) != _macro_stem(resolved_workflow_id)
+        if other_macro and macro_exists(failed_macro):
+            raise RepairError("wrong_workflow", f"이 실패는 매크로 '{failed_macro}'에서 발생했습니다. "
+                                                f"'{resolved_workflow_id}'이(가) 아니라 그 매크로의 수정안을 제출하세요.", 409)
         resolved_fingerprint = str(expected_fingerprint or "").strip()
         if not resolved_fingerprint:
             raise RepairError(
@@ -282,6 +297,7 @@ class RepairStore:
                 "proposal_id": uuid.uuid4().hex,
                 "failure_id": failure_id,
                 "workflow_id": resolved_workflow_id,
+                "failed_macro": failed_macro if other_macro else "",     # 다를 때만 - 승인 창이 둘 다 보인다
                 "expected_fingerprint": resolved_fingerprint,
                 "patch": patch,
                 "reason": reason,

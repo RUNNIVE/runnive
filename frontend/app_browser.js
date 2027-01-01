@@ -167,9 +167,10 @@
 
     async function refreshServers() {
         const res = await window.api.get('web-servers');
-        if (!res || res.status !== 'ok') return;
+        if (!res || res.status !== 'ok') { if (res && res.message) setMessage(res.message, true); return; }
         state.servers = res.servers || [];
         renderServers();
+        if (res.notice && res.notice !== state.serverNotice) { state.serverNotice = res.notice; setMessage(res.notice, true); }
         // ▶로 켜는 중이던 서버가 켜지면 바로 연다.
         if (state.pendingOpen) {
             const s = state.servers.find(x => x.id === state.pendingOpen);

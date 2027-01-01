@@ -73,6 +73,7 @@ class WebServerManager:
         self._url_ok = url_check or _url_ok
         self._kill_tree = killer or self._taskkill
         self._lock = threading.RLock()
+        self.notice = ""  # 목록 파일이 손상됐을 때 화면에 알릴 글
         self._runs = {}   # id -> {"proc", "state", "log", "error", "started_at"}
 
     # ── 목록 저장 ────────────────────────────────────────────────────────
@@ -82,7 +83,16 @@ class WebServerManager:
                 data = json.load(f)
         except FileNotFoundError:
             return []
-        except (OSError, ValueError):
+        except OSError:
+            return []
+        except ValueError:
+            # 깨진 파일 - 그대로 두면 새 서버를 추가하는 순간 옛 목록을 덮어쓴다. 이름을 바꿔 남긴다.
+            kept = f"{self.path}.{time.strftime('%Y%m%d_%H%M%S')}.broken"
+            try:
+                os.replace(self.path, kept)
+                self.notice = f"서버 목록 파일이 손상되어 읽지 못했습니다. 손상된 파일은 {kept}에 보관했습니다."
+            except OSError as exc:
+                raise WebServerError("list_broken", f"서버 목록 파일이 손상되어 읽지 못했습니다: {self.path}") from exc
             return []
         items = data.get("servers") if isinstance(data, dict) else None
         # id는 화면의 단추에 들어간다 - 밖에서 이 파일을 고쳐 이상한 글자를 넣은 항목은 버린다(2026-12-01 보안 검토).
@@ -139,6 +149,7 @@ class WebServerManager:
             else:
                 servers[servers.index(existing)] = item
             self._save(servers)
+            self._runs.pop(sid, None)           # 고치기 전 설정의 '실패'와 오류 글이 남지 않게(켜진 것은 위에서 거절했다)
             return self._public(item)
 
     def delete(self, sid):

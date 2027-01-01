@@ -290,6 +290,34 @@ def _read_token():
     return token
 
 
+def _connection_refused(exc):
+    return isinstance(getattr(exc, "reason", exc), ConnectionRefusedError)
+
+
+# 답을 못 받은 요청이 끝났는지 볼 조회 도구. 앞에서부터 처음 맞는 것을 쓴다.
+_CHECK_TOOLS = (("/recordings", "get_action_recording"), ("/hybrid/", "get_browser_trace_session"),
+                ("/workflows/run", "get_active_run"), ("/runs", "get_active_run"),
+                ("/recovery/recipes/", "get_workflow_source"), ("/recovery/recipes", "find_recovery_recipes"),
+                ("/failures/", "get_failure_context"), ("/workflows", "get_workflow_source"))
+
+
+# GET처럼 한 번 더 보내도 되는 POST. server.py에서 확인한 것: validate는 글만 해석하고, conditions/test는 사본 엔진으로 조건만
+# 판정하며, observe는 화면만 캡처한다(메모리의 최근 캡처와 전송 기록 한 줄이 늘 뿐이다). 저장·실행·입력이 없다.
+# checkpoint-view는 넣지 않는다 - 한 번 준 화면은 다시 주지 않는다(claim_checkpoint_view의 already_delivered).
+_SAFE_TO_RESEND = ("/api/agent/workflows/validate", "/api/agent/authoring/observe", "/api/agent/authoring/conditions/test")
+
+
+def _unknown_result_text(path):
+    text = ("RUNNIVE가 제때 답하지 않아 요청이 처리됐는지 알 수 없습니다. 이미 처리됐을 수 있으니 같은 요청을 바로 다시 보내지 마세요. ")
+    tool = next((name for part, name in _CHECK_TOOLS if part in path), None)
+    if tool is None:
+        return text + "처리됐는지 사용자에게 확인하세요."
+    text += f"먼저 {tool}으로 확인하세요."
+    if tool == "get_active_run":
+        text += " 진행 중인 실행이 없어도 이미 끝났을 수 있으니, 다시 실행하기 전에 사용자에게 확인하세요."
+    return text
+
+
 class AgentClient:
     def __init__(self, base_url=None, token=None, auto_start=None):
         # 사람이 주소를 직접 정했으면 그 뜻을 존중한다. 아니면 앱이 실제로 연 포트를
@@ -465,34 +493,42 @@ class AgentClient:
             except Exception:
                 message = raw or str(exc)
             return AgentClientError(f"RUNNIVE API 오류 ({exc.code}): {message}", code=code)
-        try:
-            raw = send()
-        except urllib.error.HTTPError as exc:
-            # 401은 "토큰이 바뀌었다"일 수 있다. 디스크를 한 번만 다시 읽고 재시도한다 -
-            # 정말 권한이 없으면 같은 401이 다시 오고 그때 그대로 알린다(무한 반복 없음).
-            if exc.code == 401 and self._refresh_token():
-                try:
-                    raw = send()
-                except urllib.error.HTTPError as retry_exc:
-                    raise http_error(retry_exc) from retry_exc
-                except (OSError, urllib.error.URLError) as retry_exc:
-                    raise AgentClientError("RUNNIVE에 연결하지 못했습니다.") from retry_exc
-            else:
-                raise http_error(exc) from exc
-        except (OSError, urllib.error.URLError) as exc:
-            # 연결이 안 된다 = Ornel이 안 켜져 있다. 여기가 **두 번째** 자동 실행 자리다
-            # (토큰은 저장된 연결 기록에서 읽히므로 위 _ensure_token은 그냥 통과한다).
-            # 사용자가 시키지 않은 요청은 여기서도 앱을 깨우면 안 된다 - heartbeat 참고.
-            if not allow_launch:
-                raise AgentClientError("RUNNIVE가 실행 중이 아닙니다.") from exc
-            if not self._launch_and_wait():
-                raise AgentClientError(
-                    self._AUTO_START_OFF_HINT if not self.auto_start else
-                    "RUNNIVE에 연결할 수 없고 데스크톱 앱 자동 실행에도 실패했습니다.") from exc
+        refreshed = launched = asked_again = False
+        while True:
             try:
                 raw = send()
-            except Exception as retry_exc:
-                raise AgentClientError("RUNNIVE를 실행했지만 에이전트 API에 연결하지 못했습니다.") from retry_exc
+                break
+            except urllib.error.HTTPError as exc:
+                # 401은 "토큰이 바뀌었다"일 수 있다. 디스크를 한 번만 다시 읽고 재시도한다 -
+                # 정말 권한이 없으면 같은 401이 다시 오고 그때 그대로 알린다(무한 반복 없음).
+                if exc.code == 401 and not refreshed and self._refresh_token():
+                    refreshed = True
+                    continue
+                raise http_error(exc) from exc
+            except OSError as exc:
+                if _connection_refused(exc):
+                    # 연결을 거부했다 = Ornel이 안 켜져 있고 요청은 전해지지 않았다. 켜고 다시 보내도 두 번 되지 않는다.
+                    # 여기가 **두 번째** 자동 실행 자리다(토큰은 저장된 연결 기록에서 읽히므로 위 _ensure_token은 그냥
+                    # 통과한다). 사용자가 시키지 않은 요청은 여기서도 앱을 깨우면 안 된다 - heartbeat 참고.
+                    if launched:
+                        raise AgentClientError("RUNNIVE를 실행했지만 에이전트 API에 연결하지 못했습니다.") from exc
+                    if not allow_launch:
+                        raise AgentClientError("RUNNIVE가 실행 중이 아닙니다.") from exc
+                    if not self._launch_and_wait():
+                        raise AgentClientError(
+                            self._AUTO_START_OFF_HINT if not self.auto_start else
+                            "RUNNIVE에 연결할 수 없고 데스크톱 앱 자동 실행에도 실패했습니다.") from exc
+                    launched = True
+                    continue
+                # 답이 늦거나 끊겼다 = 앱이 요청을 이미 받았을 수 있다. 조회(GET·_SAFE_TO_RESEND)만 한 번 더 보낸다. 예전엔 모두 다시 보내고
+                # "연결하지 못했습니다"라고 해서, 이미 실행된 매크로를 AI가 또 실행할 수 있었다(2027-01-02 디버깅).
+                if method == "GET" or path in _SAFE_TO_RESEND:
+                    if allow_launch and not asked_again:
+                        asked_again = True
+                        continue
+                    raise AgentClientError("RUNNIVE가 제때 답하지 않았습니다. 잠시 뒤 다시 조회하세요.",
+                                           code="no_response") from exc
+                raise AgentClientError(_unknown_result_text(path), code="result_unknown") from exc
         return json.loads(raw) if raw else {}
 
     def list_macros(self):

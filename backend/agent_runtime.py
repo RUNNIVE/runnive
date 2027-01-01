@@ -110,6 +110,7 @@ class AgentRuntime:
         # 실행·생명주기 알림이 모두 _public을 지난다. 비어 있으면 secret_resolver도 엔진에 주지 않는다 -
         # 자격증명을 풀 수 있는데 가릴 수 없는 상태를 만들지 않는다(라운드 5).
         self.scrub = None
+        self.secret_gap = None      # 보안 키를 가릴 수 없는 까닭(credentials.scrub_gap) - 있으면 연결된 AI 대신 사용자에게 묻는다
         self.desktop_notify = None      # 💻 PC 화면 알림 - 서버가 넣는다(_show_desktop_notification, 띄우기 전에 가린다)
         self.action_time_note = None    # 액션이 실제로 걸린 시간 - 서버가 넣는다(action_times.note, 화면의 '소요 시간')
         self.remote_alert = None        # 📱 휴대폰 알림 - 서버가 넣는다(_send_notify_alert: 가리기·밖으로 보낸 기록 포함)
@@ -1004,6 +1005,7 @@ class AgentRuntime:
         runtime_engine.judgment_record_callback = self.judgment_record_callback
         runtime_engine.ai_call_limits = self.ai_call_limits
         runtime_engine.ai_call_budget = self.ai_call_budget
+        runtime_engine.secret_gap_callback = self.secret_gap
         runtime_engine.judgment_macro_key = (self._runs.get(run_id) or {}).get("_history_macro") or None
         runtime_engine.run_id = run_id
         runtime_engine.behavior_notice_seen = self.behavior_notice_seen

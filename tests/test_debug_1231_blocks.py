@@ -67,7 +67,6 @@ def edit(app, kind, field, value, nth=0):
 
 
 def save(app, refused=""):
-    app.page.wait_for_timeout(100)                 # Blockly는 신호를 모아 두었다가 보낸다
     app.page.evaluate("() => { document.querySelectorAll('.toast').forEach(el => el.remove()); return OrnelBlocks.flush(); }")
     said = [text for text in app.toasts() if "저장하지 못한" in text]
     assert (refused in said[0]) if refused else not said, said

@@ -302,8 +302,7 @@ def _prepare_document(text):
             if m.group(2) is None:
                 return m.group(0)
             return f'"{m.group(1)}{_NAME_MARK}@{m.group(2)}"'
-        tree = _build_tree("\n".join(
-            _QUOTED_WITH_MARK_RE.sub(mark, line) for line in text.split("\n")))
+        tree = _build_tree("\n".join(_QUOTED_WITH_MARK_RE.sub(mark, line) for line in script_lines(text)))
     return tree, version
 
 
@@ -774,13 +773,19 @@ def _strip_comment(content):
     return "".join(out).rstrip()
 
 
+def script_lines(text):
+    """스크립트의 줄. str.splitlines()는 쓰지 않는다 - 워드·엑셀에서 복사한 글에 든 세로 탭(\\x0b) 같은 글자도 줄 끝으로
+    봐서, 따옴표 안에 그런 글자가 있는 매크로는 저장할 수 없었다(2027-01-02)."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+
 def _build_tree(text):
     """Turns indented script text into a forest of _Node. Blank lines and comment-only lines are
     dropped. Leading tabs use fixed four-column tab stops; tabs after the first non-whitespace
     character remain ordinary token/string content and never affect nesting."""
     root = []
     stack = [(-1, root)]  # (indent_width, list to append same-level siblings into)
-    for line_no, raw in enumerate(text.splitlines(), start=1):
+    for line_no, raw in enumerate(script_lines(text), start=1):
         prefix_len = len(raw) - len(raw.lstrip(" \t"))
         leading = raw[:prefix_len]
         indent = len(leading.expandtabs(4))
@@ -1524,7 +1529,7 @@ def _parse_drag(node):
 def _parse_scroll(node):
     toks = _tokenize(node.text)[1:]
     if len(toks) < 4 or toks[0] not in (("word", "up"), ("word", "down")) or toks[1][0] != "str" or toks[2] != ("word", "at") or toks[3][0] != "paren":
-        raise ScriptParseError('형식: scroll up|down "이름" at (x, y) [amount=3] [fixed|free]', node.line_no)
+        raise ScriptParseError('형식: scroll up|down "이름" at (x, y) [amount=3] [free]', node.line_no)
     direction = "scroll_up" if toks[0][1] == "up" else "scroll_down"
     name = toks[1][1]
     coords = [_parse_point(toks[3][1], node.line_no)]
@@ -1879,7 +1884,7 @@ def _parse_browser(node):
         raise ScriptParseError('op=goto에는 url="주소"가 필요합니다.', node.line_no)
     if op == "eval" and not spec.get("script"):
         raise ScriptParseError('op=eval에는 script="자바스크립트"가 필요합니다.', node.line_no)
-    if op in _BROWSER_RETURN_VALUE and not spec.get("var_name"):
+    if op in _BROWSER_RETURN_VALUE and op != "wait_download" and not spec.get("var_name"):   # 받은 경로는 ${받은 파일}에도 있다
         raise ScriptParseError(
             f'op={op}에는 결과를 저장할 into="변수"가 필요합니다.', node.line_no)
     _expect_no_body(node)
@@ -2365,11 +2370,11 @@ def _parse_ui_element(node):
     if len(ops) != 1:
         raise ScriptParseError(form + " - click 또는 set 중 하나를 입력하세요.", node.line_no)
     role = (kv.get("role") or "").strip()
-    el_name = (kv.get("name") or "").strip()
-    el_id = (kv.get("id") or "").strip()
+    el_name = kv.get("name") or ""          # 따옴표 안은 적힌 그대로 - 떼면 저장한 것과 달라져 저장이 거절됐다
+    el_id = kv.get("id") or ""
     if not role:
         raise ScriptParseError("element에는 요소 종류 role=\"…\"이 필요합니다.", node.line_no)
-    if not el_name and not el_id:
+    if not el_name.strip() and not el_id.strip():
         raise ScriptParseError("element에는 name=\"…\"이 필요합니다(이름이 없는 요소만 id=\"…\"로).", node.line_no)
     spec = {"type": "ui_element", "op": _ELEMENT_OPS[ops[0]], "element_role": role, "element_name": el_name}
     if el_id:
@@ -4976,6 +4981,12 @@ def check_state(state, runtime_inputs=None, known_secrets=None, locked_secrets=N
         if kind == "text" and not (cond.get("texts") or cond.get("text_target")):
             warnings.append(
                 f"조건 '{label}'에 찾을 텍스트가 하나도 없습니다 — 절대 감지되지 않습니다")
+
+    for action in actions.values():
+        if (action.get("type") == "run_command"
+                and command_shells.multiline_cmd(action.get("shell"), action.get("command"))):
+            warnings.append(f"명령 실행 '{action.get('name', '')}'은(는) 여러 줄로 된 CMD 명령이라 실행되지 않습니다 — "
+                            f"'실행 환경'에서 PowerShell을 선택하거나, 명령을 &&로 연결해 한 줄로 입력하세요")
 
     agent_condition_indexes = {
         i for i, cond in enumerate(conditions) if cond.get("cond_type") == "agent"}

@@ -80,6 +80,7 @@ context.document = {
 vm.runInContext(`${source.slice(source.indexOf('function esc('), source.indexOf('\nconst api = new ApiClient();'))}\nthis.ApiClient = ApiClient;`, context);
 const client = Object.create(context.ApiClient.prototype);
 client.appSettings = { enable_schedule: true, enable_signal: true };
+client._commandLine = 'C:\\RUNNIVE\\Ornel.exe';     // 서버가 준 실행 명령(settings/command-line)
 client.refreshOcrKoreanHints = () => {};
 
 const ROWS = { image: 'cond-image-row', text: 'cond-text-row', variable: 'cond-variable-row', time: 'cond-time-row', signal: 'cond-signal-row', agent: 'cond-agent-row' };

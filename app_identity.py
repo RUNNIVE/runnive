@@ -22,6 +22,7 @@ AI 앱(Claude Desktop, Codex)의 설정 파일에는 "Ornel을 이 경로로 켜
 따로 판단하면 한쪽만 고치고 다른 쪽이 옛 경로를 적는 일이 생긴다.
 """
 import os
+import re
 import sys
 
 # packaging/AppxManifest.xml의 <desktop:ExecutionAlias Alias="..."/>와 반드시 같아야 한다.
@@ -77,3 +78,15 @@ def stable_launch_command(app_root):
                 return alias, []
         return sys.executable, []
     return sys.executable, [os.path.join(app_root, "main_app.py")]
+
+
+def shell_command(app_root):
+    """사용자가 **붙여 넣어 쓸** 실행 명령(배치 파일·작업 스케줄러·명령 프롬프트). 뒤에 ` --agent …`를 붙인다.
+
+    이름만 적은 `Ornel.exe`는 스토어판의 실행 별칭에서만 통한다 - 압축본에서는 복사한 명령이 '실행할 수 있는 프로그램이
+    아닙니다'로 끝났다(2027-01-01). 스토어판에서 별칭이 켜져 있으면 이름만 적는다 - 글에 Windows 사용자 이름이 들어가지 않는다.
+    따옴표는 빈칸·특수 글자가 있을 때만 친다: 따옴표로 시작하는 줄은 PowerShell이 실행하지 않는다."""
+    exe, args = stable_launch_command(app_root)
+    if getattr(sys, "frozen", False) and exe == execution_alias_path():
+        return APP_EXECUTION_ALIAS
+    return " ".join(part if re.fullmatch(r"[\w:\\./-]+", part) else f'"{part}"' for part in [exe, *args])

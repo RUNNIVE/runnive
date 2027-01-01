@@ -171,7 +171,7 @@ def test_프로그램_실행_경로와_인자에_변수가_통한다():
                                 "args": "--mode=${모드}"})
     finally:
         subprocess.Popen = real
-    assert launched == [["C:\\작업\\도구.exe", "--mode=빠름"]]
+    assert launched == ['"C:\\작업\\도구.exe" --mode=빠름']
 
 
 def test_변수_담기의_직접_입력에_변수가_통한다():

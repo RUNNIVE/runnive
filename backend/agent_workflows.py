@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 from collections import Counter
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import workflow_inputs
 
@@ -558,7 +558,7 @@ class AgentWorkflowStore:
             raise
         except Exception as exc:
             raise WorkflowStoreError("invalid_workflow", f"매크로를 해석할 수 없습니다: {exc}") from exc
-        warnings = parse_warnings + self._check_state(data, self.runtime_input_names(filename))
+        warnings = self._hide(parse_warnings + self._check_state(data, self.runtime_input_names(filename)))
         source, masked = self._mask_source(filename, data, source)
         if masked:
             warnings.append(_MASKED_NOTE)
@@ -566,7 +566,7 @@ class AgentWorkflowStore:
             "id": filename,
             "script": source,
             "fingerprint": self._fingerprint_bytes(raw),
-            "outline": self.script.outline_state(data),
+            "outline": self.script.outline_state(self._masked_state(data)),     # 개요에도 액션 이름·값이 나온다
             "warnings": warnings,
         }
         if masked:
@@ -576,33 +576,49 @@ class AgentWorkflowStore:
         return result
 
     def _mask_source(self, filename: str, data: Dict[str, Any], source: str):
-        """AI에게 줄 원문에서 자격증명 값을 가린다 → (글, 가렸나). 가리기가 실패하면 원문을 주지 않는 쪽이 아니라
-        그대로 준다 - 이 단계 이전(3차 점검 전)과 같은 동작이고, 읽기 자체를 막지는 않는다."""
+        """AI에게 줄 원문에서 자격증명 값을 가린다 → (글, 가렸나). 가리지 못하면 원문을 주지 않고 오류로 답한다
+        (2027-01-02 - 예전엔 가리다 실패하면 보안 키가 든 원문을 그대로 줬다)."""
+        try:
+            return self._masked_source(filename, data, source)
+        except Exception as exc:
+            raise WorkflowStoreError(
+                "secret_masking_failed",
+                "보안 키를 가리지 못해 매크로 내용을 보내지 않았습니다. RUNNIVE를 다시 켠 뒤 시도하세요.") from exc
+
+    def _masked_source(self, filename: str, data: Dict[str, Any], source: str):
         masked = False
         if self.source_masker is not None:
-            try:
-                masked_data, count = self.source_masker(data)
-                if count:
-                    if filename.lower().endswith(".ams"):
-                        source = self._ams_text(masked_data, comments_from=source)
-                    else:
-                        source = self.script.generate_script(masked_data, assets_dir=self.assets_dir)
-                    masked = True
-            except Exception:
-                pass
+            # 저장한 값은 글로 만들기 **전에** 가린다(workflow_bundle.build와 같은 까닭). 아래의 글 가리기는 주석까지 본다.
+            masked_data, count = self.source_masker(data)
+            if self.source_scrub is not None:
+                scrubbed = self.source_scrub(masked_data)
+                if json.dumps(scrubbed, default=str) != json.dumps(masked_data, default=str):
+                    masked_data, count = scrubbed, 1
+            if count:
+                if filename.lower().endswith(".ams"):
+                    source = self._ams_text(masked_data, comments_from=source)
+                else:
+                    source = self.script.generate_script(masked_data, assets_dir=self.assets_dir)
+                masked = True
         if self.source_scrub is not None:
-            try:
-                cleaned = self.source_scrub(source)
-                if isinstance(cleaned, str) and cleaned != source:
-                    source, masked = cleaned, True
-            except Exception:
-                pass
+            cleaned = self.source_scrub(source)
+            if isinstance(cleaned, str) and cleaned != source:
+                source, masked = cleaned, True
         return source, masked
 
     def _masked_state(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        if self.source_masker is not None:
-            data, _count = self.source_masker(data)
-        return self.source_scrub(data) if self.source_scrub is not None else data
+        return self._hide(data, lambda: self.source_masker(data)[0] if self.source_masker is not None else data)
+
+    def _hide(self, value: Any, typed: Optional[Callable[[], Any]] = None) -> Any:
+        """AI에게 줄 것(사본·개요·경고)에서 보안 키를 가린다. 가리지 못하면 오류로 답한다."""
+        try:
+            if typed is not None:
+                value = typed()
+            return self.source_scrub(value) if self.source_scrub is not None else value
+        except Exception as exc:
+            raise WorkflowStoreError(
+                "secret_masking_failed",
+                "보안 키를 가리지 못해 요청을 처리하지 않았습니다. RUNNIVE를 다시 켠 뒤 시도하세요.") from exc
 
     def _masked_change(self, base: Dict[str, Any], data: Dict[str, Any]):
         """AI에게 줄 '바뀐 점'을 만들 앞뒤 사본. 원문의 ●를 그대로 돌려보내면 "키 'F' → '●'"처럼 옛 글자를 알려 줬다.
@@ -1440,8 +1456,8 @@ class AgentWorkflowStore:
             catalog = self.metadata_for(filename) or {}
             data, derived_schema, input_note = self._reconcile_inputs(
                 data, catalog.get("input_schema") or {}, strict=False)
-            warnings = patch_warnings + self._check_state(data, self.runtime_input_names(filename))
-            outline = self.script.outline_state(data)
+            warnings = self._hide(patch_warnings + self._check_state(data, self.runtime_input_names(filename)))
+            outline = self.script.outline_state(self._masked_state(data))       # 고치지 않은 액션의 값도 나온다
             sent, data = data, self._checked_edit(data, base)
             if filename.lower().endswith(".ams"):
                 # 조각이 고친 블록만 바뀐다(같은 상태는 같은 글이 되므로). 원문과 조각의 주석은 옮겨 붙인다.
@@ -1489,7 +1505,7 @@ class AgentWorkflowStore:
             data, errors = self._call_script(
                 self.script.patch_script, patch_text, base, assets_dir=self.assets_dir,
                 collect_errors=True, warnings=patch_warnings)
-            warnings = patch_warnings + self._check_state(data, self.runtime_input_names(filename))
+            warnings = self._hide(patch_warnings + self._check_state(data, self.runtime_input_names(filename)))
             shown_base, shown = self._masked_change(base, data)
             if shown_base != base:
                 warnings.append(_MASKED_NOTE)

@@ -85,9 +85,9 @@ def test_관리형과_앱_안_브라우저는_예전처럼_비밀을_쓴다():
     engine = MacroEngine()
     engine._run_secret_inputs = {}
     for backend in ("managed", "app"):
-        assert not (backend == "cdp" and engine._cdp_carries_secret({"value": "${비밀:x}"}))
-    assert engine._cdp_carries_secret({"value": "${비밀:x}"}) is True
-    assert engine._cdp_carries_secret({"value": "${이름}"}) is False
+        assert not (backend == "cdp" and engine._cdp_carries_secret({"op": "fill", "value": "${비밀:x}"}))
+    assert engine._cdp_carries_secret({"op": "fill", "value": "${비밀:x}"}) is True
+    assert engine._cdp_carries_secret({"op": "fill", "value": "${이름}"}) is False
 
 
 def test_비밀이_없는_옛_방식_단계는_그대로_돈다():

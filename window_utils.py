@@ -25,6 +25,7 @@ import ctypes
 from ctypes import wintypes
 import os
 import re
+import uuid
 
 user32 = ctypes.windll.user32
 kernel32 = ctypes.windll.kernel32
@@ -179,6 +180,50 @@ def find_windows(title_substring, process_name=None, exclude_pid=None):
 
     user32.EnumWindows(_enum, 0)
     return results
+
+
+def find_shown_windows(title_substring, process_name=None, exclude_pid=None):
+    """find_windows에서 **Windows가 숨겨 둔 창**을 뺀 것. '창 표시 대기'가 쓴다 - 닫은 설정 앱처럼 쉬고 있는 창은
+    '보이는 창'으로 나오지만 화면에는 없어서, 기다리지 않고 바로 지나갔다."""
+    return [w for w in find_windows(title_substring, process_name, exclude_pid) if not hidden_by_windows(w["hwnd"])]
+
+
+def hidden_by_windows(hwnd):
+    """**지금 데스크톱의 창인데도** Windows가 가려 둔(cloaked) 창인가. 다른 가상 데스크톱의 창도 cloaked라 그것은 아니라고 답한다.
+    확인하지 못하면 False - 숨겨졌다고 믿지 않는다."""
+    value = ctypes.c_int(0)
+    try:
+        if ctypes.windll.dwmapi.DwmGetWindowAttribute(wintypes.HWND(hwnd), _DWMWA_CLOAKED, ctypes.byref(value),
+                                                      ctypes.sizeof(value)) != 0 or not value.value:
+            return False
+        return _on_current_desktop(hwnd) is True
+    except Exception:
+        return False
+
+
+def _on_current_desktop(hwnd):
+    """이 창이 지금 보고 있는 가상 데스크톱의 창인가(IVirtualDesktopManager). 모르면 None."""
+    ole32 = ctypes.windll.ole32
+
+    def guid(text):
+        return (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID(text).bytes_le)
+
+    entered = ole32.CoInitializeEx(None, 0) >= 0       # 이미 다른 방식으로 켠 스레드면 음수 - 그대로 쓰고 끄지 않는다
+    try:
+        manager = ctypes.c_void_p()
+        if ole32.CoCreateInstance(ctypes.byref(guid("aa509086-5ca9-4c25-8f95-589d3c07b48a")), None, 1,
+                                  ctypes.byref(guid("a5cd92ff-29be-454c-8d04-d82879fb3f1b")), ctypes.byref(manager)) != 0:
+            return None
+        table = ctypes.cast(ctypes.cast(manager, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+        try:
+            answer = wintypes.BOOL()
+            ask = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.HWND, ctypes.POINTER(wintypes.BOOL))(table[3])
+            return bool(answer.value) if ask(manager, hwnd, ctypes.byref(answer)) == 0 else None
+        finally:
+            ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[2])(manager)
+    finally:
+        if entered:
+            ole32.CoUninitialize()
 
 
 _SIMILAR_SPLIT = re.compile(r"[\s\-–—_.|:()\[\]]+")
@@ -953,6 +998,21 @@ def retry_locked(replace, source, target, delays=(0.05, 0.1, 0.2, 0.4, 0.8)):
     return replace(source, target)
 
 
+def names_a_folder(source, dest):
+    """파일을 옮길 목적지가 아직 없을 때, 그 글이 폴더를 뜻하는가. 예전엔 늘 파일 이름으로 봐서, 없는 폴더 '보관'으로 여러 파일을
+    옮기면 '보관'이라는 파일 하나에 차례로 덮어써져 마지막 것만 남았다(2027-01-02). 확장자가 없거나 숫자뿐이면(2026.01) 폴더다."""
+    if str(dest).endswith(("\\", "/")):
+        return True
+    stem, extension = os.path.splitext(os.path.basename(source).casefold())
+    name = os.path.basename(dest).casefold()
+    wanted = os.path.splitext(name)[1]
+    if not extension or extension == wanted:
+        return False
+    if name == stem or name.startswith((stem + extension, ".")):     # README.md → README, app.log → app.log.1, .env
+        return False
+    return not wanted.strip(".") or wanted[1:].isdigit()
+
+
 def real_file_name(folder, name):
     """이 폴더에 있는 파일의 진짜 이름('T.AMS' → 't.ams'). 없거나 폴더 밖을 가리키면 name 그대로."""
     path = os.path.join(folder, name)
@@ -1193,6 +1253,17 @@ def last_input_tick():
         return int(info.dwTime)
     except Exception:
         return None
+
+
+def cursor_position():
+    """지금 커서 자리 (x, y). 읽지 못하면 None - 잠긴 화면·UAC 보안 화면에서는 (0, 0)으로 읽히기도 해서 구석일 때 screen_usable과 함께 본다."""
+    point = wintypes.POINT()
+    try:
+        if not ctypes.WinDLL("user32").GetCursorPos(ctypes.byref(point)):
+            return None
+    except Exception:
+        return None
+    return (int(point.x), int(point.y))
 
 
 def on_battery():

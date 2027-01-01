@@ -431,7 +431,7 @@ cycle "파일마다처리" each="파일목록" as="파일" index="번호":
 | `right_click "이름" at (x, y)` | 우클릭 |
 | `middle_click "이름" at (x, y)` | 휠클릭 |
 | `drag "이름" (sx, sy) -> (ex, ey) duration=0.5s` | 드래그 (기본 duration=0.5s) |
-| `scroll up\|down "이름" at (x, y) amount=3 [fixed\|free]` | 스크롤 (기본 amount=3, 기본 fixed=고정 위치). `amount`는 소수점 없는 1 이상의 정수 — 방향은 `up`/`down`이 정합니다 |
+| `scroll up\|down "이름" at (x, y) amount=3 [free]` | 스크롤. 적은 좌표에서 스크롤하고, `free`를 붙이면 그때의 마우스 위치에서 스크롤합니다. `amount`는 휠 칸 수(기본 3)로, 소수점 없는 1 이상의 정수 — 방향은 `up`/`down`이 정합니다 |
 | `key "이름" <키> [ctrl] [shift] [alt]` | 키보드 입력 + 조합키 |
 | `paste "이름" text\|file "내용 또는 경로" [encoding=...]` | 텍스트나 파일 내용을 클립보드로 붙여넣기 |
 | `multi "이름" [(x1,y1) (x2,y2) ...] [button=left\|right\|scroll_up\|scroll_down] [intervals="a,b,c"]` | 다중 클릭/스크롤(모든 점에 같은 버튼 — 기본 left, `intervals=`로 지점별 간격 지정) |
@@ -470,7 +470,7 @@ find_click "닫기" text ["닫기"] regions [(0,0,800,600)] mode=all not_found=s
 | 옵션 | 뜻 | 기본값 |
 |---|---|---|
 | `threshold=0.9` | 이미지 매칭 정확도(0~1) | 0.8 |
-| `regions [(x,y,w,h) ...]` | 찾을 범위를 제한. 생략하면 화면 전체 | 전체 |
+| `regions [(x1,y1,x2,y2) ...]` | 찾을 범위를 제한(왼쪽 위 좌표, 오른쪽 아래 좌표). 생략하면 화면 전체 | 전체 |
 | `mode=best\|all` | 가장 잘 맞는 하나만 / 찾은 대상 전체 클릭 | `best` |
 | `button=left\|right\|middle` | 어느 버튼으로 클릭할지 | `left` |
 | `not_found=skip\|stop` | 찾지 못했을 때 건너뛸지 정지할지 | `skip` |
@@ -510,7 +510,7 @@ text_edit "조각내기" into="첫칸" op=split from="${한줄}" by="," index=0
 - `regex` / `case` / `all`은 값 없이 이름만 적는 **표시**입니다.
 - `index=all`이면 분리한 조각을 **전부 줄바꿈으로 이어** 저장합니다. Ornel의 목록은 새로운
   변수 종류가 아니라 "줄바꿈으로 분리한 텍스트"입니다 — QR 코드를 여러 개 저장할 때와 같습니다.
-- `by=`에 `\n`(줄바꿈)·`\t`(탭)를 적을 수 있습니다. 비우면 공백으로 분리합니다.
+- `by=`에 `\n`(줄바꿈, `\r\n`도 함께 분리)·`\t`(탭)를 적을 수 있습니다. 비우면 공백으로 분리합니다.
 - `start=`가 음수면 **뒤에서부터** 셉니다. `length=0`이면 끝까지입니다.
 - `group=0`이면 정규식이 찾은 **전체**, 1 이상이면 그 번호의 괄호입니다.
 - `number`·`length`·`count`는 결과가 **숫자로** 저장됩니다. 그래야 `condition ... variable`에서
@@ -597,6 +597,7 @@ browser "개수 세기" op=eval script="document.querySelectorAll('.item').lengt
 
 - `selector=`는 **CSS 선택자**입니다(`#id`, `.class`, `button[type=submit]`).
   브라우저에서 **우클릭 → 검사 → Copy → Copy selector**로 그대로 얻을 수 있습니다.
+- `read`는 입력란이면 입력된 값, 목록 상자면 선택한 항목의 `value`, 그 밖에는 화면에 보이는 텍스트를 저장합니다.
 - `fill`은 값을 입력한 뒤 `input`·`change` 이벤트를 함께 전송합니다 — 그래야 React 같은
   프레임워크가 만든 페이지도 값이 들어간 것을 압니다.
 - `eval` 결과가 **숫자면 숫자로** 저장됩니다(조건에서 크기 비교가 바로 됩니다).
@@ -821,6 +822,10 @@ file "목록" op=list path="${폴더}" into="목록" match="*.xlsx" recursive
 - `kind=files|folders|both|newest` (기본 `files`, `newest`는 가장 최근에 변경된 파일 하나의 전체 경로), `match=`는 `*.txt` 같은 **파일 이름 패턴**입니다
   (정규식이 아닙니다 — 정규식은 `text_edit`의 `pattern=`입니다).
 - `path=`·`dest=`·`content=`·`match=`에 `${변수}`가 통합니다.
+- 파일을 옮길 `dest=`가 아직 없으면, 확장자가 없거나 숫자뿐인 이름(`보관`, `2026.01`)과 `\\`로 끝나는 이름은 **폴더로 보고**(원본 이름에서 확장자만 뺀 `README`, 원본 이름 뒤에 덧붙인 `app.log.1`, `.`으로 시작하는 `.env`는 파일 이름) 만들어
+  그 안에 넣습니다. 새 파일 이름이면 확장자까지 적으세요.
+- `append`는 `encoding=`이 없으면 이미 있는 파일의 문자 인코딩을 따릅니다. 저장할 수 없는 문자가 있으면 파일을 변경하지 않고 실패로 처리합니다.
+- `list`는 오피스가 문서를 여는 동안 만드는 `~$` 파일을 뺍니다.
 - `on_error=continue|stop|ask` (기본 `continue`)로 실패했을 때를 정합니다.
 
 **되돌릴 수 없는 일에 대한 기본값**
@@ -871,6 +876,7 @@ command "백그라운드" "Start-Process notepad" nowait
   따옴표 밖이면 `'값'`으로) 값에 든 `;`·`&` 같은 기호가 명령이 되지 않습니다. 숫자는 그대로 입력합니다
   (`(${n} + 1)`이 계산식으로 남게). cmd에서는 특수 문자가 든 값만 `"값"`으로 감싸고, 줄바꿈이 든 값은
   입력하지 않고 실패로 기록합니다.
+- `shell=cmd`에는 **한 줄 명령만** 적습니다. CMD는 첫 줄만 실행하므로, 여러 줄이면 실행하지 않고 실패로 처리합니다. 둘째 줄부터 `REM`·`::` 설명뿐이면 실행합니다(`&&`로 잇거나 PowerShell을 쓰세요).
 - 출력이 1MB를 넘으면 자르고 **잘랐다는 표시를 값 안에 남깁니다.**
 - **AI가 만든 매크로에 이 문장이 있으면 실행할 때마다 사용자의 승인이 필요합니다**
   (승인 창에 명령문이 그대로 표시됩니다). `launch`로 `powershell.exe`/`cmd.exe`를

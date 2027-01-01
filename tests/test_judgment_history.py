@@ -114,7 +114,8 @@ def test_최근_다섯_번_이상_모두_같을_때만_졸업을_제안한다():
 
 def test_늘_같은_후보·같은_글자_답도_고정값으로_바꾸라고_제안한다():
     hist = JudgmentHistory(tempfile.mkdtemp(prefix="ornel_jh_"))
-    cond = [{"cond_type": "agent", "name": "완료 확인", "agent_prompt": "q", "agent_output": {"type": "choice", "into": "주문"}}]
+    cond = [{"cond_type": "agent", "name": "완료 확인", "agent_prompt": "q",
+             "agent_output": {"type": "choice", "into": "주문", "options": ["#1043", "#1044"]}}]
     for _ in range(5):
         hist.record(_rec(prompt="q", kind="choice", label="#1043"))
     s = hist.summaries("보고.ams", cond)[0]
@@ -122,7 +123,8 @@ def test_늘_같은_후보·같은_글자_답도_고정값으로_바꾸라고_�
     hist2 = JudgmentHistory(tempfile.mkdtemp(prefix="ornel_jh_"))
     for _ in range(5):
         hist2.record(_rec(prompt="q", kind="text", hash=value_hash("같은 텍스트")))
-    s2 = hist2.summaries("보고.ams", cond)[0]
+    text = [dict(cond[0], agent_output={"type": "text", "into": "주문"})]
+    s2 = hist2.summaries("보고.ams", text)[0]
     assert s2["same"] and "같은 답" in s2["suggestion"] and s2["tally"] == {}
 
 

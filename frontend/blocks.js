@@ -481,7 +481,7 @@
                     this.appendDummyInput('VAR_ROW')
                         .appendField(new Blockly.FieldTextInput(t('변수1')), 'VAR_NAME')
                         .appendField(new Blockly.FieldDropdown([['=', '=='], ['>=', '>='], ['<=', '<='], ['>', '>'], ['<', '<']]), 'VAR_OP')
-                        .appendField(new Blockly.FieldNumber(0), 'VAR_VALUE');
+                        .appendField(new Blockly.FieldTextInput('0'), 'VAR_VALUE');
                 } else if (condType === 'time') {
                     this.appendDummyInput('TIME_ROW1')
                         .appendField(new Blockly.FieldDropdown(
@@ -853,7 +853,7 @@
                     .appendField('🔒')
                     .appendField(new Blockly.FieldLabelSerializable(''), 'LABEL');
                 this.appendDummyInput()
-                    .appendField(t('고급 설정 사용 중 — 클릭하여 고급 모드에서 수정'));
+                    .appendField(new Blockly.FieldLabelSerializable(t('고급 설정 사용 중 — 클릭하여 고급 모드에서 수정')), 'WHY');
                 this.setPreviousStatement(false);
                 this.setNextStatement(false);
                 this.setColour('#999999');
@@ -1046,6 +1046,14 @@
 
     // 밀린 저장을 끝낸다. 고급 편집 창이 옛 내용을 읽거나, 연 뒤에 저장이 끼어들어 창의 저장이 거절되지 않게 먼저 부른다.
     async function flush() {
+        // Blockly는 바뀐 것을 다음 화면이 그려진 뒤에 알린다. 그것부터 받아야 방금 고친 블록이 저장에서 빠지지 않는다.
+        // 창이 숨겨져 있으면 화면이 그려지지 않으므로 오래 기다리지 않는다.
+        if (workspace && typeof requestAnimationFrame === 'function') {
+            await new Promise(done => {
+                const limit = setTimeout(done, 300);
+                requestAnimationFrame(() => setTimeout(() => { clearTimeout(limit); done(); }, 0));
+            });
+        }
         while (workspace && (syncing || syncScheduled)) {
             clearTimeout(syncTimer);
             await startSync();
@@ -1385,7 +1393,7 @@
         } else if (condType === 'variable') {
             spec.var_name = condBlock.getFieldValue('VAR_NAME') || '';
             spec.var_operator = condBlock.getFieldValue('VAR_OP') || '==';
-            spec.var_value = Number(condBlock.getFieldValue('VAR_VALUE')) || 0;
+            spec.var_value = window.api.conditionValue(spec.var_operator, condBlock.getFieldValue('VAR_VALUE') ?? '');
         } else if (condType === 'time') {
             const timeMode = condBlock.getFieldValue('TIME_MODE') || 'once';
             spec.time_mode = timeMode;
@@ -2336,12 +2344,19 @@
                 // "반복 블록이 없네"라고 읽어 loop_mode: 'once'를 되밀어 넣는다 - 사용자는
                 // 블록 모드를 열어보기만 했는데 목록 반복이 사라진다. 바로 위 count/duration
                 // 주석이 말하는 것과 똑같은 사고다. 잠가서 데이터를 지킨다.
-                const supported = cycle.loop_mode !== 'for_each'
+                // 사용자 지정 순서(order=)는 줄 번호라, 블록을 빼고 옮기면 서버가 그 사이클만 거절한다 - 캔버스와 저장된 것이 달라지고
+                // 다른 사이클로 옮긴 블록은 양쪽에 남았다(2027-01-02).
+                const ordered = !!String(cycle.action_order_str || '').trim();
+                const supported = cycle.loop_mode !== 'for_each' && !ordered
                     && steps.length === (cycle.actions || []).length    // 글자 하나로 적힌 옛 행은 블록으로 그리지 않아 저장하면 사라진다
                     && (cycle.loop_mode !== 'count' && cycle.loop_mode !== 'duration' || steps.length > 0)
                     && steps.every(s => isStepSupported(s, actionsPool, conditionsPool));
                 if (!supported) {
                     const locked = createLockedBlock(formatLabel('사이클: {0}', cycle.name || cycleIndex + 1), 'cycle', cycleIndex);
+                    if (ordered) {
+                        locked.setFieldValue(t('사용자 지정 순서(order=) 사용 중 — 클릭하여 고급 모드에서 수정'), 'WHY');
+                        locked.setTooltip(t('이 사이클은 사용자 지정 순서(order=)로 실행되므로 블록 모드에서 수정할 수 없습니다. 액션 설정은 고급 모드에서, 순서는 스크립트 모드에서 수정하세요.'));
+                    }
                     locked.moveBy(20, yCursor);
                     yCursor += 120;
                     return;

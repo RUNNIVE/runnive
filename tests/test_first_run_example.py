@@ -65,7 +65,8 @@ def test_손대지_않은_예전_예제는_새_문구로_바꾼다(monkeypatch):
     with open(_example_path(), encoding="utf-8") as handle:
         new = handle.read()
     assert "RUNNIVE가 대신 입력했습니다" in new and "Ornel" not in new
-    old = new.replace("# RUNNIVE 첫 예제", "# Ornel 첫 예제").replace("RUNNIVE가 대신", "Ornel이 대신")
+    old = new.replace("# RUNNIVE 첫 예제", "# Ornel 첫 예제").replace("RUNNIVE가 대신", "Ornel이 대신").replace(
+        "복사해 둔 글은 실행이 끝난 뒤 되돌리고, 이미지·파일은 되돌리지 않습니다.", "클립보드에 있던 내용은 이 인사말로 바뀝니다.")
     folder = tempfile.mkdtemp(prefix="ornel_example_")
     monkeypatch.setattr(srv, "SAVES_DIR", folder)
     monkeypatch.setattr(srv, "_not_desktop_window", lambda request: None)

@@ -427,6 +427,7 @@
  "서버 응답 오류": "Server reply error",
  "서버에 연결하지 못했습니다. 앱이 실행 중인지 확인한 뒤 재시도하세요.": "Couldn't connect to the server. Check that the app is running, then try again.",
  "연결 실패": "Connection failed",
+ "변경할 수 없음": "Can't change this",
  "서버에 연결하지 못했습니다.": "Couldn't connect to the server.",
  "🧯 지난번 RUNNIVE가 제대로 닫히지 않았습니다": "🧯 RUNNIVE didn't close properly last time",
  "지난번 RUNNIVE가 제대로 닫히지 않았습니다": "RUNNIVE didn't close properly last time",
@@ -1837,6 +1838,10 @@
  "사이클 맨 끝 (모든 줄 뒤)": "End of cycle (after all lines)",
  "사이클 맨 끝 (모든 액션 뒤)": "End of cycle (after all actions)",
  "— 실행할 액션을 선택하세요 —": "— Pick an action to run —",
+ "— 실행할 사이클을 선택하세요 —": "— Pick a cycle to run —",
+ "작업 목록에서 실행할 액션을 선택하세요.": "Pick the action to run in the task list.",
+ "작업 목록에서 실행할 사이클을 선택하세요.": "Pick the cycle to run in the task list.",
+ "텍스트 저장": "Save text",
  "이 조건은 \"사라질 때\" 기준이라, 지금 보이지 않으면 맞은 것으로 처리합니다.": "This condition works on \"when it disappears\", so if it isn't visible now, it counts as a match.",
  "실행이 이 위치에 오면 조건을 지금 한 번 확인해 맞으면 / 아니면으로 나뉩니다.": "When the run reaches this spot, it checks the condition once right then and branches on match / no match.",
  "이 조건은 \"사라질 때\" 기준이라, 조건이 맞지 않게 되면 다음으로 진행합니다.": "This condition works on \"when it disappears\", so it moves on when it goes from matching to not matching.",
@@ -2291,7 +2296,7 @@
  "단축키 삭제": "Remove shortcut",
  "단축키를 정하지 못했습니다": "Couldn't set the shortcut",
  "Windows 작업 스케줄러의 \"프로그램 시작\"이나 배치 파일에 추가하면 이 매크로를 실행합니다.": "Put it in \"Start a program\" in Windows Task Scheduler or in a batch file to run this macro.",
- "RUNNIVE가 켜져 있지 않으면 먼저 켭니다. 처음 한 번은 RUNNIVE 화면에서 승인해야 시작하니, 등록하기 전에 직접 한 번 실행해 승인해 두세요(내용이 그대로면 다시 확인하지 않습니다).": "If RUNNIVE isn't open, it starts it first. The very first time it needs your approval in the RUNNIVE window, so run it once yourself and approve it before scheduling (it won't ask again if nothing changed).",
+ "RUNNIVE 폴더를 이동하면 명령을 다시 복사하세요. RUNNIVE가 켜져 있지 않으면 먼저 켭니다. 처음 한 번은 RUNNIVE 화면에서 승인해야 시작하니, 등록하기 전에 명령 프롬프트에서 한 번 실행해 승인해 두세요(내용이 그대로면 다시 확인하지 않습니다).": "If you move the RUNNIVE folder, copy the command again. If RUNNIVE isn't open, it starts it first. The very first time it needs your approval in the RUNNIVE window, so run it once in Command Prompt and approve it before scheduling (it won't ask again if nothing changed).",
  "실행하는 동안에는 마우스·키보드가 움직이니 PC를 사용하지 않는 시간에 예약하세요.": "The mouse and keyboard move while it runs, so schedule it for when you're not using the PC.",
  "📋 명령줄로 실행": "📋 Run from command line",
  "명령줄로 실행": "Run from command line",
@@ -2479,6 +2484,8 @@
  "↳ 액션": "↳ Action",
  "↳ 최대 대기(0=무한):": "↳ Max wait (0 = forever):",
  "고급 설정 사용 중 — 클릭하여 고급 모드에서 수정": "Uses advanced settings — click to edit in advanced mode",
+ "사용자 지정 순서(order=) 사용 중 — 클릭하여 고급 모드에서 수정": "Uses a custom order (order=) — click to edit in advanced mode",
+ "이 사이클은 사용자 지정 순서(order=)로 실행되므로 블록 모드에서 수정할 수 없습니다. 액션 설정은 고급 모드에서, 순서는 스크립트 모드에서 수정하세요.": "This cycle runs in a custom order (order=), so it can't be edited in block mode. Edit action settings in advanced mode and the order in script mode.",
  "이 항목은 블록 모드가 지원하지 않는 고급 설정(랜덤/수열 대기, 고급 트리거 옵션 등)을 사용하고 있어 여기서 수정할 수 없습니다. 데이터는 그대로 안전하게 보존되며, 고급 모드에서 계속 수정할 수 있습니다.": "This item uses advanced settings block mode doesn't support (random/sequence waits, advanced trigger options, etc.), so it's locked here. The data is kept safely as is, and you can keep editing it in advanced mode.",
  "⏹️ 좌표 수정 종료": "⏹️ Stop editing coordinates",
  "좌표 수정 종료": "Stop editing coordinates",
@@ -5556,8 +5563,8 @@
 ]);
     en.parts = (en.parts || []).concat([
  [
-  "RUNNIVE가 켜져 있지 않으면 먼저 켭니다\\. 처음 한 번은 RUNNIVE 화면에서 승인해야 시작하니, 등록하기 전에 직접 한 번 실행해 승인해 두세요\\(내용이 그대로면 다시 확인하지 않습니다\\)\\.",
-  "If RUNNIVE isn't open, it starts it first. The very first time it needs your approval in the RUNNIVE window, so run it once yourself and approve it before scheduling (it won't ask again if nothing changed)."
+  "RUNNIVE 폴더를 이동하면 명령을 다시 복사하세요\\. RUNNIVE가 켜져 있지 않으면 먼저 켭니다\\. 처음 한 번은 RUNNIVE 화면에서 승인해야 시작하니, 등록하기 전에 명령 프롬프트에서 한 번 실행해 승인해 두세요\\(내용이 그대로면 다시 확인하지 않습니다\\)\\.",
+  "If you move the RUNNIVE folder, copy the command again. If RUNNIVE isn't open, it starts it first. The very first time it needs your approval in the RUNNIVE window, so run it once in Command Prompt and approve it before scheduling (it won't ask again if nothing changed)."
  ],
  [
   "창 제목에 포함된 단어를 입력하세요\\(예: 메모장 → ‘제목 없음 - 메모장’을 찾습니다\\)\\. 영어 Windows에서도 사용하려면 ‘메모장\\|Notepad’처럼 \\| 기호로 구분해 입력합니다\\.",
@@ -6102,6 +6109,10 @@
  [
   "· 최대 ([\\d.,]+)초",
   "· up to $1s"
+ ],
+ [
+  "· 최대 (?=\\S)",
+  "· up to "
  ],
  [
   "· (.*?)(.*?) 반복",
@@ -7324,6 +7335,10 @@
     Object.assign(en.text, {
         "정수": "whole number", "숫자": "number",
         "변수 이름을 입력하세요.": "Enter a variable name.",
+        "배치 파일에 붙여넣을 때는 경로의 %를 %%로 변경하세요.": "In a batch file, change each % in the path to %%.",
+        "PowerShell에 붙여넣을 때는 명령의 맨 앞에 &와 빈칸을 추가하세요.": "In PowerShell, add & and a space before the command.",
+        "명령을 만들지 못했습니다. 잠시 뒤 다시 눌러 주세요.": "Couldn't create the command. Try again in a moment.",
+        "지금 열린 RUNNIVE로 변경하려면 이 설정을 껐다가 다시 켜세요.": "To use this RUNNIVE instead, turn this setting off and on again.",
         "변수 이름이 없어 감지되지 않습니다": "No variable name, so it never triggers",
         "사이클 이름을 입력하세요.": "Enter a cycle name.",
         "단축키를 입력하세요.": "Enter a shortcut.",
@@ -7334,6 +7349,7 @@
         ["^‘(.*?)’에 (.*?) 이하의 (.*?)를 입력하세요\\.$", "Enter a $3 of $2 or less for ‘$1’."],
         ["^‘(.*?)’에 (.*?) 이상의 (.*?)를 입력하세요\\.$", "Enter a $3 of $2 or more for ‘$1’."],
         ["^‘(.*?)’에 (.*?)를 입력하세요\\.$", "Enter a $2 for ‘$1’."],
+        ["^⚠️ 로그인하면 지금 열린 RUNNIVE가 아니라 다른 위치의 RUNNIVE가 켜집니다: (.*?)$", "⚠️ At sign-in, a RUNNIVE in another location opens instead of this one: $!1"],
         ["^열려 있는 매크로에 변수 '(.*?)'이\\(가\\) 없습니다\\. 이 이름의 변수가 있는 매크로에서만 알림을 전송합니다\\.$", "The open macro has no variable '$!1'. Alerts are sent only for macros that have a variable with this name."],
     ].concat(en.patterns || []);
 })();

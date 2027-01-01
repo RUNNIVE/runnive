@@ -19,6 +19,7 @@ import subprocess
 from typing import Any, Dict, List, Optional
 
 import command_shells
+import window_utils
 
 from .replay import digest_of
 
@@ -180,6 +181,8 @@ def problem(event: Dict[str, Any]) -> Optional[str]:
         if event.get("shell") not in command_shells.NAMES:
             return "어떤 셸로 실행한 명령인지 기록에서 알 수 없습니다. 셸마다 문법이 달라 추정해서 실행하지 않습니다."
         text = event["command"]
+        if command_shells.multiline_cmd(event["shell"], text):
+            return "여러 줄로 된 CMD 명령은 첫 줄만 실행됩니다. 변환하지 않습니다."
         if event["shell"] in command_shells.POWERSHELL_FAMILY:
             text = subprocess.list2cmdline([text])          # 따옴표가 \\"로 늘어난 뒤의 길이가 한도에 걸린다
         if len(text) > _LINE_LIMIT.get(event["shell"], MAX_COMMAND):
@@ -200,6 +203,8 @@ def problem(event: Dict[str, Any]) -> Optional[str]:
             return "무엇을 무엇으로 변경했는지 기록에 다 있지 않습니다."
         if item.get("op") not in ("write", "edit", "delete", "move"):
             return "알 수 없는 파일 작업입니다."
+        if item["op"] == "move" and window_utils.names_a_folder(item["path"], item["dest"]):
+            return "새 파일 이름에 확장자가 없어 파일·폴더 작업이 폴더 이름으로 처리합니다. 변환하지 않습니다."
     if total > MAX_CONTENT:
         return "파일 내용이 너무 길어 매크로에 저장하지 않습니다."
     return None

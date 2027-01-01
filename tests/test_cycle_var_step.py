@@ -52,7 +52,7 @@ def test_수식_스텝은_수식을_검사해서_넣는다():
 def test_잘못된_입력은_아무것도_안_바꾸고_되돌리기_기록도_없다():
     server = _fresh_server()
     before = copy.deepcopy(server.engine.cycles)
-    for kw in ({"var_edit_name": ""}, {"var_edit_name": "두 단어"}, {"var_edit_operator": "settext"},
+    for kw in ({"var_edit_name": ""}, {"var_edit_name": "두 단어"}, {"var_edit_operator": "없는연산"},
                {"var_edit_operator": "/", "var_edit_value": 0}, {"cycle_index": 5}):
         assert server.add_var_step_to_cycle(_req(server, **kw))["status"] == "error", kw
     assert server.engine.cycles == before

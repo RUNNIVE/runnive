@@ -143,7 +143,7 @@ def test_new_image_does_not_change_scenario(scene):
 def test_full_document_and_secret_checks_precede_preview_and_send(scene):
     data = {"actions": {}, "variables": {"order": "example"}}
     vault = SimpleNamespace(locked_names=lambda: [], referenced_in=lambda v: "${비밀:" in v,
-                            scrub=lambda v: "***" if "test-credential" in v else v)
+                            scrub_gap=lambda: "", scrub=lambda v: "***" if "test-credential" in v else v)
     server = SimpleNamespace(engine=SimpleNamespace(macro_data_dict=lambda: data), credentials=vault)
     scene.service.generation.check = lambda prompt: gen.document_check(server, prompt)
     token = preview(scene)

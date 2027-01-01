@@ -905,6 +905,7 @@ button.ol-chip:hover, button.ol-chip:focus-visible { border-color: var(--accent-
    보조 버튼이 흰 카드 위에서 사라지지 않게 옅은 회색을 깐다. */
 .btn:active:not(:disabled) { filter: brightness(0.94); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.answer-wait .btn { opacity: 0.45; }   /* 질문·승인 창이 바뀐 직후 0.5초(main.js _armAnswerGuard) */
 
 /* 주 동작: 검정 알약(어두운 화면에서는 흰 알약). 화면마다 하나. */
 .btn-primary {

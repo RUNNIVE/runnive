@@ -451,6 +451,7 @@ class PromptScheduler:
         self._lock = threading.RLock()
         self._handled: Dict[str, str] = {}      # 예약 id -> 이미 처리한 시각(isoformat)
         self._busy_noted: Dict[str, str] = {}   # 예약 id -> 바빠서 미룬 회차(같은 말을 되풀이하지 않게)
+        self._missed_running: Dict[str, str] = {}   # 예약 id -> 이전 실행이 도는 동안 놓친 회차의 기록(끝난 결과가 덮지 않게)
         self._busy_reason: Dict[str, str] = {}  # 예약 id -> 마지막으로 바빴던 까닭(유예가 끝나 못 보냈을 때 기록에 남긴다)
         self._send_lock = threading.Lock()      # 예약과 '지금 보내기'가 같은 순간 겹쳐 치지 않게
         self._thread: Optional[threading.Thread] = None
@@ -568,10 +569,10 @@ class PromptScheduler:
                     # '앱이 꺼져 있었거나 PC가 절전 모드였을 수 있습니다'로 덮여, 진짜 까닭(매크로 실행 중 등)이 사라졌다(r20).
                     # 까닭은 서버의 거절 문구 그대로라 '…먼저 끝내세요.'처럼 마침표로 끝나는 말이 온다 - 괄호 안에 넣는다.
                     why = busy_reason.strip().rstrip(".。 ") or "다른 일이 키보드를 사용하고 있었습니다"
-                    self.store.note_result(
-                        schedule_id, "missed",
-                        f"{schedule.get('time')}부터 {GRACE_SECONDS / 60:.0f}분 동안 전송할 수 없어 전송하지 않았습니다"
-                        f" (이유: {why}).", occurrence=key)
+                    missed = _could_not_send(schedule.get("time"), why)
+                    self.store.note_result(schedule_id, "missed", missed, occurrence=key)
+                    if schedule_id in self.running_ids():
+                        self._missed_running[schedule_id] = missed
                     self._say(f"⏰ '{schedule.get('name')}'을(를) 전송하지 않았습니다 — {GRACE_SECONDS / 60:.0f}분 동안 "
                               f"전송할 수 없었습니다(이유: {why}).")
                     결과.append({"id": schedule_id, "result": "missed"})
@@ -596,7 +597,11 @@ class PromptScheduler:
                 self.store.mark_handled(schedule_id, key)
                 continue
             outcome = self.fire(schedule, quiet=self._busy_noted.get(schedule_id) == key, occurrence=key)
-            if outcome.get("result") == "skipped_busy":
+            if outcome.get("result") == "skipped_running" and self._busy_noted.get(schedule_id) != key:
+                # 이전 실행('지금 바로 전송' 포함)이 아직 도는 중이다. 예전엔 이 회차가 기록도 안내도 없이 사라졌다.
+                self._say(f"⏰ '{schedule.get('name')}'을(를) 아직 전송하지 못했습니다 — 이전 실행이 아직 끝나지 않았습니다. "
+                          f"{GRACE_SECONDS / 60:.0f}분 안에 끝나면 그때 전송합니다.")
+            if outcome.get("result") in ("skipped_busy", "skipped_running"):
                 # **바쁘면 유예 시간 안에서 다시 해 본다.** 예전엔 한 번 건너뛰고 끝이라, 밤에 AI 실행이 그 AI의 답을
                 # 기다리며 '실행 중'으로 남아 있으면 "이어서 해줘"가 못 나가고 아침까지 서로 기다렸다.
                 self._handled.pop(schedule_id, None)
@@ -706,6 +711,7 @@ class PromptScheduler:
             if schedule_id in self._running:
                 return {"id": schedule_id, "result": "skipped_running", "detail": "이전 실행이 아직 실행 중입니다."}
             self._running[schedule_id] = job
+            self._missed_running.pop(schedule_id, None)
         try:
             failed = self._claim_occurrence(schedule_id, 이름, occurrence,
                                             running="전송했습니다. 끝나면 결과가 여기에 보입니다.")
@@ -717,7 +723,7 @@ class PromptScheduler:
             with self._lock:
                 self._running.pop(schedule_id, None)
             return failed
-        threading.Thread(target=self._terminal_work, args=(schedule, job), daemon=True,
+        threading.Thread(target=self._terminal_work, args=(schedule, job, occurrence), daemon=True,
                          name="ornel-prompt-terminal").start()
         return {"id": schedule_id, "result": "running", "detail": "전송했습니다. 끝나면 결과가 목록에 보입니다."}
 
@@ -725,7 +731,45 @@ class PromptScheduler:
     def _quota_wait(exc: Exception, rounds: int) -> Optional[float]:
         return _quota_wait_seconds(exc, rounds, time.time())
 
-    def _terminal_work(self, schedule: Dict[str, Any], job: Any):
+    def _wait_for_quota(self, schedule: Dict[str, Any], job: Any, seconds: float,
+                        occurrence: Optional[str]):
+        """한도가 풀릴 때까지 기다린다. → (다시 보낼 예약, None) 또는 (None, 보내지 않는 이유).
+
+        기다리는 동안 예약을 삭제하거나 끄거나 고치면 **그때의 예약을 따른다.** 예전엔 처음 읽은 내용을 들고 기다려,
+        꺼 둔 예약이 몇 시간 뒤 고치기 전 내용으로 전송됐다."""
+        until = time.time() + seconds
+        while True:
+            if job.cancelled.wait(max(0.0, min(until - time.time(), TICK_SECONDS))):
+                return None, "한도를 기다리다 정지했습니다."
+            current = next((item for item in self.store.list() if item.get("id") == schedule.get("id")), None)
+            if current is None:
+                return None, "한도를 기다리는 동안 예약을 삭제해 전송하지 않았습니다."
+            if schedule.get("enabled", True) and not current.get("enabled", True):
+                return None, "한도를 기다리는 동안 예약을 꺼서 전송하지 않았습니다."
+            if occurrence is not None:
+                target = datetime.fromisoformat(occurrence)
+                if occurrence_for(current, target) != target:
+                    return None, "한도를 기다리는 동안 전송 시각을 변경해 전송하지 않았습니다. 변경한 시각에 전송합니다."
+            if time.time() >= until:
+                return current, None
+
+    def _send_to_window_later(self, schedule: Dict[str, Any], job: Any, occurrence: Optional[str]):
+        """한도를 기다리는 동안 전송 방법을 창으로 바꾼 예약. 키보드를 쓸 수 없으면 예약과 같은 시간(3분) 안에서 다시 해 본다."""
+        began = time.time()
+        while True:
+            outcome = self.fire(schedule, quiet=True)
+            result, detail = str(outcome.get("result")), str(outcome.get("detail") or "")
+            if result not in ("skipped_busy", "skipped_running"):
+                return result, detail
+            left = GRACE_SECONDS - (time.time() - began)
+            if left <= 0:
+                return "missed", _could_not_send(datetime.fromtimestamp(began).strftime("%H:%M"), detail.rstrip(".。 "))
+            fresh, stopped = self._wait_for_quota(schedule, job, min(left, TICK_SECONDS), occurrence)
+            if stopped:
+                return "cancelled", stopped
+            schedule = fresh
+
+    def _terminal_work(self, schedule: Dict[str, Any], job: Any, occurrence: Optional[str] = None):
         schedule_id = str(schedule.get("id") or "")
         이름 = schedule.get("name") or "예약"
         self._set_awake(True)          # 자는 동안 시킨 일인데 PC가 같이 자면 안 된다(이 스레드에 묶인 요청)
@@ -733,6 +777,9 @@ class PromptScheduler:
         state, detail = "failed", "예상하지 못한 이유로 끝났습니다."
         try:
             while True:
+                if (schedule.get("via") or "window") == "window":
+                    state, detail = self._send_to_window_later(schedule, job, occurrence)
+                    break
                 try:
                     state, detail = "sent", str(self.terminal_sender(schedule, job) or "")
                     break
@@ -748,19 +795,30 @@ class PromptScheduler:
                     again = datetime.fromtimestamp(time.time() + wait).strftime("%H:%M")
                     self.store.note_result(schedule_id, "waiting", f"사용 한도가 아직 안 풀렸습니다. {again}에 다시 전송합니다.")
                     self._say(f"⏰ '{이름}' — 사용 한도가 아직 안 풀려 {again}에 다시 전송합니다.")
-                    if job.cancelled.wait(wait):
-                        state, detail = "cancelled", "한도를 기다리다 정지했습니다."
+                    fresh, stopped = self._wait_for_quota(schedule, job, wait, occurrence)
+                    if stopped:
+                        state, detail = "cancelled", stopped
                         break
+                    schedule = fresh
         finally:
             # 결과를 먼저 적고 '도는 중'에서 뺀다 - 거꾸로면 그 사이 새로 시작한 차례의 '도는 중'을 옛 결과가 덮는다.
+            missed = self._missed_running.pop(schedule_id, None)
             try:
-                self.store.note_result(schedule_id, state, detail)
+                if missed:
+                    self.store.note_result(schedule_id, "missed", f"{missed} 이전 실행 결과: {detail}")
+                else:
+                    self.store.note_result(schedule_id, state, detail)
             finally:
                 with self._lock:
                     self._running.pop(schedule_id, None)
                 self._set_awake(False)
         self._say({"sent": f"⏰ '{이름}'을(를) 완료했습니다.", "cancelled": f"⏰ '{이름}'을(를) 정지했습니다."}.get(
             state, f"⏰ '{이름}'을(를) 완료하지 못했습니다 — {detail}"))
+
+
+def _could_not_send(since: Any, why: str) -> str:
+    return (f"{since}부터 {GRACE_SECONDS / 60:.0f}분 동안 전송할 수 없어 전송하지 않았습니다"
+            f" (이유: {why}).")
 
 
 def _quota_wait_seconds(exc: Exception, rounds: int, now: float) -> Optional[float]:

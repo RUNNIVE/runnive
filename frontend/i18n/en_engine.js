@@ -72,6 +72,7 @@
  "수정할 매크로를 지정해야 합니다.": "Choose the workflow to fix.",
  "수정안을 만들 때 읽은 매크로 지문이 필요합니다.": "The workflow fingerprint read when the fix was made is required.",
  "수정안 내용이 비어 있습니다.": "The proposed fix is empty.",
+ "보안 키를 가리지 못해 매크로 내용을 보내지 않았습니다. RUNNIVE를 다시 켠 뒤 시도하세요.": "The macro wasn't sent because its security keys couldn't be hidden. Restart RUNNIVE and try again.",
  "무엇을 왜 수정하는지 입력해야 사용자가 판단할 수 있습니다.": "Say what to fix and why so a person can decide.",
  "사용자가 답하지 않은 수정안이 이미 많습니다.": "There are already many proposed fixes nobody has answered.",
  "수정안을 찾을 수 없습니다. 시간이 지나 사라졌을 수 있습니다.": "Proposed fix not found. It may have expired.",
@@ -363,6 +364,19 @@
  "Codex에 로그인되어 있지 않습니다. Codex 앱이나 `codex login`으로 로그인하세요.": "Codex isn't signed in. Sign in with the Codex app or `codex login`.",
  "화면만으로는 판단할 수 없다고 답했습니다.": "It answered that it can't decide from the screen alone.",
  "답에 answer 항목이 없습니다.": "The answer has no answer field.",
+ "(사진은 전송하지 못했습니다)": "(The photo could not be sent)",
+ "답의 cannot_decide 항목이 참/거짓이 아닙니다.": "The cannot_decide field in the answer isn't true or false.",
+ "답 후보에 보안 키 값이 포함되어 있어 AI에게 전송하지 않았습니다.": "Not sent to AI because an answer option contains a security key value.",
+ "Discord 전송 성공 (사진은 전송하지 못했습니다)": "Sent to Discord (the photo could not be sent)",
+ "Telegram 전송 성공 (사진은 전송하지 못했습니다)": "Sent to Telegram (the photo could not be sent)",
+ "보안 키를 가리지 못해 요청을 처리하지 않았습니다. RUNNIVE를 다시 켠 뒤 시도하세요.": "The request was not processed because saved secrets could not be hidden. Restart RUNNIVE and try again.",
+ "매크로 실행 알림이 있습니다. 보안 키 보관함을 읽지 못해 내용을 전송하지 않았습니다. RUNNIVE에서 확인하세요.": "There is a macro run notification. Its content was not sent because your saved secrets couldn't be read. Check RUNNIVE.",
+ "🤖 보안 키 보관함을 읽지 못해 연결된 AI에게 질문을 전송하지 않습니다. RUNNIVE의 질문 창에서 답해 주세요.": "🤖 The question is not sent to the connected AI because your saved secrets couldn't be read. Please answer in RUNNIVE's question window.",
+ "보안 키 보관함을 읽지 못해 보안 키를 가릴 수 없으므로 내용을 전송하지 않았습니다. 사용자에게 RUNNIVE를 다시 실행하고 ⚙️ 설정 → 보안 키 보관함을 확인하라고 알려 주세요.": "The content was not sent because saved secrets can't be hidden while the secrets file is unreadable. Ask the user to restart RUNNIVE and check ⚙️ Settings → Secrets.",
+ "(사진이 도착했는지 확인하지 못했습니다)": "(Couldn't confirm whether the photo arrived)",
+ "Discord 전송 성공 (사진이 도착했는지 확인하지 못했습니다)": "Sent to Discord (couldn't confirm whether the photo arrived)",
+ "Telegram 전송 성공 (사진이 도착했는지 확인하지 못했습니다)": "Sent to Telegram (couldn't confirm whether the photo arrived)",
+ "⚠ 실패한 매크로와 수정할 매크로의 이름이 다릅니다.": "⚠ The macro that failed and the macro to fix have different names.",
  "모델 이름을 입력해 주세요. 받아 둔 모델:": "Enter a model name. Downloaded models:",
  "받아 둔 모델이 없습니다. 명령 프롬프트에서 `ollama pull gemma3`처럼 이미지를 보는 모델을 받으세요.": "No models downloaded. Download one that can see images, e.g. `ollama pull gemma3` in a command prompt.",
  "모델 준비됨:": "Model ready:",
@@ -404,6 +418,15 @@
  "주소가 로그인 페이지입니다": "The address is a sign-in page",
  "페이지 안 창에 비밀번호 입력란이 보입니다": "A password field is showing in a frame on the page",
  "페이지 안 창이 로그인 페이지입니다": "A frame on the page is a sign-in page",
+ "이 부분은 이 페이지에 포함된 다른 페이지(iframe)라 선택할 수 없습니다. Esc로 취소한 뒤 웹페이지 조작 창에 이름을 직접 입력하세요.": "This part is an embedded page (iframe), so it can't be picked. Press Esc to cancel, then type the name in the Web page control window.",
+ "비활성 상태라 클릭할 수 없습니다.": "It's disabled, so it can't be clicked.",
+ "텍스트 입력란이 아니라 입력할 수 없습니다(체크 상자·버튼 등).": "It isn't a text field, so text can't be entered (a checkbox, button, etc.).",
+ "목록 상자에 이 값이 없습니다(화면에 보이는 이름이 아니라 value 값을 입력하세요).": "The list box doesn't have this value (enter its value attribute, not the name shown on screen).",
+ "이 칸에 맞지 않는 값입니다(숫자·날짜 칸은 쉼표·단위 없이, 날짜는 2027-01-31처럼 입력하세요).": "This value doesn't fit the field (enter numbers without commas or units, and dates like 2027-01-31).",
+ "텍스트 입력란이 아닙니다(목록 상자·체크 상자·버튼 등).": "It isn't a text field (a list box, checkbox, button, etc.).",
+ "숫자만 입력하는 칸입니다(쉼표·단위 없이 입력하세요).": "This field takes numbers only (enter them without commas or units).",
+ "날짜·시간을 입력하는 칸입니다(예: 2027-01-31, 09:30).": "This field takes a date or time (for example 2027-01-31 or 09:30).",
+ "빈 페이지": "Blank page",
  "관리형 브라우저를 사용할 수 없습니다 (Playwright가 설치되지 않았습니다).": "The managed browser isn't available (Playwright isn't installed).",
  "관리형 브라우저는 실행을 시작한 스레드에서만 사용할 수 있습니다.": "The managed browser can only be used from the thread that started the run.",
  "알 수 없는 대상 방식입니다:": "Unknown target type:",
@@ -460,6 +483,15 @@
  "예상하지 못한 이유로 끝났습니다.": "Ended for an unexpected reason.",
  "도중에 정지했습니다.": "Stopped partway.",
  "한도를 기다리다 정지했습니다.": "Stopped while waiting for the limit.",
+ "한도를 기다리는 동안 예약을 삭제해 전송하지 않았습니다.": "Not sent - the schedule was deleted while waiting for the limit.",
+ "한도를 기다리는 동안 예약을 꺼서 전송하지 않았습니다.": "Not sent - the schedule was turned off while waiting for the limit.",
+ "한도를 기다리는 동안 전송 시각을 변경해 전송하지 않았습니다. 변경한 시각에 전송합니다.": "Not sent - the send time was changed while waiting for the limit. It'll be sent at the new time.",
+ "이전 실행이 아직 실행 중입니다": "the previous turn is still running",
+ "이전 실행이 아직 끝나지 않았습니다": "the previous turn hasn't finished yet",
+ "그때 매크로가 일시정지 상태였습니다": "The macro was paused then",
+ "그때 PC가 절전 모드였습니다": "The PC was asleep then",
+ "다른 액션이나 화면 확인이 오래 걸렸을 수 있습니다": "Another action or a screen check may have taken a long time",
+ "매크로가 실행 중이 아니어서 신호를 받지 않았습니다. 매크로를 시작한 뒤 전송하세요.": "The signal wasn't accepted because no macro is running. Start the macro, then send it.",
  "PC 화면이 잠겨 있어 창에 입력할 수 없습니다. 잠그지 않은 채로 두어야 합니다.": "The PC screen is locked, so nothing can be typed into the window. Leave it unlocked.",
  "Windows가 창을 앞으로 가져오는 것을 차단했습니다 (그 순간 사용자가 다른 창을 사용하고 있으면 일어납니다).": "Windows blocked bringing the window to the front (it happens if you're using another window at that moment).",
  "창을 앞으로 가져왔지만 맨 앞이 되지 않았습니다. 아무것도 입력하지 않았습니다.": "The window was brought forward but didn't end up in front. Nothing was typed.",
@@ -816,6 +848,10 @@
  "추가할 열을 입력해 주세요(한 줄에 한 열).": "Enter the fields to add (one per line).",
  "대상": "Target",
  "실행할 명령이 필요합니다.": "A command to run is needed.",
+ "CMD는 여러 줄 명령의 첫 줄만 실행합니다. '실행 환경'에서 PowerShell을 선택하거나, 명령을 &&로 연결해 한 줄로 입력하세요.": "CMD runs only the first line of a multi-line command. Choose PowerShell in 'Run in', or join the commands with && on one line.",
+ "CMD는 여러 줄 명령의 첫 줄만 실행합니다. shell을 powershell로 변경하거나 &&로 연결해 한 줄로 입력하세요.": "CMD runs only the first line of a multi-line command. Change shell to powershell, or join the commands with && on one line.",
+ "여러 줄로 된 CMD 명령은 첫 줄만 실행됩니다. 변환하지 않습니다.": "Only the first line of a multi-line CMD command runs, so it isn't converted.",
+ "새 파일 이름에 확장자가 없어 파일·폴더 작업이 폴더 이름으로 처리합니다. 변환하지 않습니다.": "The new file name has no extension, so the file action would treat it as a folder. It isn't converted.",
  "알 수 없는 셸입니다:": "Unknown shell:",
  "알 수 없는 텍스트 연산입니다:": "Unknown text operation:",
  "알 수 없는 '찾지 못했을 때' 동작입니다:": "Unknown 'when not found' action:",
@@ -1543,6 +1579,10 @@
  "예 = 지정한 시각이 됐다고 가정하고 다음으로 진행합니다 · 아니오 = 아직 지정한 시각이 아니라고 가정합니다.": "Yes = act as if that time has come and go on · No = act as if it's not that time yet.",
  "한 회차를 모두 확인했으면 ■ 정지를 누르세요.": "Once you've seen one full pass, end it with ■ Stop.",
  "(리허설 값)": "(rehearsal value)",
+ "실제 실행에서는 조건이 맞을 때까지 계속 대기합니다. 리허설을 종료합니다.": "In a real run it keeps waiting until the condition matches. The rehearsal ends here.",
+ "최대 대기가 0이라 조건이 맞을 때까지 계속 대기하는 항목입니다 — 예 = 조건이 맞았다고 가정합니다 · 아니오 = 끝까지 맞지 않았다고 가정하고 리허설을 종료합니다.": "The maximum wait is 0, so this item keeps waiting until the condition matches - Yes = treat it as a match · No = treat it as never matching and end the rehearsal.",
+ "감지 기준이 '사라질 때'이고 지금은 조건이 맞습니다. 대기하는 동안 맞지 않게 됐다고 가정할까요?": "This triggers when the condition stops matching, and it matches now. Treat it as having stopped matching while waiting?",
+ "예 = 지정한 시각이 됐다고 가정하고 다음으로 진행합니다 · 아니오 = 리허설을 종료합니다(실제 실행에서는 지정한 시각까지 계속 대기합니다).": "Yes = treat it as the set time and go on · No = end the rehearsal (a real run keeps waiting until the set time).",
  "지금 한 번 확인합니다 — 예 = 맞는다고 가정합니다 · 아니오 = 아니라고 가정합니다.": "Checking once now - Yes = treat it as a match · No = treat it as no match.",
  "🎯 조건 감지됨(가정):": "🎯 Condition detected (assumed):",
  "조건 감지됨(가정):": "Condition detected (assumed):",
@@ -1685,7 +1725,7 @@
  "형식: drag \"이름\" (sx, sy) -> (ex, ey) [duration=0.5s]": "Format: drag \"name\" (sx, sy) -> (ex, ey) [duration=0.5s]",
  "drag는 \"(sx, sy) -> (ex, ey)\" 형식이어야 합니다.": "drag must be in \"(sx, sy) -> (ex, ey)\" format.",
  "drag의 도착 좌표가 없습니다: -> (ex, ey)": "drag has no end position: -> (ex, ey)",
- "형식: scroll up|down \"이름\" at (x, y) [amount=3] [fixed|free]": "Format: scroll up|down \"name\" at (x, y) [amount=3] [fixed|free]",
+ "형식: scroll up|down \"이름\" at (x, y) [amount=3] [free]": "Format: scroll up|down \"name\" at (x, y) [amount=3] [free]",
  "스크롤 amount는 정수여야 합니다(소수점 없이):": "The scroll amount must be a whole number (no decimal point):",
  "스크롤 amount는 1 이상이어야 합니다(방향은 up/down으로 정합니다):": "The scroll amount must be 1 or more (the direction is set by up/down):",
  "형식: key \"이름\" <키> [ctrl] [shift] [alt]": "Format: key \"name\" <key> [ctrl] [shift] [alt]",
@@ -2613,6 +2653,10 @@
   "The output format, decision sources and locked-in answer of AI decision \"$1\" can't be written in Script v1 (save as v2)."
  ],
  [
+  "^'(.*?)' 사이클은 사용자 지정 순서로 실행되므로, 이렇게 변경하면 다른 액션이 실행됩니다\\. 스크립트 모드에서 그 사이클의 order=를 삭제한 뒤 다시 시도하세요\\.$",
+  "The cycle '$1' runs in a custom order, so this change would make it run different actions. Remove order= from that cycle in Script mode, then try again."
+ ],
+ [
   "^align=(.*?) 형식이 올바르지 않아 창 정렬을 껐습니다\\(창 바인딩은 유지\\)\\. 형식: align=x,y,너비,높이$",
   "The align=$1 format isn't valid, so window alignment was turned off (the window binding stays). Format: align=x,y,width,height"
  ],
@@ -2641,8 +2685,8 @@
   "Secret input '$1' can't have a default value - for a value you keep and reuse, use ${비밀:name} ( secrets)"
  ],
  [
-  "^⏰ '(.*?)' 예약 시각\\((.*?)\\)을 놓쳤습니다 — 그 시각부터 ([\\d.,]+)분 동안 다른 액션이 끝나지 않아 확인하지 못했습니다\\.(.*?)$",
-  "⏰ Missed the scheduled time for '$1' ($2) - another action didn't finish for $3 minutes from that time, so it couldn't be checked.$4"
+  "^⏰ '(.*?)' 예약 시각\\((.*?)\\)을 놓쳤습니다 — 그 시각부터 ([\\d.,]+)분 안에 확인하지 못했습니다\\. (.*?)\\.(.*?)$",
+  "⏰ Missed the scheduled time for '$1' ($2) - it couldn't be checked within $3 minutes of that time. $4.$5"
  ],
  [
   "^🔁 목록 '(.*?)'은\\(는\\) (.*?) — 리허설에서는 한 회차만 표시하고, 실제 실행에서는 항목마다 한 회차씩 실행됩니다$",
@@ -2661,12 +2705,40 @@
   "📝 The text to find for '$1' is only spaces, so it's skipped - as is, it would match any text and click the wrong spot"
  ],
  [
-  "^'(.*?)' 예약 시각\\((.*?)\\)을 놓쳤습니다 — 그 시각부터 ([\\d.,]+)분 동안 다른 액션이 끝나지 않아 확인하지 못했습니다\\.(.*?)$",
-  "Missed the scheduled time for '$1' ($2) - another action didn't finish for $3 minutes from that time, so it couldn't be checked.$4"
+  "^'(.*?)' 예약 시각\\((.*?)\\)을 놓쳤습니다 — 그 시각부터 ([\\d.,]+)분 안에 확인하지 못했습니다\\. (.*?)\\.(.*?)$",
+  "Missed the scheduled time for '$1' ($2) - it couldn't be checked within $3 minutes of that time. $4.$5"
  ],
  [
   "^조건 '(.*?)': 검색 영역이 찾을 창 '(.*?)' 밖에 있어 찾지 못한 것으로 봤습니다\\(창이 이동했을 수 있습니다\\)$",
   "Condition '$1': the search area is outside the window '$2', so it was treated as not found (the window may have moved)"
+ ],
+ [
+  "^'(.*?)' 문자는 (.*?) 파일에 저장할 수 없어 파일을 변경하지 않았습니다\\. 파일을 메모장에서 열고 '다른 이름으로 저장'의 인코딩을 UTF-8로 선택해 저장한 뒤 다시 실행하세요\\.$",
+  "'$1' can't be saved in a $2 file, so the file wasn't changed. Open the file in Notepad, use Save as with the encoding UTF-8, then run again."
+ ],
+ [
+  "^'(.*?)' 문자는 (.*?) 파일에 저장할 수 없어 파일을 변경하지 않았습니다\\. 액션의 '파일 인코딩'에서 '자동' 또는 'UTF-16'을 선택하세요\\.$",
+  "'$1' can't be saved in a $2 file, so the file wasn't changed. Choose 'Auto' or 'UTF-16' in the action's 'File encoding'."
+ ],
+ [
+  "^덮어쓸 폴더에 읽기 전용 파일이 있어 이동하지 않았습니다: (.*)$",
+  "Not moved, because the folder to overwrite contains a read-only file: $1"
+ ],
+ [
+  "^복사는 끝났지만 원본을 모두 삭제하지 못했습니다\\(다른 프로그램이 열고 있을 수 있습니다\\)\\. 남아 있는 원본: (.*)$",
+  "The copy finished, but the original couldn't be fully deleted (another program may have it open). Still there: $1"
+ ],
+ [
+  "^이동에 실패했고, 목적지에 있던 파일의 이름도 되돌리지 못했습니다\\. 그 파일은 '(.*?)'에 있습니다\\. \\((.*)\\)$",
+  "The move failed, and the file at the destination couldn't be renamed back. That file is at '$1'. ($2)"
+ ],
+ [
+  "^'(.*?)': 작업은 끝났지만 이전 파일을 삭제하지 못해 '(.*?)'에 남아 있습니다$",
+  "'$1': done, but the previous file couldn't be deleted and is still at '$2'"
+ ],
+ [
+  "^명령 실행 '(.*?)'은\\(는\\) 여러 줄로 된 CMD 명령이라 실행되지 않습니다 — '실행 환경'에서 PowerShell을 선택하거나, 명령을 &&로 연결해 한 줄로 입력하세요$",
+  "Command '$1' won't run because it is a multi-line CMD command - choose PowerShell in 'Run in', or join the commands with && on one line"
  ],
  [
   "^(.*?) 경로 '(.*?)'는 전체 경로가 아닙니다 - '바탕화면\\\\보고서'나 'C:\\\\작업\\\\보고서\\.xlsx'처럼 입력하세요$",
@@ -3145,8 +3217,8 @@
   "$1\n\nClean up the two items above now?\n[Yes] Clean up and close   [No] Just close"
  ],
  [
-  "^⏰ '(.*?)' 예약 시각\\((.*?)\\)을 ([\\d.,]+)초 늦게 확인했습니다 — 그때 다른 액션이 실행되고 있었습니다$",
-  "⏰ Caught the scheduled time for '$1' ($2) $3 seconds late - another action was running then"
+  "^⏰ '(.*?)' 예약 시각\\((.*?)\\)을 ([\\d.,]+)초 늦게 확인했습니다 — (.*?)$",
+  "⏰ Caught the scheduled time for '$1' ($2) $3 seconds late. $4"
  ],
  [
   "^클릭할 위치 \\((.*?), (.*?)\\)를 연결된 창 '(.*?)'이 아니라 '(.*?)'이\\(가\\) 가리고 있어 정지했습니다$",
@@ -3297,8 +3369,8 @@
   "⏰ The scheduled time for '$1' ($2) doesn't exist today because of the daylight saving change, so it runs now"
  ],
  [
-  "^'(.*?)' 예약 시각\\((.*?)\\)을 ([\\d.,]+)초 늦게 확인했습니다 — 그때 다른 액션이 실행되고 있었습니다$",
-  "Caught the scheduled time for '$1' ($2) $3 seconds late - another action was running then"
+  "^'(.*?)' 예약 시각\\((.*?)\\)을 ([\\d.,]+)초 늦게 확인했습니다 — (.*?)$",
+  "Caught the scheduled time for '$1' ($2) $3 seconds late. $4"
  ],
  [
   "^AI 질문 상한\\((.*?)\\)에 도달했는데 확인할 사용자가 없어, AI에게 더 질문하지 않습니다\\.$",
@@ -3965,6 +4037,26 @@
   "'$1' didn't become a field you can type in within $2 seconds."
  ],
  [
+  "^(.*?)부터 ([\\d.,]+)분 동안 전송할 수 없어 전송하지 않았습니다 \\(이유: (.*?)\\)\\. 이전 실행 결과: ([\\s\\S]*?)$",
+  "Couldn't send for $2 minutes from $1, so it wasn't sent (reason: $3). Result of the previous turn: $4"
+ ],
+ [
+  "^(.*?) 이전 실행 결과: ([\\s\\S]*?)$",
+  "$1 Result of the previous turn: $2"
+ ],
+ [
+  "^⏰ 조건 '(.*?)'의 '서버 시간 동기화' 주소에서 시각을 받지 못해 이 PC의 시계로 실행합니다\\. 조건 수정 창의 '고급 설정'에서 주소를 확인하세요$",
+  "⏰ Couldn't get the time from the 'Sync with server time' address of condition '$1', so it runs on this PC's clock. Check the address under 'Advanced settings' in the condition editor"
+ ],
+ [
+  "^조건 '(.*?)'의 '서버 시간 동기화' 주소에서 시각을 받지 못해 이 PC의 시계로 실행합니다\\. 조건 수정 창의 '고급 설정'에서 주소를 확인하세요$",
+  "Couldn't get the time from the 'Sync with server time' address of condition '$1', so it runs on this PC's clock. Check the address under 'Advanced settings' in the condition editor"
+ ],
+ [
+  "^배경 조건 감시 실패 \\(조건 '(.*?)'\\)$",
+  "Background condition watch failed (condition '$1')"
+ ],
+ [
   "^(.*?)부터 ([\\d.,]+)분 동안 전송할 수 없어 전송하지 않았습니다 \\(이유: (.*?)\\)\\.$",
   "Couldn't send for $2 minutes from $1, so it wasn't sent (reason: $3)."
  ],
@@ -4369,6 +4461,10 @@
   "'$1' is already the same key as the shortcut for '$2' ($3)."
  ],
  [
+  "^이 실패는 매크로 '(.*?)'에서 발생했습니다\\. '(.*?)'이\\(가\\) 아니라 그 매크로의 수정안을 제출하세요\\.$",
+  "This failure happened in the macro '$1'. Submit a fix for that macro, not for '$2'."
+ ],
+ [
   "^AI가 '(.*?)' 수정안을 냈습니다\\. 화면에서 확인하세요\\.$",
   "The AI proposed a fix for '$1'. Check it on screen."
  ],
@@ -4705,6 +4801,10 @@
   "The repeat time of '$1' is wrong, so it runs once"
  ],
  [
+  "^'(.*?)': 없는 변수를 사용해 실행하지 않았습니다$",
+  "'$1': it uses a variable that doesn't exist, so it didn't run"
+ ],
+ [
   "^'(.*?)': 보안 키 보관함에서 보안 키를 찾지 못해 실행하지 않았습니다$",
   "'$1': the secret wasn't found, so it didn't run"
  ],
@@ -4815,6 +4915,50 @@
  [
   "^알 수 없는 매크로 메타데이터 필드입니다: (.*?)$",
   "Unknown workflow metadata field: $1"
+ ],
+ [
+  "^…\\(전체 (\\d+)자 중 앞 (\\d+)자\\)$",
+  "…(first $2 of $1 characters)"
+ ],
+ [
+  "^질문에 사용한 (.*?) 값을 찾지 못해 AI에게 질문하지 않았습니다\\. 변수 이름을 확인하세요\\. 변수가 아닌 텍스트이면 (.*?) 형식으로 입력하세요\\.$",
+  "Didn't ask AI because the value of $!1 used in the question was not found. Check the variable name. If it's plain text, not a variable, type it as $!2."
+ ],
+ [
+  "^질문에 비밀 입력 (.*?) 항목이 있어 AI에게 질문하지 않았습니다\\. 비밀 입력은 AI에게 전송하지 않습니다\\.$",
+  "Didn't ask AI because the question contains the secret input $!1. Secret inputs are not sent to AI."
+ ],
+ [
+  "^AI에게 전송하지 않았습니다\\. (.*?)$",
+  "Not sent to AI. $1"
+ ],
+ [
+  "^⚠️ 알림의 내용을 전송하지 않았습니다\\. (.*?)$",
+  "⚠️ The notification was sent without its content. $1"
+ ],
+ [
+  "^주간 일지를 전송하지 않았습니다\\. (.*?)$",
+  "The weekly log was not sent. $1"
+ ],
+ [
+  "^보안 키 보관함 파일을 읽을 수 없어 보안 키를 가리지 못합니다\\. RUNNIVE를 다시 실행해도 같으면 이 파일을 다른 폴더로 옮기고 보안 키를 다시 저장하세요: (.*?)$",
+  "Saved secrets can't be hidden because the secrets file can't be read. If it's the same after restarting RUNNIVE, move this file to another folder and save your secrets again: $!1"
+ ],
+ [
+  "^📱 텔레그램으로 사진이 도착했는지 확인하지 못해 질문을 텍스트로 다시 전송합니다: (.*?)$",
+  "📱 Couldn't confirm whether the photo arrived on Telegram, sending the question again as text: $1"
+ ],
+ [
+  "^📱 텔레그램으로 사진을 전송하지 못해 질문만 전송합니다: (.*?)$",
+  "📱 Couldn't send the photo to Telegram, sending only the question: $1"
+ ],
+ [
+  "^실패한 매크로: (.*?)$",
+  "Macro that failed: $!1"
+ ],
+ [
+  "^수정할 매크로: (.*?)$",
+  "Macro to fix: $!1"
  ],
  [
   "^로그인 유지 표시 파일을 수정하지 못했습니다: (.*?)$",
@@ -5975,6 +6119,66 @@
  [
   "^미리 확인할 수 없는 동작입니다: (.*?)$",
   "This action can't be checked in advance: $1"
+ ],
+ [
+  "^'(.*?)'에 맞는 대상이 여러 개입니다\\(([\\d.,]+)개\\)\\. 웹페이지 조작 창에서 찾는 방법·종류·이름을 더 정확하게 변경하거나 '페이지에서 눌러 선택'으로 하나를 선택하세요\\.$",
+  "Several things match '$1' ($2). In the Web page control window, make the find method, type, or name more specific, or pick one with 'Pick by clicking on the page'."
+ ],
+ [
+  "^'(.*?)'에는 이 텍스트를 입력할 수 없습니다\\. (.*?)$",
+  "This text can't be entered in '$1'. $2"
+ ],
+ [
+  "^사이트가 알림 창을 표시해 닫았습니다: '(.*?)'$",
+  "The site showed an alert and it was closed: '$1'"
+ ],
+ [
+  "^사이트가 확인 창을 표시해 취소했습니다: '(.*?)'$",
+  "The site showed a confirmation and it was canceled: '$1'"
+ ],
+ [
+  "^사이트가 입력 창을 표시해 취소했습니다: '(.*?)'$",
+  "The site showed a prompt and it was canceled: '$1'"
+ ],
+ [
+  "^앞 액션 뒤에 (.*?)$",
+  "After the previous action: $1"
+ ],
+ [
+  "^'(.*?)'이\\(가\\) 현재 탭의 페이지에는 없고 다른 곳에 여러 개 있습니다\\((.*?)\\)\\. 웹페이지 조작 창에서 찾는 방법·종류·이름을 더 정확하게 변경하세요\\.$",
+  "'$1' isn't on the current tab's page, but there are several elsewhere ($2). In the Web page control window, make the find method, type, or name more specific."
+ ],
+ [
+  "^'(.*?)'이\\(가\\) 현재 탭의 페이지에는 없고 (.*?) 있습니다\\. '있는지 확인'은 현재 탭의 페이지만 확인합니다\\.$",
+  "'$1' isn't on the current tab's page, but it's elsewhere: $2. 'Check it exists' only checks the current tab's page."
+ ],
+ [
+  "^다른 탭에 ([\\d.,]+)개, 페이지에 포함된 다른 페이지\\(iframe\\)에 ([\\d.,]+)개$",
+  "$1 in another tab, $2 in an embedded page (iframe)"
+ ],
+ [
+  "^다른 탭에 ([\\d.,]+)개$",
+  "$1 in another tab"
+ ],
+ [
+  "^페이지에 포함된 다른 페이지\\(iframe\\)에 ([\\d.,]+)개$",
+  "$1 in an embedded page (iframe)"
+ ],
+ [
+  "^다른 탭에서 대상을 찾아 그 탭에서 이어서 실행합니다: (.*?)$",
+  "Found the target in another tab, so the run continues in that tab: $1"
+ ],
+ [
+  "^([\\d.,]+)초 동안 파일이 더 받아지지 않아 취소했습니다$",
+  "Canceled because no more of the file arrived for $1 seconds"
+ ],
+ [
+  "^서버 목록 파일이 손상되어 읽지 못했습니다\\. 손상된 파일은 (.*?)에 보관했습니다\\.$",
+  "Couldn't read the server list because its file is damaged. The damaged file was kept at $1."
+ ],
+ [
+  "^서버 목록 파일이 손상되어 읽지 못했습니다: (.*?)$",
+  "Couldn't read the server list because its file is damaged: $1"
  ],
  [
   "^'(.*?)'에 맞는 대상이 여러 개입니다\\.$",
