@@ -148,6 +148,17 @@ class CrashLog:
         except OSError:
             pass
 
+    def clear_native(self) -> bool:
+        """로그 삭제: 이 앱이 열어 둔 네이티브 기록은 Windows가 지우지 못하게 막으므로, 연 채로 내용만 비운다.
+        → 비웠으면 True. 열어 둔 것이 없으면 False(부른 쪽이 파일을 지운다)."""
+        if self._native_handle is None:
+            return False
+        try:
+            self._native_handle.truncate(0)     # 덧붙이기로 열어 두어, 비운 뒤의 기록은 맨 앞부터 쓰인다
+            return True
+        except (OSError, ValueError):
+            return False
+
     # ---------------------------------------------------------------- 이번 실행의 표시
     def begin_session(self) -> Optional[Dict[str, Any]]:
         """켤 때 부른다. 지난번 표시가 남아 있으면(제대로 안 닫힘) 그 정보를 self.previous에 두고 돌려준다."""

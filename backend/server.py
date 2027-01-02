@@ -12479,7 +12479,10 @@ def clear_execution_log():
     execution_log.clear()
     _mark_execution_log_saved()      # 비운 뒤 다시 500건이 쌓이면 묻는다
     with _DIAGNOSTIC_LOG_LOCK:
+        emptied = crash_log.native_path if crash_log is not None and crash_log.clear_native() else None
         for path in _diagnostic_log_paths():
+            if path == emptied:
+                continue
             try:
                 os.remove(path)
             except FileNotFoundError:

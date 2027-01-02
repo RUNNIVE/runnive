@@ -5,7 +5,9 @@
 import io
 import json
 import os
+import sys
 import tempfile
+import threading
 import zipfile
 
 from PIL import Image
@@ -247,9 +249,33 @@ def test_clear_execution_log_removes_persistent_diagnostic_logs():
             result = server.clear_execution_log()
             assert result == {"status": "cleared"}
             assert not server.execution_log
-            assert all(not os.path.exists(path) for path in server._diagnostic_log_paths())
+            # 앱이 열어 둔 충돌 기록은 지울 수 없어 비운다
+            assert all(not os.path.exists(path) or os.path.getsize(path) == 0 for path in server._diagnostic_log_paths())
         finally:
             server.STATUS_LOG_PATH = old_path
+
+
+def test_앱이_열어_둔_충돌_기록도_로그_삭제로_비워지고_뒤의_기록은_남는다(tmp_path, monkeypatch):
+    import faulthandler
+    from backend import crash_log, server
+    monkeypatch.setattr("faulthandler.enable", lambda **kwargs: None)     # 이 시험 프로세스의 실제 처리기는 건드리지 않는다
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
+    monkeypatch.setattr(threading, "excepthook", threading.excepthook)
+    log = crash_log.CrashLog(str(tmp_path))
+    log.install()
+    monkeypatch.setattr(server, "crash_log", log)
+    monkeypatch.setattr(server, "STATUS_LOG_PATH", str(tmp_path / "status.jsonl"))
+    native = tmp_path / crash_log.NATIVE_FILE
+    try:
+        faulthandler.dump_traceback(file=log._native_handle)
+        assert native.stat().st_size > 0
+        assert server.clear_execution_log() == {"status": "cleared"}
+        assert native.stat().st_size == 0
+        faulthandler.dump_traceback(file=log._native_handle)
+        after = native.read_bytes()
+        assert after and not after.startswith(b"\0")
+    finally:
+        log._native_handle.close()
 
 
 # ── 진단 묶음에서 **여기만** 가리기를 안 거치고 있었다 ────────────────────────
